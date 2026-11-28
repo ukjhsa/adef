@@ -525,7 +525,7 @@ std::vector<AlgorithmCase> make_algorithm_cases()
                         "learning_period": 4,
                         "object": {
                             "classname": "RealMedianFunction",
-                            "storage_size": 10,
+                            "storage_size": 40,
                             "initial_value": 0.5
                         }
                     },
@@ -624,7 +624,7 @@ std::vector<AlgorithmCase> make_algorithm_cases()
                         ]
                     }
                 },
-                "ControlSelection": { "classname": "RealControlBetterOffspringControlSelection" },
+                "ControlSelection": { "classname": "NonInfoControlSelection" },
                 "ControlUpdate": []
             }
         })",
@@ -669,7 +669,7 @@ std::vector<AlgorithmCase> make_algorithm_cases()
                         "object": {
                             "classname": "RealControlRouletteWheelSelectionFunction",
                             "scoring_function": { "classname": "SuccessScoringFunction" },
-                            "score_size": 10,
+                            "score_size": 40,
                             "object": [
                                 {
                                     "classname": "RealNormalDisFunction",
@@ -705,7 +705,7 @@ std::vector<AlgorithmCase> make_algorithm_cases()
                         "object": {
                             "classname": "WeightedAverageFunction",
                             "scoring_function": { "classname": "ImprovedPercentageScoringFunction" },
-                            "object_size": 10,
+                            "object_size": 40,
                             "initial_value": 0.5
                         }
                     },

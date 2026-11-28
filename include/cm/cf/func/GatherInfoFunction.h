@@ -74,7 +74,7 @@ its configuration should be
 protected:
 
 /// The storage size.
-    unsigned int storage_size_;
+    unsigned int storage_size_ = 0;
 
 private:
 

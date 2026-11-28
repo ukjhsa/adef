@@ -368,7 +368,7 @@ By issues above, why parameters *F* and *CR* are the member data of `DEMutation`
 
 What is the difference between `ControlMechanism` and its subclasses?
 - `SadeCrControlMechanism`: routes `ControlUpdate`s to the sub-function `"mean"` via `resolve_update_target(...)` (and records into `"mean"` during `select(...)`).
-- `SdeFControlMechanism`: if the new object is invalid, then truncate the constant part.
+- `SdeFControlMechanism`: if the new object is invalid, then truncate the constant part; also exposes a synchronous parent-generation `ControlParameter` snapshot to `ControlUpdate` so same-generation `F` writes do not affect subsequent individuals in the same generation.
 - `IndirectControlMechanism`:
     - it has a data member declared by `ControlMechanism`.
     - it has no own `ControlFunction`, the function is obtained from the data member instead.
@@ -473,7 +473,7 @@ http://ukjhsa.github.io/adef/classadef_1_1_control_selection.html
 It has many way to use the relation between parent and offspring:
 - don't use it
     - use `NonInfoControlSelection`
-- check whether offspring is better than parent
+- check whether offspring is better than or equal to parent
     - use `BetterOffspringControlSelection`
 - record every parent/offspring outcome (both improved and non-improved) so scoring functions such as `SuccessScoringFunction` receive both successes and failures
     - use `AllOffspringControlSelection`

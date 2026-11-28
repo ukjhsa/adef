@@ -374,13 +374,17 @@ bool verify_selection_alias_outcomes(const std::string& all_classname,
         }
     }
 
-    // BetterOffspringControlSelection must still record ONLY index 0 (strict improvement)
-    if (!require(spy_better->outcomes().size() == 1 &&
+    // BetterOffspringControlSelection must record both index 0 (strict improvement) and index 1 (tie <=)
+    if (!require(spy_better->outcomes().size() == 2 &&
                      spy_better->outcomes()[0].value == param_values[0] &&
                      approx_equal(spy_better->outcomes()[0].parent_fitness, 10.0) &&
                      approx_equal(spy_better->outcomes()[0].offspring_fitness, 5.0) &&
-                     spy_better->outcomes()[0].name == "object",
-                 tag + ": BetterOffspringControlSelection must record strictly improved outcomes only")) {
+                     spy_better->outcomes()[0].name == "object" &&
+                     spy_better->outcomes()[1].value == param_values[1] &&
+                     approx_equal(spy_better->outcomes()[1].parent_fitness, 10.0) &&
+                     approx_equal(spy_better->outcomes()[1].offspring_fitness, 10.0) &&
+                     spy_better->outcomes()[1].name == "object",
+                 tag + ": BetterOffspringControlSelection must record improved and tied (<=) outcomes only")) {
         return false;
     }
 
@@ -638,13 +642,13 @@ bool test_success_rate_recording_and_relative_weighting(const adef::PrototypeMan
             }
         }
 
-        // Hit learning_period = 2 once to compute scores from all recorded outcomes
-        repos->parameters()->store("generation", 2u);
+        // Hit learning_period = 2 once at gen = LP + 1 = 3 to compute scores from all recorded outcomes
+        repos->parameters()->store("generation", 3u);
         cm->update_generation(repos);
 
-        // Switch to gen = 3 (non-multiple of 2) so update_generation() resets already_generated
+        // Switch to gen = 4 (non-trigger generation for LP = 2) so update_generation() resets already_generated
         // without re-updating or clearing the learned scores
-        repos->parameters()->store("generation", 3u);
+        repos->parameters()->store("generation", 4u);
         int cand0_count = 0;
         for (int i = 0; i < draws; ++i) {
             cm->update_generation(repos);
@@ -656,18 +660,19 @@ bool test_success_rate_recording_and_relative_weighting(const adef::PrototypeMan
         return cand0_count;
     };
 
-    // 2a. Equal trial counts: cand0 has 1 win + 1 tie + 2 losses (r0 = 0.25),
-    //     cand1 has 3 wins + 1 loss (r1 = 0.75).
+    // 2a. Equal trial counts (with tie counting as success under <=):
+    //     cand0 has 0 wins + 1 tie + 3 losses (r0 = 1/4 = 0.25),
+    //     cand1 has 3 wins + 1 loss (r1 = 3/4 = 0.75).
     //     - AllOffspringControlSelection => P(cand0) = 0.25 / (0.25 + 0.75) = 0.25.
     //     - BetterOffspringControlSelection => scores [1.0, 1.0] => collapses to 0.50.
     {
         constexpr int kDraws = 6000;
         const int all_cand0 = drive_outcomes_and_sample(
             "RealControlAllOffspringControlSelection",
-            1, 1, 2, 3, 1, kDraws, 2026u, "eq_all");
+            0, 1, 3, 3, 1, kDraws, 2026u, "eq_all");
         const int better_cand0 = drive_outcomes_and_sample(
             "RealControlBetterOffspringControlSelection",
-            1, 1, 2, 3, 1, kDraws, 2026u, "eq_better");
+            0, 1, 3, 3, 1, kDraws, 2026u, "eq_better");
 
         // AllOffspring: N=6000, p=0.25 => mean=1500, stddev~=33.54; [1290, 1710] is +/-6.26 sigma.
         if (!require(all_cand0 >= 1290 && all_cand0 <= 1710,
@@ -677,21 +682,21 @@ bool test_success_rate_recording_and_relative_weighting(const adef::PrototypeMan
         }
         // BetterOffspring (backward compatibility): N=6000, p=0.50 => mean=3000, stddev~=38.73; [2750, 3250] is +/-6.45 sigma.
         if (!require(better_cand0 >= 2750 && better_cand0 <= 3250,
-                     "BetterOffspringControlSelection expected legacy 50/50 collapse when both candidates win, got " +
+                     "BetterOffspringControlSelection expected legacy 50/50 collapse when both candidates succeed, got " +
                          std::to_string(better_cand0) + "/" + std::to_string(kDraws))) {
             return false;
         }
     }
 
     // 2b. Asymmetric trial counts (SaNSDE relative success-rate formula):
-    //     cand0: ns0=2, nf0=6 (8 trials -> r0 = 0.25)
-    //     cand1: ns1=3, nf1=1 (4 trials -> r1 = 0.75)
+    //     cand0: 1 win + 1 tie + 6 losses (ns0=2, nf0=6, 8 trials -> r0 = 0.25)
+    //     cand1: 3 wins + 1 loss (ns1=3, nf1=1, 4 trials -> r1 = 0.75)
     //     fp = r0 / (r0 + r1) = 0.25 (NOT raw-win ratio 2/5 = 0.40 and NOT 0.50).
     {
         constexpr int kDraws = 8000;
         const int asym_cand0 = drive_outcomes_and_sample(
             "RealControlAllOffspringControlSelection",
-            2, 2, 4, 3, 1, kDraws, 4096u, "asym_all");
+            1, 1, 6, 3, 1, kDraws, 4096u, "asym_all");
 
         // N=8000, p=0.25 => mean=2000, stddev~=38.73; [1750, 2250] is +/-6.45 sigma
         // (and >24 sigma away from raw-win 3200 and collapsed 4000).
@@ -702,12 +707,12 @@ bool test_success_rate_recording_and_relative_weighting(const adef::PrototypeMan
         }
     }
 
-    // 2c. All-failure learning period: both candidates record only failures => scores [0, 0] => uniform 50/50 fallback.
+    // 2c. All-failure learning period: both candidates record only strict losses => scores [0, 0] => uniform 50/50 fallback.
     {
         constexpr int kDraws = 4000;
         const int all_fail_cand0 = drive_outcomes_and_sample(
             "RealControlAllOffspringControlSelection",
-            0, 2, 2, 0, 4, kDraws, 5050u, "all_fail");
+            0, 0, 4, 0, 4, kDraws, 5050u, "all_fail");
 
         // N=4000, p=0.50 => mean=2000, stddev~=31.62; [1790, 2210] is +/-6.64 sigma.
         if (!require(all_fail_cand0 >= 1790 && all_fail_cand0 <= 2210,
@@ -825,11 +830,11 @@ bool test_sansde_end_to_end_adaptive_weighting_and_isolation(const adef::Prototy
         int cand0_trial_lp2 = 0;
         int cand1_trial_lp2 = 0;
 
-        // Run gens 1..59 (3 learning periods of 20 gens):
-        // - LP1 (gens 1..19): cand0 (0.25) succeeds 20% of the time; cand1 (0.75) succeeds 80% of the time.
-        // - LP2 (gens 20..39): expect cand0 drawn ~20% of the time; reverse rewards (cand0 80%, cand1 20%).
-        // - LP3 (gens 40..59): expect cand0 drawn ~80% of the time.
-        for (unsigned int gen = 1; gen < 3 * kLP; ++gen) {
+        // Run gens 1..60 (3 complete learning periods of 20 gens):
+        // - LP1 (gens 1..20): cand0 (0.25) succeeds 20% of the time; cand1 (0.75) succeeds 80% of the time.
+        // - LP2 (gens 21..40): update fires at gen 21; expect cand0 drawn ~20%; reverse rewards (cand0 80%, cand1 20%).
+        // - LP3 (gens 41..60): update fires at gen 41; expect cand0 drawn ~80%.
+        for (unsigned int gen = 1; gen <= 3 * kLP; ++gen) {
             repos->parameters()->store("generation", gen);
             mutation->mutate(repos);
 
@@ -841,16 +846,16 @@ bool test_sansde_end_to_end_adaptive_weighting_and_isolation(const adef::Prototy
                     return false;
                 }
 
-                if (gen >= kLP && gen < 2 * kLP && is_cand0) {
+                if (gen > kLP && gen <= 2 * kLP && is_cand0) {
                     ++lp2_cand0_draws;
                 }
-                else if (gen >= 2 * kLP && is_cand0) {
+                else if (gen > 2 * kLP && is_cand0) {
                     ++lp3_cand0_draws;
                 }
 
                 repos->population()->at(idx)->set_fitness_value(10.0);
                 bool win = false;
-                if (gen < kLP) {
+                if (gen <= kLP) {
                     if (is_cand0) {
                         win = (cand0_trial_lp1++ % 5 == 0); // 20% win rate
                     }
@@ -858,7 +863,7 @@ bool test_sansde_end_to_end_adaptive_weighting_and_isolation(const adef::Prototy
                         win = (cand1_trial_lp1++ % 5 != 0); // 80% win rate
                     }
                 }
-                else if (gen < 2 * kLP) {
+                else if (gen <= 2 * kLP) {
                     if (is_cand0) {
                         win = (cand0_trial_lp2++ % 5 != 0); // 80% win rate
                     }
@@ -1151,7 +1156,12 @@ bool test_example_configs_synchronized_and_valid(const adef::PrototypeManager& p
                  "example/SaNSDE.json F inner ControlUpdate must include GenerationControlUpdate")) {
         return false;
     }
-    const auto& rws_objects = inner_cm.at("ControlFunction").at("Function").at("object").at("object");
+    const auto& rws_fn = inner_cm.at("ControlFunction").at("Function").at("object");
+    if (!require(rws_fn.at("score_size").get<unsigned int>() == 2500u,
+                 "example/SaNSDE.json F score_size must cover population_size * learning_period (2500)")) {
+        return false;
+    }
+    const auto& rws_objects = rws_fn.at("object");
     if (!require(rws_objects.is_array() && rws_objects.size() == 2 &&
                      rws_objects.at(0).at("classname") == "RealNormalDisFunction" &&
                      approx_equal(rws_objects.at(0).at("mean").at("object").get<double>(), 0.5) &&
@@ -1164,36 +1174,68 @@ bool test_example_configs_synchronized_and_valid(const adef::PrototypeManager& p
     }
 
     // Verify CR in example/SaNSDE.json preserves BetterOffspringControlSelection + GenerationControlUpdate
+    // and aligns WeightedAverageFunction object_size to 2500
     const auto& cr_cm = sansde_cr.at("CR");
     if (!require(cr_cm.at("classname") == "SadeCrControlMechanism" &&
                      cr_cm.at("ControlSelection").at("classname") == "RealBetterOffspringControlSelection" &&
                      cr_cm.at("ControlUpdate").is_array() &&
                      cr_cm.at("ControlUpdate").size() == 1 &&
-                     cr_cm.at("ControlUpdate").at(0).at("classname") == "GenerationControlUpdate",
-                 "example/SaNSDE.json CR configuration must preserve SadeCr + BetterOffspring + GenerationControlUpdate")) {
+                     cr_cm.at("ControlUpdate").at(0).at("classname") == "GenerationControlUpdate" &&
+                     cr_cm.at("ControlFunction").at("Function").at("mean").at("object").at("object_size").get<unsigned int>() == 2500u,
+                 "example/SaNSDE.json CR configuration must preserve SadeCr + BetterOffspring + GenerationControlUpdate with object_size=2500")) {
         return false;
     }
 
-    // Verify all 23 SaNSDE entries in example/fully_exp.json match example/SaNSDE.json
+    // Verify example/SaDE.json storage_size == 2500 and example/NSDE.json inner ControlSelection == NonInfoControlSelection
+    const auto sade_json = read_json_file(source_dir + "/example/SaDE.json");
+    const auto& sade_repo = sade_json.at("System").at("Experiment").at(0).at("Repository");
+    if (!require(sade_repo.at("Crossover").at("CR").at("ControlFunction").at("Function").at("mean").at("object").at("storage_size").get<unsigned int>() == 2500u,
+                 "example/SaDE.json CR MedianFunction storage_size must be 2500")) {
+        return false;
+    }
+
+    const auto nsde_json = read_json_file(source_dir + "/example/NSDE.json");
+    const auto& nsde_repo = nsde_json.at("System").at("Experiment").at(0).at("Repository");
+    if (!require(nsde_repo.at("Mutation").at("F").at("ControlMechanism").at("ControlSelection").at("classname") == "NonInfoControlSelection",
+                 "example/NSDE.json F inner ControlSelection must be NonInfoControlSelection")) {
+        return false;
+    }
+
+    // Verify all 7 adaptive DE algorithms (23 entries each) in example/fully_exp.json match their standalone example/*.json
+    const std::vector<std::pair<std::string, std::string>> standalone_examples = {
+        { "DEPD", source_dir + "/example/DEPD.json" },
+        { "ISADE", source_dir + "/example/ISADE.json" },
+        { "jDE", source_dir + "/example/jDE.json" },
+        { "NSDE", source_dir + "/example/NSDE.json" },
+        { "SaDE", source_dir + "/example/SaDE.json" },
+        { "SaNSDE", source_dir + "/example/SaNSDE.json" },
+        { "SDE", source_dir + "/example/SDE.json" }
+    };
     const auto fully_json = read_json_file(fully_exp_path);
     const auto& experiments = fully_json.at("System").at("Experiment");
-    std::size_t sansde_count = 0;
-    for (std::size_t idx = 0; idx < experiments.size(); ++idx) {
-        const auto& repo = experiments.at(idx).at("Repository");
-        if (repo.at("algorithm_name") == "SaNSDE") {
-            ++sansde_count;
-            if (!require(repo.at("Mutation") == sansde_mut && repo.at("Crossover") == sansde_cr,
-                         "example/fully_exp.json SaNSDE entry #" + std::to_string(sansde_count) +
-                             " (" + repo.at("Problem").at("classname").get<std::string>() +
-                             ") is out of sync with example/SaNSDE.json")) {
-                return false;
+    for (const auto& entry : standalone_examples) {
+        const auto alg_json = read_json_file(entry.second);
+        const auto& alg_repo = alg_json.at("System").at("Experiment").at(0).at("Repository");
+        const auto& alg_mut = alg_repo.at("Mutation");
+        const auto& alg_cr = alg_repo.at("Crossover");
+        std::size_t count = 0;
+        for (std::size_t idx = 0; idx < experiments.size(); ++idx) {
+            const auto& repo = experiments.at(idx).at("Repository");
+            if (repo.at("algorithm_name") == entry.first) {
+                ++count;
+                if (!require(repo.at("Mutation") == alg_mut && repo.at("Crossover") == alg_cr,
+                             "example/fully_exp.json " + entry.first + " entry #" + std::to_string(count) +
+                                 " (" + repo.at("Problem").at("classname").get<std::string>() +
+                                 ") is out of sync with " + entry.second)) {
+                    return false;
+                }
             }
         }
-    }
-    if (!require(sansde_count == 23,
-                 "Expected exactly 23 SaNSDE entries in example/fully_exp.json, found " +
-                     std::to_string(sansde_count))) {
-        return false;
+        if (!require(count == 23,
+                     "Expected exactly 23 " + entry.first + " entries in example/fully_exp.json, found " +
+                         std::to_string(count))) {
+            return false;
+        }
     }
 
     // Verify all standalone example configurations and default config.json load and setup cleanly

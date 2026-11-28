@@ -154,4 +154,14 @@ if(BUILD_TESTING)
              COMMAND test_statistics
              WORKING_DIRECTORY $<TARGET_FILE_DIR:test_statistics>)
     set_tests_properties(test_statistics PROPERTIES TIMEOUT 120)
+
+    add_executable(test_adaptive_de_bugfixes test/test_adaptive_de_bugfixes.cpp)
+    target_link_libraries(test_adaptive_de_bugfixes PRIVATE adef::adef)
+    set_target_properties(test_adaptive_de_bugfixes PROPERTIES
+                          RUNTIME_OUTPUT_DIRECTORY ${PROJECT_BINARY_DIR}
+                          CXX_EXTENSIONS OFF)
+    add_test(NAME test_adaptive_de_bugfixes
+             COMMAND test_adaptive_de_bugfixes
+             WORKING_DIRECTORY $<TARGET_FILE_DIR:test_adaptive_de_bugfixes>)
+    set_tests_properties(test_adaptive_de_bugfixes PROPERTIES TIMEOUT 120)
 endif()

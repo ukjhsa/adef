@@ -6,6 +6,8 @@
 #include <string>
 #include <any>
 #include <algorithm>
+#include <cmath>
+#include <type_traits>
 #include "GatherInfoFunction.h"
 #include "Configuration.h"
 #include "PrototypeManager.h"
@@ -81,7 +83,8 @@ its configuration should be
         median_ = config.get_config("initial_value").get_value<Object>();
 
         storage_counter_ = 0;
-        storage_.resize(storage_size_);
+        storage_.clear();
+        storage_.reserve(storage_size_);
     }
 
     Object generate() override
@@ -90,23 +93,27 @@ its configuration should be
     }
 
     bool record(const std::vector<std::any>& params,
-                const std::string& name = "") override
+                const std::string& /*name*/ = "") override
     {
+        if (storage_size_ == 0) {
+            return true;
+        }
         for (auto&& param : params) {
-
-            storage_.at(storage_counter_) = std::any_cast<Object>(param);
-            storage_counter_++;
-            if (storage_counter_ >= storage_size_) {
-                storage_counter_ = 0;
-                storage_.at(storage_counter_) = 0;
+            const auto value = std::any_cast<Object>(param);
+            if (storage_.size() < storage_size_) {
+                storage_.push_back(value);
             }
+            else {
+                storage_[storage_counter_] = value;
+            }
+            storage_counter_ = (storage_counter_ + 1) % storage_size_;
         }
         return true;
     }
 
     bool record(const std::vector<std::any>& params,
-                std::shared_ptr<const Individual> parent,
-                std::shared_ptr<const Individual> offspring,
+                std::shared_ptr<const Individual> /*parent*/,
+                std::shared_ptr<const Individual> /*offspring*/,
                 const std::string& name = "") override
     {
         return record(params, name);
@@ -114,16 +121,41 @@ its configuration should be
 
     void update() override
     {
+        if (storage_.empty()) {
+            return;
+        }
+
         auto sorted_storage = storage_;
         std::sort(sorted_storage.begin(), sorted_storage.end());
 
-        auto size = sorted_storage.size();
+        const auto size = sorted_storage.size();
         if (size % 2 == 0) {
-            median_ = (sorted_storage[size/2 - 1] + sorted_storage[size/2]) / 2;
+            const Object lo = sorted_storage[size / 2 - 1];
+            const Object hi = sorted_storage[size / 2];
+            if constexpr (std::is_floating_point_v<Object>) {
+                const Object sum = lo + hi;
+                median_ = std::isfinite(sum) ? (sum / 2) : (lo / 2 + hi / 2);
+            }
+            else {
+                if constexpr (std::is_signed_v<Object>) {
+                    if ((lo < 0) != (hi < 0)) {
+                        median_ = (lo + hi) / 2;
+                    }
+                    else {
+                        median_ = (lo / 2) + (hi / 2) + ((lo % 2 + hi % 2) / 2);
+                    }
+                }
+                else {
+                    median_ = lo + (hi - lo) / 2;
+                }
+            }
         }
         else {
-            median_ = sorted_storage[size/2];
+            median_ = sorted_storage[size / 2];
         }
+
+        storage_.clear();
+        storage_counter_ = 0;
     }
 /**
 @brief Return the number of parameters to be recorded.
@@ -137,11 +169,11 @@ its configuration should be
 private:
 
 /// The median value.
-    Object median_;
+    Object median_{};
 /// @copydoc GatherInfoFunction::storage_size_
     using GatherInfoFunction<T>::storage_size_;
 /// The counter of the storage.
-    unsigned int storage_counter_;
+    unsigned int storage_counter_ = 0;
 /// The storage.
     std::vector<Object> storage_;
 

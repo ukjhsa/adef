@@ -97,7 +97,7 @@
 											"scoring_function" : {
 												"classname" : "SuccessScoringFunction"
 											},
-											"score_size" : 50,
+											"score_size" : 2500,
 											"object" : [
 												{
 													"classname" : "RealNormalDisFunction",
@@ -164,7 +164,7 @@
 											"scoring_function" : {
 												"classname" : "ImprovedPercentageScoringFunction"
 											},
-											"object_size" : 50,
+											"object_size" : 2500,
 											"initial_value" : 0.5
 										}
 									},

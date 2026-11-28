@@ -887,7 +887,7 @@ bool test_control_mechanism_lifecycle_resampling_and_caching()
         return false;
     }
 
-    // select() with worse offspring (12.0 >= 10.0): must NOT record
+    // select() with worse offspring (12.0 > 10.0): must NOT record
     cm->select(repos);
     if (!require(obs->total_record_calls == 0,
                  "Expected BetterOffspringControlSelection not to record when offspring is not better")) {
@@ -1350,14 +1350,14 @@ bool test_sde_f_control_mechanism()
         }
     }
 
-    // Part 3: Newly saved F values are immediately visible in-place to subsequent individuals in the same generation
+    // Part 3: Synchronous parent-generation F snapshot (same-generation writes must NOT be visible to later indices)
     {
         adef::PrototypeManager pm;
         adef::register_type(pm);
 
         auto obs = std::make_shared<FunctionObserver>();
         // Each individual's function requests all 3 parameter values (num_params = 3 == pop_size)
-        // and generates 0.88 on its first call.
+        // and generates 0.88 on generation 1, then 0.77 on generation 2.
         pm.register_type("SpySdeFn", std::make_shared<SequenceRealFunction>(
             std::vector<double>{0.88, 0.77, 0.66}, obs, 3u));
 
@@ -1380,41 +1380,70 @@ bool test_sde_f_control_mechanism()
             },
             "ControlSelection": { "classname": "NonInfoControlSelection" },
             "ControlUpdate": [ { "classname": "SdeFControlUpdate" } ]
-        })", "test_cm_sde_inplace.json");
+        })", "test_cm_sde_snapshot.json");
 
-        auto cm = adef::make_and_setup_type<adef::SdeFControlMechanism>(cfg, pm);
-        auto repos = std::make_shared<TestRepository>();
-        repos->set_population(make_population_with_fitness({1.0, 2.0, 3.0}, pm, "sde_inplace"));
-        repos->set_random(std::make_shared<adef::Random>(55u));
-        cm->init(repos);
+        auto proto = adef::make_and_setup_type<adef::SdeFControlMechanism>(cfg, pm);
+        const std::set<double> initial_set{0.11, 0.22, 0.33};
+        const std::set<double> gen1_set{0.88};
 
-        // Individual 0: update() reads initial {0.11, 0.22, 0.33}, then generate() saves 0.88 in-place at slot 0
-        repos->parameters()->store("target_index", std::size_t{0});
-        cm->update(repos);
-        const std::vector<double> ind0_seen(obs->recorded_values.begin(), obs->recorded_values.end());
-        const double f0 = cm->generate(repos);
-        if (!require(approx_equal(f0, 0.88) && ind0_seen.size() == 3,
-                     "SdeFControlMechanism: expected individual 0 to generate 0.88")) {
-            return false;
-        }
-        {
-            std::set<double> seen_set(ind0_seen.begin(), ind0_seen.end());
-            std::set<double> initial_set{0.11, 0.22, 0.33};
-            if (!require(seen_set == initial_set,
-                         "SdeFControlMechanism: expected individual 0 to observe initial {0.11, 0.22, 0.33}")) {
-                return false;
+        for (bool use_two_tier : {false, true}) {
+            auto cm = proto->clone();
+            auto repos = std::make_shared<TestRepository>();
+            repos->set_population(make_population_with_fitness({1.0, 2.0, 3.0}, pm, "sde_snapshot"));
+            repos->set_random(std::make_shared<adef::Random>(55u));
+            cm->init(repos);
+
+            // Generation 1: ALL individuals (0, 1, 2) must read exclusively from initial {0.11, 0.22, 0.33}
+            if (use_two_tier) {
+                cm->update_generation(repos);
             }
-        }
+            for (std::size_t idx = 0; idx < 3; ++idx) {
+                obs->recorded_values.clear();
+                repos->parameters()->store("target_index", idx);
+                if (use_two_tier) {
+                    cm->update_individual(repos);
+                }
+                else {
+                    cm->update(repos);
+                }
+                const std::set<double> seen_set(obs->recorded_values.begin(), obs->recorded_values.end());
+                if (!require(obs->recorded_values.size() == 3 && seen_set == initial_set,
+                             "SdeFControlMechanism: expected gen 1 individual " + std::to_string(idx) +
+                                 " to observe initial {0.11, 0.22, 0.33} without same-generation overwrites")) {
+                    return false;
+                }
+                const double f_val = cm->generate(repos);
+                if (!require(approx_equal(f_val, 0.88),
+                             "SdeFControlMechanism: expected gen 1 individual to generate 0.88")) {
+                    return false;
+                }
+            }
 
-        // Individual 1 in the SAME generation: update() MUST immediately observe 0.88 (not 0.11) from slot 0
-        obs->recorded_values.clear();
-        repos->parameters()->store("target_index", std::size_t{1});
-        cm->update(repos);
-        std::set<double> ind1_seen_set(obs->recorded_values.begin(), obs->recorded_values.end());
-        std::set<double> expected_inplace_set{0.88, 0.22, 0.33};
-        if (!require(ind1_seen_set == expected_inplace_set,
-                     "SdeFControlMechanism: expected individual 1 to immediately observe in-place updated F=0.88 at slot 0")) {
-            return false;
+            // Generation 2: ALL individuals (0, 1, 2) must read exclusively from generation 1's snapshot {0.88, 0.88, 0.88}
+            if (use_two_tier) {
+                cm->update_generation(repos);
+            }
+            for (std::size_t idx = 0; idx < 3; ++idx) {
+                obs->recorded_values.clear();
+                repos->parameters()->store("target_index", idx);
+                if (use_two_tier) {
+                    cm->update_individual(repos);
+                }
+                else {
+                    cm->update(repos);
+                }
+                const std::set<double> seen_set(obs->recorded_values.begin(), obs->recorded_values.end());
+                if (!require(obs->recorded_values.size() == 3 && seen_set == gen1_set,
+                             "SdeFControlMechanism: expected gen 2 individual " + std::to_string(idx) +
+                                 " to observe gen 1 snapshot {0.88} without gen 2 writes")) {
+                    return false;
+                }
+                const double f_val = cm->generate(repos);
+                if (!require(approx_equal(f_val, 0.77),
+                             "SdeFControlMechanism: expected gen 2 individual to generate 0.77")) {
+                    return false;
+                }
+            }
         }
     }
 
@@ -2095,15 +2124,15 @@ bool test_roulette_wheel_repeated_update_characterization()
         auto repos_twice = prepare_and_record(cm_twice, "twice");
         auto repos_two_tier = prepare_and_record(cm_two_tier, "twotier");
 
-        // Hit learning_period generation (gen = 2):
+        // Hit learning_period = 2 trigger generation (gen = LP + 1 = 3):
         // 1) cm_once updates ONCE (target_index = 0)
-        repos_once->parameters()->store("generation", 2u);
+        repos_once->parameters()->store("generation", 3u);
         repos_once->parameters()->store("target_index", std::size_t{0});
         cm_once->update(repos_once);
 
-        // 2) cm_twice calls legacy update() TWICE in gen = 2 (target_index = 0, then 1) ->
+        // 2) cm_twice calls legacy update() TWICE in gen = 3 (target_index = 0, then 1) ->
         //    LearningPeriodFunction defense-in-depth prevents wiping scores on the second call.
-        repos_twice->parameters()->store("generation", 2u);
+        repos_twice->parameters()->store("generation", 3u);
         repos_twice->parameters()->store("target_index", std::size_t{0});
         cm_twice->update(repos_twice);
         repos_twice->parameters()->store("target_index", std::size_t{1});
@@ -2111,17 +2140,17 @@ bool test_roulette_wheel_repeated_update_characterization()
 
         // 3) cm_two_tier uses update_generation() once + update_individual() for all N individuals ->
         //    RouletteWheelSelectionFunction::update() executes strictly once.
-        repos_two_tier->parameters()->store("generation", 2u);
+        repos_two_tier->parameters()->store("generation", 3u);
         cm_two_tier->update_generation(repos_two_tier);
         for (std::size_t idx = 0; idx < 2; ++idx) {
             repos_two_tier->parameters()->store("target_index", idx);
             cm_two_tier->update_individual(repos_two_tier);
         }
 
-        // Switch to non-update generation (gen = 3) and verify learned score favoring 2.0 is preserved
-        repos_once->parameters()->store("generation", 3u);
-        repos_twice->parameters()->store("generation", 3u);
-        repos_two_tier->parameters()->store("generation", 3u);
+        // Switch to non-update generation (gen = 4) and verify learned score favoring 2.0 is preserved
+        repos_once->parameters()->store("generation", 4u);
+        repos_twice->parameters()->store("generation", 4u);
+        repos_two_tier->parameters()->store("generation", 4u);
         int cm_once_twos = 0;
         int cm_twice_twos = 0;
         int cm_two_tier_twos = 0;
@@ -2204,6 +2233,7 @@ bool test_demutation_sde_f_behavior_and_order()
 
     struct PassResult {
         std::vector<double> f_values;
+        std::vector<double> gen2_f_values;
         std::vector<std::vector<double>> offspring_vars;
     };
 
@@ -2262,9 +2292,11 @@ bool test_demutation_sde_f_behavior_and_order()
             trace->draws_after_init = rng->draw_count();
         }
         mutation->mutate(repos);
+        mutation->mutate(repos);
 
         PassResult res;
         res.f_values = stats->recorded(adef::Statistics::Item::f).at(0);
+        res.gen2_f_values = stats->recorded(adef::Statistics::Item::f).at(1);
         res.offspring_vars.resize(kPopSize);
         for (std::size_t i = 0; i < kPopSize; ++i) {
             res.offspring_vars[i].resize(kDim);
@@ -2280,15 +2312,19 @@ bool test_demutation_sde_f_behavior_and_order()
     const auto pass_b = run_mutation_pass(2026u, "SdeFControlUpdate", nullptr, "real_b");
     const auto pass_c = run_mutation_pass(9999u, "SdeFControlUpdate", nullptr, "real_c");
 
-    if (!require(pass_a.f_values.size() == kPopSize,
+    if (!require(pass_a.f_values.size() == kPopSize && pass_a.gen2_f_values.size() == kPopSize,
                  "Expected DEMutation pass to record F for all individuals")) {
         return false;
     }
     for (std::size_t i = 0; i < kPopSize; ++i) {
         const double f_val = pass_a.f_values[i];
+        const double f2_val = pass_a.gen2_f_values[i];
         if (!require(std::isfinite(f_val) &&
                          adef::is_less_equal(0.0, f_val) &&
-                         adef::is_less_equal(f_val, 1.0),
+                         adef::is_less_equal(f_val, 1.0) &&
+                         std::isfinite(f2_val) &&
+                         adef::is_less_equal(0.0, f2_val) &&
+                         adef::is_less_equal(f2_val, 1.0),
                      "Expected finite SDE F within [0, 1] at index " + std::to_string(i))) {
             return false;
         }
@@ -2300,6 +2336,7 @@ bool test_demutation_sde_f_behavior_and_order()
         }
     }
     if (!require(pass_a.f_values == pass_b.f_values &&
+                     pass_a.gen2_f_values == pass_b.gen2_f_values &&
                      pass_a.offspring_vars == pass_b.offspring_vars,
                  "Expected identical F and offspring outputs for same-seed DEMutation + SDE pass")) {
         return false;
@@ -2310,23 +2347,25 @@ bool test_demutation_sde_f_behavior_and_order()
         return false;
     }
 
-    // Part 2: Verify exact per-individual interleaved RNG draws and in-place F overwrite order
+    // Part 2: Verify exact per-individual interleaved RNG draws and synchronous parent-generation F snapshot
     auto trace = std::make_shared<SdeOrderTrace>();
     const auto traced_pass = run_mutation_pass(2026u, "TracingSdeFControlUpdate", trace, "traced");
 
     // Traced pass uses the exact same RNG draws as the real pass -> outputs must match bit-for-bit
     if (!require(traced_pass.f_values == pass_a.f_values &&
+                     traced_pass.gen2_f_values == pass_a.gen2_f_values &&
                      traced_pass.offspring_vars == pass_a.offspring_vars,
                  "Expected TracingSdeFControlUpdate pass to preserve identical numerical outputs")) {
         return false;
     }
-    if (!require(trace->target_indices.size() == kPopSize,
-                 "Expected TracingSdeFControlUpdate to run once per individual")) {
+    if (!require(trace->target_indices.size() == 2 * kPopSize,
+                 "Expected TracingSdeFControlUpdate to run once per individual across both generations")) {
         return false;
     }
+    const double init_slot0 = trace->param0_observed_at_update[0];
     for (std::size_t i = 0; i < kPopSize; ++i) {
         if (!require(trace->target_indices[i] == i,
-                     "Expected target_index execution order 0..pop_size-1")) {
+                     "Expected gen 1 target_index execution order 0..pop_size-1")) {
             return false;
         }
         if (i == 0) {
@@ -2346,11 +2385,19 @@ bool test_demutation_sde_f_behavior_and_order()
                          "Expected interleaved RNG draws between consecutive individuals' SdeFControlUpdate calls")) {
                 return false;
             }
-            // Individual i >= 1 must already see individual 0's newly saved F in slot 0 (in-place overwrite)
-            if (!require(approx_equal(trace->param0_observed_at_update[i], traced_pass.f_values[0]),
-                         "Expected slot 0's newly generated F to be immediately visible in-place to subsequent individuals")) {
+            // Generation 1: every individual must observe the initial slot 0 snapshot (never gen 1's newly written F[0])
+            if (!require(approx_equal(trace->param0_observed_at_update[i], init_slot0),
+                         "Expected gen 1 individuals to observe synchronous initial F[0] snapshot without intra-generation overwrite")) {
                 return false;
             }
+        }
+
+        // Generation 2: every individual must observe generation 1's completed F[0] snapshot (never gen 2's newly written F[0])
+        const std::size_t gen2_pos = kPopSize + i;
+        if (!require(trace->target_indices[gen2_pos] == i &&
+                         approx_equal(trace->param0_observed_at_update[gen2_pos], traced_pass.f_values[0]),
+                     "Expected gen 2 individuals to observe synchronous gen 1 F[0] snapshot without intra-generation overwrite")) {
+            return false;
         }
     }
 
@@ -3004,34 +3051,36 @@ bool test_two_tier_update_and_batch_interfaces()
         crossover->init(repos);
         env_sel->init(repos);
 
-        // Generation 1 (before learning period 2): mutate, then reward ONLY individuals that chose F=0.75
-        repos->parameters()->store("generation", 1u);
-        mutation->mutate(repos);
-        const auto& gen1_f = stats->recorded(adef::Statistics::Item::f).at(0);
+        // Generations 1..2 (full learning period of LP = 2): mutate, then reward ONLY individuals that chose F=0.75
         int rewarded = 0;
-        for (std::size_t i = 0; i < kPop; ++i) {
-            repos->population()->at(i)->set_fitness_value(10.0);
-            if (approx_equal(gen1_f[i], 0.75)) {
-                repos->offspring()->at(i)->set_fitness_value(1.0); // win for 0.75
-                ++rewarded;
+        for (unsigned int gen = 1; gen <= 2; ++gen) {
+            repos->parameters()->store("generation", gen);
+            mutation->mutate(repos);
+            const auto& gen_f = stats->recorded(adef::Statistics::Item::f).at(gen - 1);
+            for (std::size_t i = 0; i < kPop; ++i) {
+                repos->population()->at(i)->set_fitness_value(10.0);
+                if (approx_equal(gen_f[i], 0.75)) {
+                    repos->offspring()->at(i)->set_fitness_value(1.0); // win for 0.75
+                    ++rewarded;
+                }
+                else {
+                    repos->offspring()->at(i)->set_fitness_value(20.0); // loss for 0.25
+                }
             }
-            else {
-                repos->offspring()->at(i)->set_fitness_value(20.0); // loss for 0.25
-            }
+            env_sel->select(repos);
         }
-        if (!require(rewarded > 0, "SaNSDE e2e setup: expected at least one 0.75 draw in generation 1")) {
+        if (!require(rewarded > 0, "SaNSDE e2e setup: expected at least one 0.75 draw during generations 1..2")) {
             return false;
         }
-        env_sel->select(repos);
 
-        // Generation 2 (hits learning_period = 2): RouletteWheelSelectionFunction::update() runs ONCE,
-        // so candidate 0.75 gets positive score while 0.25 stays 0 -> ALL 8 individuals MUST pick 0.75!
-        repos->parameters()->store("generation", 2u);
+        // Generation 3 (hits learning_period = 2 at G = LP + 1 = 3): RouletteWheelSelectionFunction::update()
+        // runs ONCE, so candidate 0.75 gets positive score while 0.25 stays 0 -> ALL 8 individuals MUST pick 0.75!
+        repos->parameters()->store("generation", 3u);
         mutation->mutate(repos);
-        const auto& gen2_f = stats->recorded(adef::Statistics::Item::f).at(1);
+        const auto& gen3_f = stats->recorded(adef::Statistics::Item::f).at(2);
         for (std::size_t i = 0; i < kPop; ++i) {
-            if (!require(approx_equal(gen2_f[i], 0.75),
-                         "SaNSDE e2e: expected learned strategy F=0.75 to dominate all individuals in gen 2")) {
+            if (!require(approx_equal(gen3_f[i], 0.75),
+                         "SaNSDE e2e: expected learned strategy F=0.75 to dominate all individuals in gen 3")) {
                 return false;
             }
         }

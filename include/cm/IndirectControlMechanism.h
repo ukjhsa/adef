@@ -133,6 +133,9 @@ its configuration should be
         parameter_ = make_and_setup_type<ControlParameter<Object>>(
                                                             "ControlParameter",
                                                             config, pm);
+        if (parameter_ && range_) {
+            parameter_->validate_initial_value(*range_);
+        }
         // ControlFunction does NOT exist.
         // all operators related to function is obtained by cm.
         selection_ = make_and_setup_type<ControlSelection>("ControlSelection",
@@ -153,7 +156,14 @@ its configuration should be
 
     void init(std::shared_ptr<Repository> repos) override
     {
-        if (parameter_) { parameter_->init(repos); }
+        if (parameter_) {
+            if (range_) {
+                parameter_->init(repos, *range_);
+            }
+            else {
+                parameter_->init(repos);
+            }
+        }
         if (cm_) { cm_->init(repos); }
     }
 
