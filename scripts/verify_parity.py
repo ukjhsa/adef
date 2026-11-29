@@ -82,23 +82,30 @@ _PR_DIRECTIVE_RE = re.compile(
 )
 _FENCE_RE = re.compile(r"^\s*(`{3,}|~{3,})")
 _CPP_COMMENT_OR_LITERAL_RE = re.compile(
-    r'"(?:\\.|[^"\\])*"'
+    r'R"(?P<rdelim>[^\s()\\]{0,16})\([\s\S]*?\)(?P=rdelim)"'
+    r'|"(?:\\.|[^"\\])*"'
     r"|(?:(?:u8|[uUL])|(?<![0-9A-Za-z_]))'(?:\\.|[^'\\\n]){1,4}'"
     r"|//[^\n]*"
     r"|/\*[\s\S]*?\*/"
 )
-_C_STRING_LITERAL_RE = re.compile(r'"((?:\\.|[^"\\])*)"')
-_PROBLEM_CTOR_RE = re.compile(
+_CPP_RAW_STRING_AT_RE = re.compile(
+    r'R"(?P<rdelim>[^\s()\\]{0,16})\([\s\S]*?\)(?P=rdelim)"'
+)
+_CPP_CHAR_LITERAL_AT_RE = re.compile(r"'(?:\\.|[^'\\\n]){1,4}'")
+_C_STRING_LITERAL_RE = re.compile(r'(?:u8|[uUL])?"((?:\\.|[^"\\])*)"')
+_CPP_STRING_SEQ_RE = re.compile(r'^\s*(?:(?:u8|[uUL])?"(?:\\.|[^"\\])*"\s*)+$')
+_CTOR_HEADER_RE = re.compile(
     r"\b(?:(?P<qual>[A-Za-z_]\w*)\s*::\s*)?"
-    r"(?P<cls>[A-Za-z_]\w*)\s*\(\s*(?:void\s*)?\)\s*:\s*"
-    r"(?:[^{;]*?,\s*)?\bProblem\s*[({]\s*"
-    r'(?P<name>(?:"(?:\\.|[^"\\])*"\s*)+)'
-    r"[)}]",
-    re.DOTALL,
+    r"(?P<cls>[A-Za-z_]\w*)\s*\(\s*(?:void\s*)?\)"
+    r"(?:\s*noexcept(?:\s*\([^)]*\))?)?\s*:\s*",
+)
+_INIT_NAME_AT_RE = re.compile(
+    r"\s*(?P<name>(?:::\s*)?[A-Za-z_]\w*(?:\s*::\s*[A-Za-z_]\w*)*)\s*"
 )
 _REGISTER_TYPE_RE = re.compile(
-    r'\bregister_type\s*\(\s*"(?P<reg>(?:\\.|[^"\\])*)"\s*,\s*'
-    r"std::make_shared\s*<\s*(?:adef::)?(?P<cls>[A-Za-z_]\w*)\s*>\s*\(\s*\)\s*\)",
+    r'\bregister_type\s*\(\s*(?P<reg>(?:(?:u8|[uUL])?"(?:\\.|[^"\\])*"\s*)+),\s*'
+    r"std::make_shared\s*<\s*(?:(?:::)?[A-Za-z_]\w*\s*::\s*)*"
+    r"(?P<cls>[A-Za-z_]\w*)\s*>\s*\(\s*\)\s*\)",
     re.DOTALL,
 )
 
@@ -308,7 +315,7 @@ def parse_problems(raw_problems: Sequence[str]) -> List[str]:
 def _strip_cpp_comments(source: str) -> str:
     """Strip C/C++ comments while preserving string and character literals."""
     return _CPP_COMMENT_OR_LITERAL_RE.sub(
-        lambda match: match.group(0) if match.group(0)[0] in ('"', "'", "u", "U", "L") else " ",
+        lambda match: " " if match.group(0).startswith(("//", "/*")) else match.group(0),
         source,
     )
 
@@ -324,6 +331,114 @@ def _unescape_cpp_string(raw: str) -> str:
         "t": "\t",
     }
     return re.sub(r"\\(.)", lambda match: escapes.get(match.group(1), match.group(1)), raw)
+
+
+def _decode_cpp_string_literals(expr: str) -> Optional[str]:
+    """Decode adjacent C++ string literals, returning None if non-literal tokens exist."""
+    if not _CPP_STRING_SEQ_RE.match(expr):
+        return None
+    return "".join(
+        _unescape_cpp_string(lit.group(1))
+        for lit in _C_STRING_LITERAL_RE.finditer(expr)
+    )
+
+
+def _is_char_literal_start(source: str, pos: int) -> bool:
+    """Distinguish a C++ character literal from a numeric digit separator."""
+    if pos == 0:
+        return True
+    prev = source[pos - 1]
+    if not (prev.isalnum() or prev == "_"):
+        return True
+    if prev in ("u", "U", "L"):
+        return pos == 1 or not (source[pos - 2].isalnum() or source[pos - 2] == "_")
+    if prev == "8" and pos >= 2 and source[pos - 2] == "u":
+        return pos == 2 or not (source[pos - 3].isalnum() or source[pos - 3] == "_")
+    return False
+
+
+def _find_matching_delimiter(source: str, open_pos: int) -> Optional[int]:
+    """Find the matching closing delimiter for '(', '{', or '<' at open_pos."""
+    open_ch = source[open_pos]
+    close_ch = {"(": ")", "{": "}", "<": ">"}[open_ch]
+    depth = 0
+    pos = open_pos
+    length = len(source)
+
+    while pos < length:
+        ch = source[pos]
+        if ch == "R" and pos + 1 < length and source[pos + 1] == '"':
+            raw_match = _CPP_RAW_STRING_AT_RE.match(source, pos)
+            if raw_match:
+                pos = raw_match.end()
+                continue
+        if ch == '"':
+            pos += 1
+            while pos < length:
+                if source[pos] == "\\":
+                    pos += 2
+                elif source[pos] == '"':
+                    pos += 1
+                    break
+                else:
+                    pos += 1
+            continue
+        if ch == "'" and _is_char_literal_start(source, pos):
+            char_match = _CPP_CHAR_LITERAL_AT_RE.match(source, pos)
+            if char_match:
+                pos = char_match.end()
+                continue
+        if ch == open_ch:
+            depth += 1
+        elif ch == close_ch:
+            depth -= 1
+            if depth == 0:
+                return pos
+        pos += 1
+
+    return None
+
+
+def _extract_problem_ctor_display_name(cleaned: str, init_start: int) -> Optional[str]:
+    """Scan a C++ constructor member-initializer list for a Problem(\"...\") call."""
+    pos = init_start
+    length = len(cleaned)
+
+    while pos < length:
+        name_match = _INIT_NAME_AT_RE.match(cleaned, pos)
+        if not name_match:
+            return None
+        base_name = re.sub(r"\s+", "", name_match.group("name"))
+        pos = name_match.end()
+
+        if pos < length and cleaned[pos] == "<":
+            template_end = _find_matching_delimiter(cleaned, pos)
+            if template_end is None:
+                return None
+            pos = template_end + 1
+            while pos < length and cleaned[pos].isspace():
+                pos += 1
+
+        if pos >= length or cleaned[pos] not in ("(", "{"):
+            return None
+        close_pos = _find_matching_delimiter(cleaned, pos)
+        if close_pos is None:
+            return None
+
+        if base_name == "Problem" or base_name.endswith("::Problem"):
+            display_name = _decode_cpp_string_literals(cleaned[pos + 1 : close_pos])
+            if display_name:
+                return display_name
+
+        pos = close_pos + 1
+        while pos < length and cleaned[pos].isspace():
+            pos += 1
+        if pos < length and cleaned[pos] == ",":
+            pos += 1
+            continue
+        return None
+
+    return None
 
 
 def discover_problem_display_names(src_dir: Path) -> Dict[str, str]:
@@ -344,16 +459,12 @@ def discover_problem_display_names(src_dir: Path) -> Dict[str, str]:
             except OSError:
                 continue
             cleaned = _strip_cpp_comments(text)
-            for match in _PROBLEM_CTOR_RE.finditer(cleaned):
+            for match in _CTOR_HEADER_RE.finditer(cleaned):
                 qual = match.group("qual")
                 cls = match.group("cls")
                 if qual is not None and qual != cls:
                     continue
-                parts = [
-                    _unescape_cpp_string(lit.group(1))
-                    for lit in _C_STRING_LITERAL_RE.finditer(match.group("name"))
-                ]
-                display_name = "".join(parts)
+                display_name = _extract_problem_ctor_display_name(cleaned, match.end())
                 if display_name:
                     class_to_display[cls] = display_name
 
@@ -367,9 +478,9 @@ def discover_problem_display_names(src_dir: Path) -> Dict[str, str]:
         except OSError:
             cleaned = ""
         for match in _REGISTER_TYPE_RE.finditer(cleaned):
-            reg_name = _unescape_cpp_string(match.group("reg"))
+            reg_name = _decode_cpp_string_literals(match.group("reg"))
             cls_name = match.group("cls")
-            if cls_name in class_to_display:
+            if reg_name and cls_name in class_to_display:
                 resolved[reg_name] = class_to_display[cls_name]
 
     return resolved
@@ -490,6 +601,7 @@ def prepare_parity_config(
 
     expanded_experiments: List[Dict[str, Any]] = []
     expected_files: Dict[str, str] = {}
+    seen_prefixes: Dict[str, str] = {}
     seeds_used: List[int] = []
 
     for template in template_experiments:
@@ -526,6 +638,12 @@ def prepare_parity_config(
             algo_name = repos["algorithm_name"]
             display_name = display_map.get(problem, problem)
             prefix = f"{algo_name}_{display_name}"
+            if prefix in seen_prefixes:
+                raise ValueError(
+                    f"Duplicate CSV output prefix '{prefix}' for problems "
+                    f"'{seen_prefixes[prefix]}' and '{problem}'."
+                )
+            seen_prefixes[prefix] = problem
             expected_files[f"{prefix}.csv"] = problem
             for run_idx in range(1, runs + 1):
                 expected_files[f"{prefix}_run{run_idx}_best_fitness.csv"] = problem
@@ -1043,8 +1161,8 @@ def report_to_dict(report: ParityReport) -> Dict[str, Any]:
 
 
 def run_git(
-    repo: Path, args: Sequence[str], *, check: bool = True, binary: bool = False
-) -> subprocess.CompletedProcess[Any]:
+    repo: Path, args: Sequence[str], *, check: bool = True
+) -> subprocess.CompletedProcess[str]:
     """Execute a read-only git command inside repo."""
     cmd = ["git", "-C", str(repo), *args]
     return subprocess.run(
@@ -1052,7 +1170,9 @@ def run_git(
         check=check,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
-        text=not binary,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
     )
 
 
@@ -1224,6 +1344,8 @@ def build_adef(
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         check=False,
     )
     if verbose and cfg_proc.stdout:
@@ -1254,6 +1376,8 @@ def build_adef(
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         check=False,
     )
     if verbose and bld_proc.stdout:
@@ -1290,7 +1414,11 @@ def _validate_expected_outputs(
         ]
         # SystemStatistics::output_success_performance emits a 2-line header
         # before problem rows; all other ADEF CSV files emit a 1-line header.
-        min_lines = 3 if filename.endswith("_success_performance.csv") else 2
+        is_sp_summary = (
+            expected_files[filename] == SUMMARY_CATEGORY
+            and filename.endswith("_success_performance.csv")
+        )
+        min_lines = 3 if is_sp_summary else 2
         if len(non_empty_lines) < min_lines:
             truncated.append(filename)
 
@@ -1329,6 +1457,8 @@ def run_adef_for_config(
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=timeout_seconds,
             check=False,
         )
@@ -1568,8 +1698,8 @@ def _prepare_run_tasks(
     run_tasks: Dict[Tuple[str, str], PreparedRunTask] = {}
     prep_errors: Dict[Tuple[str, str], str] = {}
 
-    for cid in config_ids:
-        safe_id = _safe_dir_name(cid)
+    for idx, cid in enumerate(config_ids):
+        task_slug = f"{idx:03d}_{_safe_dir_name(cid)}"
         if cid in base_configs and cid in head_configs:
             sides: Sequence[Tuple[str, Path, ConfigSpec]] = (
                 ("base", base_src, base_configs[cid]),
@@ -1580,6 +1710,8 @@ def _prepare_run_tasks(
         else:
             sides = ()
 
+        pending_tasks: Dict[Tuple[str, str], PreparedRunTask] = {}
+        side_failed = False
         for side, src_root, spec in sides:
             try:
                 raw_text = (src_root / spec.rel_path).read_text(encoding="utf-8")
@@ -1593,22 +1725,26 @@ def _prepare_run_tasks(
                     default_seed=args.default_seed,
                     problem_display_names=problem_display_by_side[side],
                 )
-                cfg_out = prep_dir / f"{side}_{safe_id}.json"
+                cfg_out = prep_dir / f"{side}_{task_slug}.json"
                 cfg_out.write_text(json.dumps(prepared, indent=2), encoding="utf-8")
-                out_dir = runs_dir / side / safe_id
+                out_dir = runs_dir / side / task_slug
                 # Pre-create output directories sequentially to avoid
                 # concurrent parent-directory mkdir races on Windows.
                 out_dir.mkdir(parents=True, exist_ok=True)
-                run_tasks[(side, cid)] = PreparedRunTask(
+                pending_tasks[(side, cid)] = PreparedRunTask(
                     config_path=cfg_out,
                     out_dir=out_dir,
                     expected_files=expected_files,
                     seeds_used=seeds_used,
                 )
             except (OSError, ValueError, json.JSONDecodeError) as exc:
+                side_failed = True
                 prep_errors[(side, cid)] = (
                     f"Invalid {side} config '{spec.rel_path}': {exc}"
                 )
+
+        if not side_failed:
+            run_tasks.update(pending_tasks)
 
     return run_tasks, prep_errors
 

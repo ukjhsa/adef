@@ -323,6 +323,22 @@ class TestPrepareParityConfig(unittest.TestCase):
         self.assertEqual(custom_expected["jDE_BentCigar.csv"], "BentCigar")
         self.assertEqual(custom_expected["jDE_Custom Problem 1.0.csv"], "CustomProb")
 
+    def test_rejects_duplicate_problem_display_prefix_collision(self) -> None:
+        raw = _make_minimal_config(algo_name="jDE")
+        with self.assertRaises(ValueError):
+            vp.prepare_parity_config(
+                raw_config=raw,
+                problems=["BentCigar", "BentCigarAlias"],
+                runs=1,
+                max_generations=10,
+                forced_seed=42,
+                default_seed=42,
+                problem_display_names={
+                    "BentCigar": "Bent Cigar",
+                    "BentCigarAlias": "Bent Cigar",
+                },
+            )
+
 
 class TestProblemDisplayNameResolutionAndParsing(unittest.TestCase):
     def test_discover_real_repo_problem_display_names(self) -> None:
@@ -396,6 +412,79 @@ class TestProblemDisplayNameResolutionAndParsing(unittest.TestCase):
             self.assertEqual(resolved["BentCigar"], "BentCigar")
             self.assertEqual(resolved["CustomFunc"], "Custom Func 2.0")
             self.assertEqual(resolved["Schwefel1pt2"], "Schwefel 1.2")
+
+    def test_discover_cpp17_qualified_brace_noexcept_and_raw_string_cases(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            hdr_dir = root / "include" / "problem" / "basic"
+            src_dir = root / "src"
+            hdr_dir.mkdir(parents=True)
+            src_dir.mkdir(parents=True)
+
+            (hdr_dir / "Advanced.h").write_text(
+                'const char* kDoc = R"(example " /* not a comment)";\n'
+                "class Helper {\n"
+                "    int x_;\n"
+                "public:\n"
+                "    Helper() : x_(0) {}\n"
+                "};\n"
+                "class QualBase : public adef::Problem {\n"
+                "public:\n"
+                '    QualBase() : adef::Problem("Qual Base") {}\n'
+                "};\n"
+                "class GlobalQual : public ::adef::Problem {\n"
+                "public:\n"
+                '    GlobalQual() : ::adef::Problem("Global Qual") {}\n'
+                "};\n"
+                "class BraceInit : public Problem {\n"
+                "    int dim_;\n"
+                "public:\n"
+                "    BraceInit() : dim_{1'000}, Problem(\"Brace Init\") {}\n"
+                "};\n"
+                "class NestedInit : public Problem {\n"
+                "    std::vector<double> data_;\n"
+                "public:\n"
+                "    NestedInit() : data_(std::vector<double>(3, 0.0)),\n"
+                '                   adef::Problem{"Nested " /* c */ "Init"} {}\n'
+                "};\n"
+                "class NoexceptProb : public Problem {\n"
+                "public:\n"
+                '    NoexceptProb() noexcept : Problem(u8"Noexcept Prob") {}\n'
+                "};\n"
+                "class TemplateBase : public Base<int, double>, public Problem {\n"
+                "public:\n"
+                '    TemplateBase() : Base<int, double>(1, 2), Problem("Template Base") {}\n'
+                "};\n"
+                "class NonMatching : public MyProblem {\n"
+                "public:\n"
+                '    NonMatching() : MyProblem("Wrong Base") {\n'
+                '        auto ignored = Problem("In Body");\n'
+                "    }\n"
+                "};\n"
+                "class BadDelim : public Problem {\n"
+                "public:\n"
+                '    BadDelim() : Problem("Bad Delim"} {}\n'
+                "};\n",
+                encoding="utf-8",
+            )
+            (src_dir / "adef.cpp").write_text(
+                'pm.register_type("Global" "Alias", std::make_shared<::adef::QualBase>());\n'
+                'pm.register_type("NestedAlias", std::make_shared<adef::basic::BraceInit>());\n',
+                encoding="utf-8",
+            )
+
+            discovered = vp.discover_problem_display_names(root)
+            self.assertEqual(discovered["QualBase"], "Qual Base")
+            self.assertEqual(discovered["GlobalQual"], "Global Qual")
+            self.assertEqual(discovered["BraceInit"], "Brace Init")
+            self.assertEqual(discovered["NestedInit"], "Nested Init")
+            self.assertEqual(discovered["NoexceptProb"], "Noexcept Prob")
+            self.assertEqual(discovered["TemplateBase"], "Template Base")
+            self.assertEqual(discovered["GlobalAlias"], "Qual Base")
+            self.assertEqual(discovered["NestedAlias"], "Brace Init")
+            self.assertNotIn("Helper", discovered)
+            self.assertNotIn("NonMatching", discovered)
+            self.assertNotIn("BadDelim", discovered)
 
     def test_parse_problems_splits_commas_deduplicates_and_rejects_empty(self) -> None:
         self.assertEqual(
@@ -560,6 +649,151 @@ class TestOutputComparisonAndRunner(unittest.TestCase):
             self.assertEqual(total, 1)
             self.assertEqual(len(diffs), 1)
             self.assertEqual(diffs[0].filename, "sub/nested.csv")
+
+    def test_validate_expected_outputs_only_requires_three_lines_for_summary_sp(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            out_dir = Path(td)
+            # A 1-run per-problem CSV has 1 header line + 1 data row (2 lines).
+            (out_dir / "jDE_custom_success_performance.csv").write_text(
+                "FEs,Error,best_fitness\n100,0,0\n", encoding="utf-8"
+            )
+            _, err = vp._validate_expected_outputs(
+                out_dir,
+                {"jDE_custom_success_performance.csv": "CustomSuccessPerformance"},
+            )
+            self.assertIsNone(err)
+
+    def test_prepare_run_tasks_avoids_slug_collisions_and_skips_failed_pairs(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            base_src = root / "base"
+            head_src = root / "head"
+            work_root = root / "work"
+            for side_dir in (base_src, head_src):
+                (side_dir / "example").mkdir(parents=True)
+                (side_dir / "example" / "my algo.json").write_text(
+                    json.dumps(_make_minimal_config(algo_name="AlgoA")),
+                    encoding="utf-8",
+                )
+                (side_dir / "example" / "my_algo.json").write_text(
+                    json.dumps(_make_minimal_config(algo_name="AlgoB")),
+                    encoding="utf-8",
+                )
+            # Corrupt only base side of broken_cfg to confirm head side is not scheduled.
+            (base_src / "example" / "broken.json").write_text("{bad", encoding="utf-8")
+            (head_src / "example" / "broken.json").write_text(
+                json.dumps(_make_minimal_config(algo_name="Broken")),
+                encoding="utf-8",
+            )
+
+            base_cfgs = vp.discover_configs(base_src)
+            head_cfgs = vp.discover_configs(head_src)
+            args = vp.build_arg_parser().parse_args(["--runs", "1", "--max-generations", "5"])
+            tasks, errors = vp._prepare_run_tasks(
+                config_ids=["my algo", "my_algo", "broken"],
+                base_src=base_src,
+                head_src=head_src,
+                base_configs=base_cfgs,
+                head_configs=head_cfgs,
+                work_root=work_root,
+                problems=["Sphere"],
+                args=args,
+            )
+
+            self.assertNotEqual(
+                tasks[("base", "my algo")].out_dir, tasks[("base", "my_algo")].out_dir
+            )
+            self.assertNotEqual(
+                tasks[("base", "my algo")].config_path,
+                tasks[("base", "my_algo")].config_path,
+            )
+            self.assertIn(("base", "broken"), errors)
+            self.assertNotIn(("base", "broken"), tasks)
+            self.assertNotIn(("head", "broken"), tasks)
+
+    def test_renamed_problem_display_name_reports_changed_not_error(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            base_src = root / "base_src"
+            head_src = root / "head_src"
+            work_root = root / "work"
+
+            for side_dir, display_name in (
+                (base_src, "Bent Cigar"),
+                (head_src, "BentCigar"),
+            ):
+                (side_dir / "example").mkdir(parents=True)
+                (side_dir / "include" / "problem" / "basic").mkdir(parents=True)
+                (side_dir / "example" / "jDE.json").write_text(
+                    json.dumps(_make_minimal_config(algo_name="jDE")),
+                    encoding="utf-8",
+                )
+                (side_dir / "include" / "problem" / "basic" / "BentCigar.h").write_text(
+                    "class BentCigar : public Problem {\n"
+                    f'    BentCigar() : Problem("{display_name}") {{}}\n'
+                    "};\n",
+                    encoding="utf-8",
+                )
+
+            def _make_fake_exe(stem: str, display_name: str) -> Path:
+                script = root / f"{stem}.py"
+                script.write_text(
+                    "import pathlib\n"
+                    f"name = {display_name!r}\n"
+                    "prefix = f'jDE_{name}'\n"
+                    "pathlib.Path(f'{prefix}.csv').write_text('h\\n1\\n', encoding='utf-8')\n"
+                    "for s in ('best_fitness', 'parents', 'offspring', 'f', 'cr'):\n"
+                    "    pathlib.Path(f'{prefix}_run1_{s}.csv').write_text("
+                    "'h\\n1\\n', encoding='utf-8')\n"
+                    "for s in ('FEs', 'Error', 'Fitness_so_far'):\n"
+                    "    pathlib.Path(f'experiments_{s}.csv').write_text("
+                    "f'h\\n{name},1\\n', encoding='utf-8')\n"
+                    "pathlib.Path('experiments_success_performance.csv').write_text("
+                    "f'h1\\nh2\\n{name},1,1,1,1\\n', encoding='utf-8')\n",
+                    encoding="utf-8",
+                )
+                return _write_python_wrapper(root, stem, script)
+
+            base_exe = _make_fake_exe("fake_base", "Bent Cigar")
+            head_exe = _make_fake_exe("fake_head", "BentCigar")
+
+            base_cfgs = vp.discover_configs(base_src)
+            head_cfgs = vp.discover_configs(head_src)
+            all_specs = {**base_cfgs, **head_cfgs}
+            args = vp.build_arg_parser().parse_args(["--runs", "1", "--max-generations", "5"])
+
+            tasks, errors = vp._prepare_run_tasks(
+                config_ids=["jDE"],
+                base_src=base_src,
+                head_src=head_src,
+                base_configs=base_cfgs,
+                head_configs=head_cfgs,
+                work_root=work_root,
+                problems=["BentCigar"],
+                args=args,
+            )
+            self.assertEqual(errors, {})
+            outcomes = vp._execute_run_tasks(tasks, base_exe, head_exe, jobs=1, timeout_seconds=30)
+            results = vp._collate_config_results(
+                config_ids=["jDE"],
+                all_specs=all_specs,
+                base_configs=base_cfgs,
+                head_configs=head_cfgs,
+                allow_all=False,
+                allowed_ids=set(),
+                prep_errors=errors,
+                run_tasks=tasks,
+                outcomes=outcomes,
+            )
+
+            self.assertEqual(len(results), 1)
+            res = results[0]
+            self.assertEqual(res.status, vp.STATUS_CHANGED)
+            self.assertEqual(res.category_counts["BentCigar"], (0, 12))
+            self.assertEqual(res.category_counts[vp.SUMMARY_CATEGORY], (0, 4))
+            diff_names = {d.filename for d in res.diffs}
+            self.assertIn("jDE_Bent Cigar.csv", diff_names)
+            self.assertIn("jDE_BentCigar.csv", diff_names)
 
 
 class TestVerdictAndReporting(unittest.TestCase):

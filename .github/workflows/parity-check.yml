@@ -45,6 +45,7 @@ jobs:
       shell: bash
       env:
         PR_BODY: ${{ github.event.pull_request.body }}
+        PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         INPUT_BASE_REF: ${{ inputs.base_ref }}
         INPUT_ALLOW_CHANGED: ${{ inputs.allow_changed }}
         INPUT_ADVISORY: ${{ inputs.advisory }}
@@ -56,19 +57,23 @@ jobs:
           --json-out "${RUNNER_TEMP}/parity-report.json"
         )
 
-        if [ "${GITHUB_EVENT_NAME}" = "pull_request" ]; then
+        if [ "${GITHUB_EVENT_NAME:-}" = "pull_request" ]; then
           args+=(--pr-body-env PR_BODY)
-          if [[ "${GITHUB_REF:-}" =~ ^refs/pull/[0-9]+/merge$ ]] && git rev-parse --verify --quiet HEAD^2 >/dev/null 2>&1; then
+          head_sha="$(git rev-parse --verify --quiet HEAD 2>/dev/null || true)"
+          head_parent2="$(git rev-parse --verify --quiet HEAD^2 2>/dev/null || true)"
+          if [[ "${GITHUB_REF:-}" =~ ^refs/pull/[0-9]+/merge$ ]] \
+             && [ -n "${GITHUB_SHA:-}" ] && [ "${head_sha}" = "${GITHUB_SHA}" ] \
+             && [ -n "${PR_HEAD_SHA:-}" ] && [ "${head_parent2}" = "${PR_HEAD_SHA}" ]; then
             args+=(--base-commit HEAD^1 --head-ref HEAD)
           else
             args+=("--base-ref=origin/${GITHUB_BASE_REF:-develop}" --head-ref HEAD)
           fi
         else
           args+=("--base-ref=${INPUT_BASE_REF:-origin/develop}" --head-ref HEAD)
-          if [ -n "${INPUT_ALLOW_CHANGED}" ]; then
+          if [ -n "${INPUT_ALLOW_CHANGED:-}" ]; then
             args+=("--allow-changed=${INPUT_ALLOW_CHANGED}")
           fi
-          if [ "${INPUT_ADVISORY}" = "true" ]; then
+          if [ "${INPUT_ADVISORY:-}" = "true" ]; then
             args+=(--advisory)
           fi
         fi
