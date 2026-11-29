@@ -254,7 +254,9 @@ private:
 @tparam T The type of the object is the non-arithmetic type.
 
 This template specialization does NOT have the member configuration
-named "initial_value"
+named "initial_value". It therefore inherits the default no-op
+validate_initial_value() and init() / init(repos, range) implementations from
+ControlParameter and BaseControlParameter.
 
 @par The configuration
 MultipleControlParameter template specialization has extra configurations:
