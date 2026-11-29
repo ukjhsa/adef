@@ -48,7 +48,15 @@ SUMMARY_CATEGORY = "summary"
 OTHER_CATEGORY = "other"
 
 _PR_DIRECTIVE_RE = re.compile(
-    r"^\s*(?:<!--\s*)?(?:[-*]\s+)?(?:\*\*|__)?parity-allow-changed(?:\*\*|__)?\s*:\s*(.+?)\s*(?:-->)?\s*$",
+    r"^\s*(?:<!--\s*)?(?:[-*]\s+)?"
+    r"(?:"
+    r"(?P<d1>\*\*|__|`)parity-allow-changed\s*:\s*(?P=d1)"
+    r"|"
+    r"(?P<d2>\*\*|__|`)parity-allow-changed(?P=d2)\s*:"
+    r"|"
+    r"parity-allow-changed\s*:"
+    r")"
+    r"\s*(?P<value>.+?)\s*(?:-->)?\s*$",
     re.IGNORECASE,
 )
 _FENCE_RE = re.compile(r"^\s*(`{3,}|~{3,})")
@@ -184,6 +192,11 @@ def strip_fenced_code_blocks(text: str) -> str:
         if match:
             fence = match.group(1)
             if active_fence_char is None:
+                # CommonMark: a backtick code fence info string cannot contain
+                # backticks (otherwise the line starts with an inline code span).
+                if fence[0] == "`" and "`" in line[match.end():]:
+                    kept.append(line)
+                    continue
                 active_fence_char = fence[0]
                 active_fence_len = len(fence)
                 continue
@@ -197,8 +210,15 @@ def strip_fenced_code_blocks(text: str) -> str:
     return "\n".join(kept)
 
 
-def _tokenize_allow_value(value: str) -> List[str]:
-    """Split a comma/whitespace-separated allowlist directive into raw tokens."""
+def _normalize_config_token(token: str) -> str:
+    norm = token.replace("\\", "/")
+    while norm.startswith("./"):
+        norm = norm[2:]
+    return norm.lower()
+
+
+def _tokenize_list_value(value: str, *, skip_none: bool) -> List[str]:
+    """Split a comma/whitespace-separated config list into raw tokens."""
     # Strip trailing inline comments starting with '#'
     hash_pos = value.find("#")
     if hash_pos != -1:
@@ -209,10 +229,15 @@ def _tokenize_allow_value(value: str) -> List[str]:
         cleaned = raw.strip("`\"'").strip()
         if not cleaned:
             continue
-        if cleaned.lower() == "none":
+        if skip_none and cleaned.lower() == "none":
             continue
         tokens.append(cleaned)
     return tokens
+
+
+def _tokenize_allow_value(value: str) -> List[str]:
+    """Split a comma/whitespace-separated allowlist directive into raw tokens."""
+    return _tokenize_list_value(value, skip_none=True)
 
 
 def parse_allow_changed_from_pr_body(body: str) -> List[str]:
@@ -225,7 +250,7 @@ def parse_allow_changed_from_pr_body(body: str) -> List[str]:
         match = _PR_DIRECTIVE_RE.match(line)
         if not match:
             continue
-        tokens.extend(_tokenize_allow_value(match.group(1)))
+        tokens.extend(_tokenize_allow_value(match.group("value")))
     return tokens
 
 
@@ -239,7 +264,7 @@ def resolve_allow_changed(
 
     for token in raw_tokens:
         for part in _tokenize_allow_value(token):
-            norm = part.replace("\\", "/").lstrip("./").lower()
+            norm = _normalize_config_token(part)
             if norm in ("all", "*"):
                 allow_all = True
             elif norm in alias_map:
@@ -413,6 +438,17 @@ def compute_first_line_diff(
     return 1, "<identical lines, byte mismatch>", "<identical lines, byte mismatch>"
 
 
+def _list_relative_files(directory: Path) -> Set[str]:
+    """Return relative POSIX paths for all regular files inside directory."""
+    if not directory.is_dir():
+        return set()
+    return {
+        p.relative_to(directory).as_posix()
+        for p in directory.rglob("*")
+        if p.is_file()
+    }
+
+
 def compare_output_directories(
     base_dir: Path,
     head_dir: Path,
@@ -420,8 +456,8 @@ def compare_output_directories(
     head_expected: Dict[str, str],
 ) -> Tuple[List[FileDiff], Dict[str, Tuple[int, int]], int]:
     """Compare all files produced in base_dir and head_dir byte-for-byte."""
-    base_files = {p.name for p in base_dir.iterdir() if p.is_file()}
-    head_files = {p.name for p in head_dir.iterdir() if p.is_file()}
+    base_files = _list_relative_files(base_dir)
+    head_files = _list_relative_files(head_dir)
     all_files = sorted(base_files | head_files)
 
     category_lookup: Dict[str, str] = {}
@@ -540,6 +576,36 @@ def _summarize_counts(results: Sequence[ConfigResult]) -> str:
     return ", ".join(parts)
 
 
+def _short_rev(rev: str) -> str:
+    """Abbreviate full 40-char git SHAs while preserving labels like '<sha>-worktree'."""
+    if len(rev) == 40 and all(ch in "0123456789abcdefABCDEF" for ch in rev):
+        return rev[:12]
+    return rev
+
+
+def _collapse_single_line(text: str) -> str:
+    return re.sub(r"\s*\r?\n\s*", " ", text).strip()
+
+
+def _md_table_cell(text: str) -> str:
+    return _collapse_single_line(text).replace("|", "\\|")
+
+
+def _md_code_span(text: str) -> str:
+    single = _collapse_single_line(text)
+    max_run = max((len(m.group(0)) for m in re.finditer(r"`+", single)), default=0)
+    delim = "`" * (max_run + 1)
+    if single.startswith("`") or single.endswith("`") or (single.startswith(" ") and single.endswith(" ")):
+        return f"{delim} {single} {delim}"
+    return f"{delim}{single}{delim}"
+
+
+def _md_fenced_block(content: str, lang: str = "text") -> List[str]:
+    max_run = max((len(m.group(0)) for m in re.finditer(r"`+", content)), default=0)
+    fence = "`" * max(3, max_run + 1)
+    return [f"{fence}{lang}", content, fence]
+
+
 def render_markdown_report(report: ParityReport) -> str:
     """Render a clear GitHub-Flavored Markdown summary report."""
     lines: List[str] = []
@@ -561,16 +627,25 @@ def render_markdown_report(report: ParityReport) -> str:
     if report.allow_all:
         allow_desc = "`all`"
     elif report.allow_changed:
-        allow_desc = ", ".join(f"`{c}`" for c in report.allow_changed)
+        allow_desc = ", ".join(_md_code_span(c) for c in report.allow_changed)
     else:
         allow_desc = "_none_"
 
     lines.append("| Setting | Value |")
     lines.append("| --- | --- |")
-    lines.append(f"| Base commit | `{report.base_commit[:12]}` ({report.base_description}) |")
-    lines.append(f"| Head revision | `{report.head_commit[:12]}` ({report.head_description}) |")
-    lines.append(f"| Platform / Compiler | `{report.platform_info}` / `{report.compiler_info}` (`{report.build_type}`) |")
-    lines.append(f"| Benchmark problems | {', '.join(f'`{p}`' for p in report.problems)} |")
+    lines.append(
+        f"| Base commit | {_md_code_span(_short_rev(report.base_commit))} "
+        f"({_md_table_cell(report.base_description)}) |"
+    )
+    lines.append(
+        f"| Head revision | {_md_code_span(_short_rev(report.head_commit))} "
+        f"({_md_table_cell(report.head_description)}) |"
+    )
+    lines.append(
+        f"| Platform / Compiler | {_md_code_span(report.platform_info)} / "
+        f"{_md_code_span(report.compiler_info)} ({_md_code_span(report.build_type)}) |"
+    )
+    lines.append(f"| Benchmark problems | {', '.join(_md_code_span(p) for p in report.problems)} |")
     lines.append(f"| Runs x Max generations | `{report.runs}` runs x `{report.max_generations}` generations |")
     lines.append(f"| Deterministic seed | {seed_desc} |")
     lines.append(f"| Allow-changed | {allow_desc} |")
@@ -584,7 +659,7 @@ def render_markdown_report(report: ParityReport) -> str:
     lines.append("")
 
     if report.unrecognized_allow_changed:
-        unknown_list = ", ".join(f"`{u}`" for u in report.unrecognized_allow_changed)
+        unknown_list = ", ".join(_md_code_span(u) for u in report.unrecognized_allow_changed)
         lines.append(
             f"> **Warning:** Unrecognized `Parity-Allow-Changed` entries ignored: {unknown_list}"
         )
@@ -593,9 +668,7 @@ def render_markdown_report(report: ParityReport) -> str:
     if report.build_error:
         lines.append("### Build Error")
         lines.append("")
-        lines.append("```text")
-        lines.append(report.build_error.strip())
-        lines.append("```")
+        lines.extend(_md_fenced_block(report.build_error.strip(), "text"))
         lines.append("")
         return "\n".join(lines)
 
@@ -603,19 +676,19 @@ def render_markdown_report(report: ParityReport) -> str:
     lines.append("")
 
     header_cols = ["Config", "Status", "Assessment"] + list(report.problems) + ["Summary CSVs", "Details"]
-    lines.append("| " + " | ".join(header_cols) + " |")
+    lines.append("| " + " | ".join(_md_table_cell(col) for col in header_cols) + " |")
     lines.append("| " + " | ".join("---" for _ in header_cols) + " |")
 
     for r in report.results:
         row = [
-            f"`{r.config_id}`",
+            _md_code_span(r.config_id),
             f"`{r.status}`",
-            r.assessment,
+            _md_table_cell(r.assessment),
         ]
         for prob in report.problems:
             row.append(_fmt_category_cell(r, prob))
         row.append(_fmt_category_cell(r, SUMMARY_CATEGORY))
-        row.append(r.details.replace("|", "\\|"))
+        row.append(_md_table_cell(r.details))
         lines.append("| " + " | ".join(row) + " |")
     lines.append("")
 
@@ -628,7 +701,7 @@ def render_markdown_report(report: ParityReport) -> str:
         id_csv = ", ".join(unexpected_ids)
         lines.append(
             f"> **Action required:** Unexpected parity drift detected in: "
-            f"{', '.join(f'`{cid}`' for cid in unexpected_ids)}."
+            f"{', '.join(_md_code_span(cid) for cid in unexpected_ids)}."
         )
         lines.append("> - If unintentional, investigate the differing outputs below.")
         lines.append(
@@ -647,24 +720,22 @@ def render_markdown_report(report: ParityReport) -> str:
         lines.append("<summary>Diagnostic diff details</summary>")
         lines.append("")
         for r in changed_or_error:
-            lines.append(f"#### `{r.config_id}` (`{r.status}` — {r.assessment})")
+            lines.append(f"#### {_md_code_span(r.config_id)} (`{r.status}` - {r.assessment})")
             lines.append("")
             if r.status == STATUS_ERROR:
-                lines.append("```text")
-                lines.append(r.details)
-                lines.append("```")
+                lines.extend(_md_fenced_block(r.details, "text"))
                 lines.append("")
                 continue
             shown = r.diffs[:10]
             for d in shown:
                 if d.first_diff_line is not None:
                     lines.append(
-                        f"- `{d.filename}` (line {d.first_diff_line}, {d.reason}):"
+                        f"- {_md_code_span(d.filename)} (line {d.first_diff_line}, {d.reason}):"
                     )
-                    lines.append(f"  - base: `{d.base_preview}`")
-                    lines.append(f"  - head: `{d.head_preview}`")
+                    lines.append(f"  - base: {_md_code_span(d.base_preview or '')}")
+                    lines.append(f"  - head: {_md_code_span(d.head_preview or '')}")
                 else:
-                    lines.append(f"- `{d.filename}`: {d.reason}")
+                    lines.append(f"- {_md_code_span(d.filename)}: {d.reason}")
             remaining = len(r.diffs) - len(shown)
             if remaining > 0:
                 lines.append(f"- _... and {remaining} more differing file(s)_")
@@ -679,8 +750,8 @@ def render_text_report(report: ParityReport) -> str:
     """Render a compact plain-text table for terminal output."""
     lines: List[str] = []
     lines.append("=== ADEF Numerical & RNG Parity Verification ===")
-    lines.append(f"Base:       {report.base_commit[:12]} ({report.base_description})")
-    lines.append(f"Head:       {report.head_commit[:12]} ({report.head_description})")
+    lines.append(f"Base:       {_short_rev(report.base_commit)} ({report.base_description})")
+    lines.append(f"Head:       {_short_rev(report.head_commit)} ({report.head_description})")
     lines.append(f"Toolchain:  {report.platform_info} | {report.compiler_info} ({report.build_type})")
     lines.append(
         f"Benchmark:  problems={','.join(report.problems)} runs={report.runs} "
@@ -716,7 +787,8 @@ def render_text_report(report: ParityReport) -> str:
     lines.append("-" * len(header))
     for r in report.results:
         lines.append(
-            f"{r.config_id:<{col_w}}  {r.status:<9}  {r.assessment:<{assess_w}}  {r.details}"
+            f"{r.config_id:<{col_w}}  {r.status:<9}  {r.assessment:<{assess_w}}  "
+            f"{_collapse_single_line(r.details)}"
         )
 
     lines.append("")
@@ -815,16 +887,21 @@ def _git_is_ancestor(repo: Path, ancestor: str, descendant: str) -> bool:
 
 def _detect_default_base_ref(repo: Path, head_commit: str) -> Tuple[str, str]:
     """Auto-detect the best default base ref and compute its merge-base with head_commit."""
-    candidates = ("develop", "origin/develop", "main", "origin/main", "master", "origin/master")
+    candidate_groups: Tuple[Tuple[str, ...], ...] = (
+        ("develop", "origin/develop"),
+        ("main", "origin/main"),
+        ("master", "origin/master"),
+    )
     found: List[Tuple[str, str]] = []
-    for ref in candidates:
-        if not _git_ref_exists(repo, ref):
-            continue
-        mb = run_git(repo, ["merge-base", ref, head_commit], check=False)
-        if mb.returncode == 0:
-            found.append((ref, mb.stdout.strip()))
+    for group in candidate_groups:
+        for ref in group:
+            if not _git_ref_exists(repo, ref):
+                continue
+            mb = run_git(repo, ["merge-base", ref, head_commit], check=False)
+            if mb.returncode == 0:
+                found.append((ref, mb.stdout.strip()))
         # Prefer develop / origin/develop pair over main/master if available
-        if ref == "origin/develop" and found:
+        if found:
             break
 
     if not found:
@@ -1015,9 +1092,9 @@ def run_adef_for_config(
     timeout_seconds: int,
 ) -> RunOutcome:
     """Execute adef on a prepared config inside an isolated output directory."""
-    out_dir.mkdir(parents=True, exist_ok=True)
     t0 = time.perf_counter()
     try:
+        out_dir.mkdir(parents=True, exist_ok=True)
         proc = subprocess.run(
             [str(exe_path), "-file", str(config_json_path)],
             cwd=str(out_dir),
@@ -1048,7 +1125,8 @@ def run_adef_for_config(
 
     elapsed = time.perf_counter() - t0
     if proc.returncode != 0:
-        output_tail = _truncate((proc.stdout or "").strip(), 400)
+        raw_out = (proc.stdout or "").strip()
+        output_tail = raw_out if len(raw_out) <= 400 else "..." + raw_out[-397:]
         msg = f"Executable exited with code {proc.returncode}"
         if output_tail:
             msg += f": {output_tail}"
@@ -1061,22 +1139,35 @@ def run_adef_for_config(
             seeds_used=seeds_used,
         )
 
-    produced = {p.name for p in out_dir.iterdir() if p.is_file()}
-    missing = [f for f in sorted(expected_files) if f not in produced]
-    empty = []
-    truncated = []
-    for f in sorted(expected_files):
-        if f not in produced:
-            continue
-        fpath = out_dir / f
-        if fpath.stat().st_size == 0:
-            empty.append(f)
-            continue
-        non_empty_lines = [
-            ln for ln in fpath.read_bytes().splitlines() if ln.strip()
-        ]
-        if len(non_empty_lines) < 2:
-            truncated.append(f)
+    try:
+        produced = _list_relative_files(out_dir)
+        missing = [f for f in sorted(expected_files) if f not in produced]
+        empty = []
+        truncated = []
+        for f in sorted(expected_files):
+            if f not in produced:
+                continue
+            fpath = out_dir / f
+            if fpath.stat().st_size == 0:
+                empty.append(f)
+                continue
+            non_empty_lines = [
+                ln for ln in fpath.read_bytes().splitlines() if ln.strip()
+            ]
+            # SystemStatistics::output_success_performance emits a 2-line header
+            # before problem rows; all other ADEF CSV files emit a 1-line header.
+            min_lines = 3 if f.endswith("_success_performance.csv") else 2
+            if len(non_empty_lines) < min_lines:
+                truncated.append(f)
+    except OSError as exc:
+        return RunOutcome(
+            success=False,
+            return_code=proc.returncode,
+            duration_seconds=elapsed,
+            error_message=f"Failed to inspect output files: {exc}",
+            expected_files=expected_files,
+            seeds_used=seeds_used,
+        )
     if missing or empty or truncated:
         parts: List[str] = []
         if missing:
@@ -1228,8 +1319,8 @@ def execute_parity_check(args: argparse.Namespace) -> ParityReport:
             selected_ids: List[str] = []
             unknown_selected: List[str] = []
             for raw_item in args.configs:
-                for token in _tokenize_allow_value(raw_item):
-                    norm = token.replace("\\", "/").lstrip("./").lower()
+                for token in _tokenize_list_value(raw_item, skip_none=False):
+                    norm = _normalize_config_token(token)
                     if norm in alias_map:
                         cid = alias_map[norm]
                         if cid not in selected_ids:
@@ -1239,6 +1330,11 @@ def execute_parity_check(args: argparse.Namespace) -> ParityReport:
             if unknown_selected:
                 raise RuntimeError(
                     f"Unknown --configs value(s): {', '.join(unknown_selected)}. "
+                    f"Available: {', '.join(canonical_config_order(all_specs))}"
+                )
+            if not selected_ids:
+                raise RuntimeError(
+                    "No valid configs selected via --configs. "
                     f"Available: {', '.join(canonical_config_order(all_specs))}"
                 )
             config_ids = canonical_config_order(selected_ids)
@@ -1313,7 +1409,8 @@ def execute_parity_check(args: argparse.Namespace) -> ParityReport:
         prep_dir = work_root / "cfg"
         runs_dir = work_root / "runs"
         prep_dir.mkdir(parents=True, exist_ok=True)
-        runs_dir.mkdir(parents=True, exist_ok=True)
+        (runs_dir / "base").mkdir(parents=True, exist_ok=True)
+        (runs_dir / "head").mkdir(parents=True, exist_ok=True)
 
         # Map (side, config_id) -> (config_path, out_dir, expected_files, seeds)
         run_tasks: Dict[Tuple[str, str], Tuple[Path, Path, Dict[str, str], List[int]]] = {}
@@ -1346,6 +1443,9 @@ def execute_parity_check(args: argparse.Namespace) -> ParityReport:
                     cfg_out = prep_dir / f"{side}_{safe_id}.json"
                     cfg_out.write_text(json.dumps(prepared, indent=2), encoding="utf-8")
                     out_dir = runs_dir / side / safe_id
+                    # Pre-create output directories sequentially to avoid
+                    # concurrent parent-directory mkdir races on Windows.
+                    out_dir.mkdir(parents=True, exist_ok=True)
                     run_tasks[(side, cid)] = (cfg_out, out_dir, expected_files, seeds_used)
                 except (OSError, ValueError, json.JSONDecodeError) as exc:
                     prep_errors[(side, cid)] = f"Invalid {side} config '{spec.rel_path}': {exc}"
@@ -1498,6 +1598,12 @@ def execute_parity_check(args: argparse.Namespace) -> ParityReport:
 
             seeds = head_out.seeds_used or base_out.seeds_used
             seed_note = _format_seeds(seeds)
+            seed_mismatch_note = ""
+            if base_out.seeds_used and head_out.seeds_used and base_out.seeds_used != head_out.seeds_used:
+                seed_mismatch_note = (
+                    f"; base {_format_seeds(base_out.seeds_used)} vs "
+                    f"HEAD {_format_seeds(head_out.seeds_used)}"
+                )
 
             if not diffs:
                 assessment = (
@@ -1542,7 +1648,10 @@ def execute_parity_check(args: argparse.Namespace) -> ParityReport:
                         base_duration_seconds=base_out.duration_seconds,
                         head_duration_seconds=head_out.duration_seconds,
                         seeds_used=seeds,
-                        details=f"{len(diffs)}/{total_compared} files differ; first diff: {loc}",
+                        details=(
+                            f"{len(diffs)}/{total_compared} files differ; "
+                            f"first diff: {loc}{seed_mismatch_note}"
+                        ),
                     )
                 )
 
@@ -1760,9 +1869,32 @@ def build_arg_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _normalize_argv(argv: Sequence[str]) -> List[str]:
+    """Allow '--cmake-arg -DFOO=BAR' without argparse mistaking '-D...' for a flag."""
+    normalized: List[str] = []
+    idx = 0
+    while idx < len(argv):
+        token = argv[idx]
+        if token == "--":
+            normalized.extend(argv[idx:])
+            break
+        if (
+            token == "--cmake-arg"
+            and idx + 1 < len(argv)
+            and argv[idx + 1] not in ("-h", "--help")
+        ):
+            normalized.append(f"--cmake-arg={argv[idx + 1]}")
+            idx += 2
+            continue
+        normalized.append(token)
+        idx += 1
+    return normalized
+
+
 def main(argv: Optional[Sequence[str]] = None) -> int:
     parser = build_arg_parser()
-    args = parser.parse_args(argv)
+    raw_argv = list(sys.argv[1:]) if argv is None else list(argv)
+    args = parser.parse_args(_normalize_argv(raw_argv))
 
     try:
         report = execute_parity_check(args)

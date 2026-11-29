@@ -31,6 +31,7 @@ jobs:
   parity:
     name: Parity Check (merge-base vs HEAD)
     runs-on: ubuntu-latest
+    timeout-minutes: 20
 
     steps:
     - uses: actions/checkout@v7
@@ -63,9 +64,9 @@ jobs:
             args+=(--base-ref "origin/${GITHUB_BASE_REF:-develop}" --head-ref HEAD)
           fi
         else
-          args+=(--base-ref "${INPUT_BASE_REF:-origin/develop}" --head-ref HEAD)
+          args+=("--base-ref=${INPUT_BASE_REF:-origin/develop}" --head-ref HEAD)
           if [ -n "${INPUT_ALLOW_CHANGED}" ]; then
-            args+=(--allow-changed "${INPUT_ALLOW_CHANGED}")
+            args+=("--allow-changed=${INPUT_ALLOW_CHANGED}")
           fi
           if [ "${INPUT_ADVISORY}" = "true" ]; then
             args+=(--advisory)

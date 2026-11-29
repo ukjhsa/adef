@@ -146,6 +146,22 @@ class TestPrBodyParsing(unittest.TestCase):
             [],
         )
 
+    def test_markdown_bold_colon_backtick_key_and_inline_triple_backticks(self) -> None:
+        body = "\n".join(
+            [
+                "```Parity-Allow-Changed: none``` can be used when nothing changes.",
+                "",
+                "**Parity-Allow-Changed:** SaNSDE",
+                "__Parity-Allow-Changed:__ SDE",
+                "`Parity-Allow-Changed`: jDE",
+                "`Parity-Allow-Changed:` DEPD",
+                "- **Parity-Allow-Changed:** ISADE",
+                "`Parity-Allow-Changed: NSDE`",
+            ]
+        )
+        tokens = vp.parse_allow_changed_from_pr_body(body)
+        self.assertEqual(tokens, ["SaNSDE", "SDE", "jDE", "DEPD", "ISADE"])
+
 
 class TestPrepareParityConfig(unittest.TestCase):
     def test_preserves_explicit_zero_seed_and_expands_problems(self) -> None:
@@ -334,6 +350,61 @@ class TestOutputComparisonAndRunner(unittest.TestCase):
                 if err_substr:
                     self.assertIn(err_substr, outcome.error_message)
 
+            # Verify 2-line header-only success_performance.csv is rejected as truncated,
+            # while a 3-line file (2 header lines + 1 problem row) passes.
+            sp_script = root / "fake_sp.py"
+            sp_script.write_text(
+                "import json, pathlib, sys\n"
+                "cfg = json.loads(pathlib.Path(sys.argv[2]).read_text(encoding='utf-8'))\n"
+                "content = 'Problem/Algorithm,jDE,,,,\\n,NFE,SRun,SRate,SP\\n'\n"
+                "if cfg['with_row']:\n"
+                "    content += 'Sphere,30000,3,1,30000,\\n'\n"
+                "pathlib.Path('experiments_success_performance.csv').write_text(content, encoding='utf-8')\n",
+                encoding="utf-8",
+            )
+            if os.name == "nt":
+                sp_wrapper = root / "fake_sp.cmd"
+                sp_wrapper.write_text(
+                    f'@"{sys.executable}" "{sp_script}" %*\r\n', encoding="utf-8"
+                )
+            else:
+                sp_wrapper = root / "fake_sp.sh"
+                sp_wrapper.write_text(
+                    f'#!/bin/sh\nexec "{sys.executable}" "{sp_script}" "$@"\n',
+                    encoding="utf-8",
+                )
+                sp_wrapper.chmod(sp_wrapper.stat().st_mode | stat.S_IXUSR)
+
+            sp_expected = {"experiments_success_performance.csv": vp.SUMMARY_CATEGORY}
+            cfg_no_row = root / "cfg_sp_no_row.json"
+            cfg_no_row.write_text(json.dumps({"with_row": False}), encoding="utf-8")
+            out_no_row = vp.run_adef_for_config(
+                sp_wrapper, cfg_no_row, root / "out_sp_no_row", sp_expected, [42], 30
+            )
+            self.assertFalse(out_no_row.success)
+            self.assertIn("header-only/truncated", out_no_row.error_message)
+
+            cfg_with_row = root / "cfg_sp_with_row.json"
+            cfg_with_row.write_text(json.dumps({"with_row": True}), encoding="utf-8")
+            out_with_row = vp.run_adef_for_config(
+                sp_wrapper, cfg_with_row, root / "out_sp_with_row", sp_expected, [42], 30
+            )
+            self.assertTrue(out_with_row.success)
+
+    def test_compare_output_directories_detects_nested_files(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            b_dir = root / "base"
+            h_dir = root / "head"
+            (b_dir / "sub").mkdir(parents=True)
+            (h_dir / "sub").mkdir(parents=True)
+            (b_dir / "sub" / "nested.csv").write_bytes(b"a\n1\n")
+            (h_dir / "sub" / "nested.csv").write_bytes(b"a\n2\n")
+            diffs, _, total = vp.compare_output_directories(b_dir, h_dir, {}, {})
+            self.assertEqual(total, 1)
+            self.assertEqual(len(diffs), 1)
+            self.assertEqual(diffs[0].filename, "sub/nested.csv")
+
 
 class TestVerdictAndReporting(unittest.TestCase):
     def test_evaluate_verdict_strict_and_advisory(self) -> None:
@@ -425,6 +496,69 @@ class TestVerdictAndReporting(unittest.TestCase):
         loaded = json.loads(serialized)
         self.assertFalse(loaded["passed"])
         self.assertEqual(len(loaded["results"]), 2)
+
+    def test_markdown_and_text_reports_preserve_worktree_label_and_escape_multiline_details(
+        self,
+    ) -> None:
+        r_err = vp.ConfigResult(
+            config_id="jDE",
+            rel_path="example/jDE.json",
+            status=vp.STATUS_ERROR,
+            allowed=False,
+            assessment="Execution error",
+            details="HEAD failed: exit 1:\nterminate called\n  what(): bad | ```fence```",
+        )
+        report = vp.ParityReport(
+            base_commit="1111111111111111111111111111111111111111",
+            head_commit="222222222222-worktree",
+            base_description="merge-base of develop and HEAD",
+            head_description="working tree based on 222222222222",
+            platform_info="Linux x86_64",
+            compiler_info="GNU 13.3.0",
+            build_type="Release",
+            problems=["Sphere"],
+            runs=1,
+            max_generations=10,
+            forced_seed=None,
+            default_seed=42,
+            allow_all=False,
+            allow_changed=[],
+            unrecognized_allow_changed=["bad`token"],
+            advisory=False,
+            results=[r_err],
+            passed=False,
+            total_duration_seconds=1.5,
+        )
+        md = vp.render_markdown_report(report)
+        self.assertIn("`222222222222-worktree`", md)
+        self.assertIn("``bad`token``", md)
+        table_rows = [ln for ln in md.splitlines() if ln.startswith("| `jDE` |")]
+        self.assertEqual(len(table_rows), 1)
+        self.assertTrue(table_rows[0].endswith(" |"))
+        self.assertIn("terminate called what(): bad \\| ```fence```", table_rows[0])
+        self.assertIn("````text", md)
+
+        txt = vp.render_text_report(report)
+        self.assertIn("222222222222-worktree", txt)
+        txt_rows = [ln for ln in txt.splitlines() if ln.startswith("jDE ")]
+        self.assertEqual(len(txt_rows), 1)
+        self.assertIn("terminate called what(): bad", txt_rows[0])
+
+    def test_normalize_argv_allows_dash_prefixed_cmake_args(self) -> None:
+        parser = vp.build_arg_parser()
+        args = parser.parse_args(
+            vp._normalize_argv(
+                [
+                    "--cmake-arg",
+                    "-DBUILD_SHARED_LIBS=ON",
+                    "--cmake-arg=-DCMAKE_CXX_FLAGS=-O2",
+                ]
+            )
+        )
+        self.assertEqual(
+            args.cmake_arg,
+            ["-DBUILD_SHARED_LIBS=ON", "-DCMAKE_CXX_FLAGS=-O2"],
+        )
 
 
 class TestGitHelpers(unittest.TestCase):
@@ -525,6 +659,77 @@ class TestGitHelpers(unittest.TestCase):
         args = parser.parse_args(["--working-tree", "--head-ref", "HEAD"])
         with self.assertRaises(RuntimeError):
             vp.execute_parity_check(args)
+
+    def test_detect_default_base_ref_prefers_develop_over_main_without_origin_develop(
+        self,
+    ) -> None:
+        root = Path(tempfile.mkdtemp(prefix="adef-parity-baseref-"))
+        try:
+            repo = root / "repo"
+            repo.mkdir()
+            self._git(repo, "init", "-b", "develop")
+            self._git(repo, "config", "user.email", "test@example.com")
+            self._git(repo, "config", "user.name", "Test User")
+            (repo / "a.txt").write_text("v1\n", encoding="utf-8")
+            self._git(repo, "add", "a.txt")
+            self._git(repo, "commit", "-m", "develop base")
+            dev_sha = self._git(repo, "rev-parse", "HEAD")
+
+            self._git(repo, "checkout", "-b", "feat/x")
+            (repo / "a.txt").write_text("v2\n", encoding="utf-8")
+            self._git(repo, "add", "a.txt")
+            self._git(repo, "commit", "-m", "intermediate")
+            mid_sha = self._git(repo, "rev-parse", "HEAD")
+            self._git(repo, "branch", "main", mid_sha)
+
+            (repo / "a.txt").write_text("v3\n", encoding="utf-8")
+            self._git(repo, "add", "a.txt")
+            self._git(repo, "commit", "-m", "feature tip")
+            head_sha = self._git(repo, "rev-parse", "HEAD")
+
+            old_nosys = os.environ.get("GIT_CONFIG_NOSYSTEM")
+            old_glob = os.environ.get("GIT_CONFIG_GLOBAL")
+            os.environ["GIT_CONFIG_NOSYSTEM"] = "1"
+            os.environ["GIT_CONFIG_GLOBAL"] = os.devnull
+            try:
+                ref, mb = vp._detect_default_base_ref(repo, head_sha)
+            finally:
+                if old_nosys is None:
+                    os.environ.pop("GIT_CONFIG_NOSYSTEM", None)
+                else:
+                    os.environ["GIT_CONFIG_NOSYSTEM"] = old_nosys
+                if old_glob is None:
+                    os.environ.pop("GIT_CONFIG_GLOBAL", None)
+                else:
+                    os.environ["GIT_CONFIG_GLOBAL"] = old_glob
+
+            self.assertEqual(ref, "develop")
+            self.assertEqual(mb, dev_sha)
+        finally:
+            vp._rmtree_robust(root)
+
+    def test_configs_none_or_empty_is_rejected(self) -> None:
+        parser = vp.build_arg_parser()
+        old_nosys = os.environ.get("GIT_CONFIG_NOSYSTEM")
+        old_glob = os.environ.get("GIT_CONFIG_GLOBAL")
+        os.environ["GIT_CONFIG_NOSYSTEM"] = "1"
+        os.environ["GIT_CONFIG_GLOBAL"] = os.devnull
+        try:
+            for bad_val in ("none", ","):
+                args = parser.parse_args(
+                    ["--repo", str(REPO_ROOT), "--configs", bad_val]
+                )
+                with self.assertRaises(RuntimeError):
+                    vp.execute_parity_check(args)
+        finally:
+            if old_nosys is None:
+                os.environ.pop("GIT_CONFIG_NOSYSTEM", None)
+            else:
+                os.environ["GIT_CONFIG_NOSYSTEM"] = old_nosys
+            if old_glob is None:
+                os.environ.pop("GIT_CONFIG_GLOBAL", None)
+            else:
+                os.environ["GIT_CONFIG_GLOBAL"] = old_glob
 
 
 if __name__ == "__main__":
