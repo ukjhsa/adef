@@ -742,7 +742,7 @@ Learning-period modes (`LearningPeriodFunction`):
 Probability floor (`RouletteWheelSelectionFunction`):
 - Optional JSON field `"probability_floor"` (non-negative finite `double`, default `0.0`; also accessible via `set_probability_floor()` / `probability_floor()`) specifies an additive floor $\varepsilon$ applied to each candidate's non-negative raw score prior to normalization.
 - When omitted or `0.0`, strict zero-weight normalization is preserved (matching `SaNSDE` 2008).
-- When $\varepsilon > 0$, each candidate receives pre-normalization weight $\max(\text{raw\_score}_k, 0) + \varepsilon$ (with zero-trial candidates treated as $0.0 + \varepsilon = \varepsilon$, never `NaN`), preventing candidate starvation after zero-win periods (matching `SaDE` 2009). Negative or non-finite values fail fast with `std::invalid_argument`.
+- When $\varepsilon > 0$, each candidate receives pre-normalization weight $\max(\text{raw score}_k, 0) + \varepsilon$ (with zero-trial candidates treated as $0.0 + \varepsilon = \varepsilon$, never `NaN`), preventing candidate starvation after zero-win periods (matching `SaDE` 2009). Negative or non-finite values fail fast with `std::invalid_argument`.
 
 ##### Design issue
 What the use does `BaseFunction` have?
