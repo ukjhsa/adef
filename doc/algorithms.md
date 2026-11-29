@@ -8,7 +8,8 @@ This document lists the adaptive Differential Evolution (DE) algorithms supporte
 | --- | --- | --- | --- |
 | **DEPD** | Differential Evolution with Pre-calculated Differentials | [DEPD.json](../example/DEPD.json) | [Ali & Törn (2004)](#depd) |
 | **NSDE** | Differential Evolution with Neighborhood Search | [NSDE.json](../example/NSDE.json) | [Yang, Yao, & He (2008)](#nsde) |
-| **SaDE** | Self-adaptive Differential Evolution | [SaDE.json](../example/SaDE.json) | [Qin & Suganthan (2005); Qin, Huang, & Suganthan (2009)](#sade) |
+| **SaDE_2005** | Self-adaptive Differential Evolution (fixed-period) | [SaDE_2005.json](../example/SaDE_2005.json) (alias: [SaDE.json](../example/SaDE.json)) | [Qin & Suganthan (2005)](#sade) |
+| **SaDE_2009** | Self-adaptive Differential Evolution (sliding-window) | [SaDE_2009.json](../example/SaDE_2009.json) | [Qin, Huang, & Suganthan (2009)](#sade) |
 | **SaNSDE** | Self-adaptive Differential Evolution with Neighborhood Search | [SaNSDE.json](../example/SaNSDE.json) | [Yang, Tang, & Yao (2008)](#sansde) |
 | **jDE** | jDE | [jDE.json](../example/jDE.json) | [Brest et al. (2006)](#jde) |
 | **ISADE** | Improved Self-Adaptive control parameter of Differential Evolution | [ISADE.json](../example/ISADE.json) | [Jia, Gong, & Wu (2009)](#isade) |
@@ -25,17 +26,23 @@ This document lists the adaptive Differential Evolution (DE) algorithms supporte
 **Differential Evolution with Neighborhood Search**
 
 - Z. Yang, X. Yao, and J. He, "Making a difference to differential evolution," *Advances in Metaheuristics for Hard Optimization*, pp. 397–414, 2008.
+- Example configuration ([NSDE.json](../example/NSDE.json)): uses an unbounded finite `RealControlRange` $(-\infty, +\infty)$ for $F \sim \mathcal{N}(0.5, 0.5)$ / $\text{Cauchy}(0, 1)$.
 
 ### SaDE
 **Self-adaptive Differential Evolution**
 
 - A. K. Qin and P. N. Suganthan, "Self-adaptive differential evolution algorithm for numerical optimization," in *IEEE Congress on Evolutionary Computation*, IEEE, vol. 2, 2005, pp. 1785–1791.
 - A. K. Qin, V. L. Huang, and P. N. Suganthan, "Differential evolution algorithm with strategy adaptation for global numerical optimization," *IEEE Transactions on Evolutionary Computation*, vol. 13, no. 2, pp. 398–417, 2009.
+- Example configurations:
+  - **SaDE_2005** ([SaDE_2005.json](../example/SaDE_2005.json)): uses `LearningPeriodFunction` in `"fixed_period"` mode ($LP = 50$) for `CR` median adaptation and half-open `RealControlRange` $(0.0, 2.0]$ for $F \sim \mathcal{N}(0.5, 0.3)$.
+  - **SaDE_2009** ([SaDE_2009.json](../example/SaDE_2009.json)): uses `LearningPeriodFunction` in `"sliding_window"` mode ($LP = 50$) for `CR` median adaptation over the trailing $LP$ completed generations and half-open `RealControlRange` $(0.0, 2.0]$ for $F \sim \mathcal{N}(0.5, 0.3)$.
+  - **Backward-compatible alias**: [SaDE.json](../example/SaDE.json) is retained for compatibility and maps to the `SaDE_2005` configuration (omitting `"mode"` to use the default `"fixed_period"` behavior, with $F \in (0.0, 2.0]$). Both `SaDE_2005` and `SaDE_2009` are included in [fully_exp.json](../example/fully_exp.json).
 
 ### SaNSDE
 **Self-adaptive Differential Evolution with Neighborhood Search**
 
 - Z. Yang, K. Tang, and X. Yao, "Self-adaptive differential evolution with neighborhood search," in *IEEE Congress on Evolutionary Computation*, IEEE, 2008, pp. 1110–1116.
+- Example configuration ([SaNSDE.json](../example/SaNSDE.json)): uses an unbounded finite `RealControlRange` $(-\infty, +\infty)$ for $F \sim \mathcal{N}(0.5, 0.3)$ / $\text{Cauchy}(0, 1)$, keeps `"fixed_period"` learning-period updates ($LP = 50$), and keeps the default `"probability_floor": 0.0` in `RouletteWheelSelectionFunction`.
 
 ### jDE
 **jDE**

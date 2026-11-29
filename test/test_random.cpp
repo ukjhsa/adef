@@ -1121,6 +1121,8 @@ bool test_experiment_multi_run_and_optional_config()
             "example/rand1bin_F0.5CR0.5.json",
             "example/jDE.json",
             "example/SaDE.json",
+            "example/SaDE_2005.json",
+            "example/SaDE_2009.json",
             "example/SDE.json",
             "example/NSDE.json",
             "example/SaNSDE.json",

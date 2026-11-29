@@ -164,4 +164,15 @@ if(BUILD_TESTING)
              COMMAND test_adaptive_de_bugfixes
              WORKING_DIRECTORY $<TARGET_FILE_DIR:test_adaptive_de_bugfixes>)
     set_tests_properties(test_adaptive_de_bugfixes PROPERTIES TIMEOUT 120)
+
+    add_executable(test_learning_period_floor_and_control_range
+                   test/test_learning_period_floor_and_control_range.cpp)
+    target_link_libraries(test_learning_period_floor_and_control_range PRIVATE adef::adef)
+    set_target_properties(test_learning_period_floor_and_control_range PROPERTIES
+                          RUNTIME_OUTPUT_DIRECTORY ${PROJECT_BINARY_DIR}
+                          CXX_EXTENSIONS OFF)
+    add_test(NAME test_learning_period_floor_and_control_range
+             COMMAND test_learning_period_floor_and_control_range
+             WORKING_DIRECTORY $<TARGET_FILE_DIR:test_learning_period_floor_and_control_range>)
+    set_tests_properties(test_learning_period_floor_and_control_range PROPERTIES TIMEOUT 120)
 endif()

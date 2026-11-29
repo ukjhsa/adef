@@ -19,6 +19,7 @@
 #include "Random.h"
 #include "Repository.h"
 #include "Statistics.h"
+#include "cm/cr/ControlRange.h"
 #include "util/math_tool.h"
 
 namespace {
@@ -155,10 +156,8 @@ private:
 
 struct AlgorithmCase {
     std::string name;
-    double f_lower;
-    double f_upper;
-    double cr_lower;
-    double cr_upper;
+    adef::RealControlRange f_range;
+    adef::RealControlRange cr_range;
     std::string f_json;
     std::string cr_json;
 };
@@ -268,16 +267,12 @@ bool verify_algorithm_case(const AlgorithmCase& alg)
                 const double f_val = ra.f_history[gen][ind];
                 const double cr_val = ra.cr_history[gen][ind];
 
-                if (!require(std::isfinite(f_val) &&
-                                 adef::is_less_equal(alg.f_lower, f_val) &&
-                                 adef::is_less_equal(f_val, alg.f_upper),
+                if (!require(std::isfinite(f_val) && alg.f_range.is_valid(f_val),
                              alg.name + ": F out of bounds or non-finite (" +
                                  std::to_string(f_val) + ")")) {
                     return false;
                 }
-                if (!require(std::isfinite(cr_val) &&
-                                 adef::is_less_equal(alg.cr_lower, cr_val) &&
-                                 adef::is_less_equal(cr_val, alg.cr_upper),
+                if (!require(std::isfinite(cr_val) && alg.cr_range.is_valid(cr_val),
                              alg.name + ": CR out of bounds or non-finite (" +
                                  std::to_string(cr_val) + ")")) {
                     return false;
@@ -335,8 +330,8 @@ std::vector<AlgorithmCase> make_algorithm_cases()
     // 0a. rand1bin: SingleControlFunction + SingleControlParameter + ConstantFunction
     cases.push_back({
         "rand1bin",
-        0.0, 1.0,
-        0.0, 1.0,
+        adef::RealControlRange(0.0, 1.0),
+        adef::RealControlRange(0.0, 1.0),
         R"({
             "classname": "RealControlMechanism",
             "ControlRange": { "classname": "RealControlRange", "lower_bound": 0.0, "upper_bound": 1.0 },
@@ -364,8 +359,8 @@ std::vector<AlgorithmCase> make_algorithm_cases()
     // 0b. jDE: MultipleControlFunction + MultipleControlParameter + BetterOffspringControlSelection
     cases.push_back({
         "jDE",
-        0.1, 1.0,
-        0.0, 1.0,
+        adef::RealControlRange(0.1, 1.0),
+        adef::RealControlRange(0.0, 1.0),
         R"({
             "classname": "RealControlMechanism",
             "ControlRange": { "classname": "RealControlRange", "lower_bound": 0.1, "upper_bound": 1.0 },
@@ -405,8 +400,8 @@ std::vector<AlgorithmCase> make_algorithm_cases()
     // 1. DEPD: SingleControlFunction + SingleControlParameter + Min/MaxFitnessControlUpdate
     cases.push_back({
         "DEPD",
-        0.4, 1.0,
-        0.0, 1.0,
+        adef::RealControlRange(0.4, 1.0),
+        adef::RealControlRange(0.0, 1.0),
         R"({
             "classname": "RealControlMechanism",
             "ControlRange": { "classname": "RealControlRange", "lower_bound": 0.4, "upper_bound": 1.0 },
@@ -442,8 +437,8 @@ std::vector<AlgorithmCase> make_algorithm_cases()
     // 2. ISADE: MultipleControlFunction + Min/Average/CurrentFitnessControlUpdate on both F and CR
     cases.push_back({
         "ISADE",
-        0.0, 1.0,
-        0.0, 1.0,
+        adef::RealControlRange(0.0, 1.0),
+        adef::RealControlRange(0.0, 1.0),
         R"({
             "classname": "RealControlMechanism",
             "ControlRange": { "classname": "RealControlRange", "lower_bound": 0.0, "upper_bound": 1.0 },
@@ -492,14 +487,14 @@ std::vector<AlgorithmCase> make_algorithm_cases()
         })"
     });
 
-    // 3. SaDE: SadeCrControlMechanism + SingleControlFunction + MultipleControlParameter + LearningPeriodFunction + GenerationControlUpdate
+    // 3a. SaDE_2005: F in (0.0, 2.0] + fixed_period LearningPeriodFunction
     cases.push_back({
-        "SaDE",
-        0.0, 1.0,
-        0.0, 1.0,
+        "SaDE_2005",
+        adef::RealControlRange(0.0, 2.0, false, true),
+        adef::RealControlRange(0.0, 1.0),
         R"({
             "classname": "RealControlMechanism",
-            "ControlRange": { "classname": "RealControlRange", "lower_bound": 0.0, "upper_bound": 1.0 },
+            "ControlRange": { "classname": "RealControlRange", "lower_bound": 0.0, "upper_bound": 2.0, "lower_inclusive": false },
             "ControlParameter": { "classname": "RealMultipleControlParameter", "number_of_objects": 10 },
             "ControlFunction": {
                 "classname": "SingleControlFunction",
@@ -523,6 +518,55 @@ std::vector<AlgorithmCase> make_algorithm_cases()
                     "mean": {
                         "classname": "RealLearningPeriodFunction",
                         "learning_period": 4,
+                        "mode": "fixed_period",
+                        "object": {
+                            "classname": "RealMedianFunction",
+                            "storage_size": 40,
+                            "initial_value": 0.5
+                        }
+                    },
+                    "stddev": { "classname": "RealConstantFunction", "object": 0.1 }
+                }
+            },
+            "ControlSelection": { "classname": "RealBetterOffspringControlSelection" },
+            "ControlUpdate": [
+                { "classname": "GenerationControlUpdate" }
+            ]
+        })"
+    });
+
+    // 3b. SaDE_2009: F in (0.0, 2.0] + sliding_window LearningPeriodFunction
+    cases.push_back({
+        "SaDE_2009",
+        adef::RealControlRange(0.0, 2.0, false, true),
+        adef::RealControlRange(0.0, 1.0),
+        R"({
+            "classname": "RealControlMechanism",
+            "ControlRange": { "classname": "RealControlRange", "lower_bound": 0.0, "upper_bound": 2.0, "lower_inclusive": false },
+            "ControlParameter": { "classname": "RealMultipleControlParameter", "number_of_objects": 10 },
+            "ControlFunction": {
+                "classname": "SingleControlFunction",
+                "Function": {
+                    "classname": "RealNormalDisFunction",
+                    "mean": { "classname": "RealConstantFunction", "object": 0.5 },
+                    "stddev": { "classname": "RealConstantFunction", "object": 0.3 }
+                }
+            },
+            "ControlSelection": { "classname": "NonInfoControlSelection" },
+            "ControlUpdate": []
+        })",
+        R"({
+            "classname": "SadeCrControlMechanism",
+            "ControlRange": { "classname": "RealControlRange", "lower_bound": 0.0, "upper_bound": 1.0 },
+            "ControlParameter": { "classname": "RealMultipleControlParameter", "number_of_objects": 10 },
+            "ControlFunction": {
+                "classname": "SingleControlFunction",
+                "Function": {
+                    "classname": "RealNormalDisFunction",
+                    "mean": {
+                        "classname": "RealLearningPeriodFunction",
+                        "learning_period": 4,
+                        "mode": "sliding_window",
                         "object": {
                             "classname": "RealMedianFunction",
                             "storage_size": 40,
@@ -542,8 +586,8 @@ std::vector<AlgorithmCase> make_algorithm_cases()
     // 4. SDE: SdeFControlMechanism + SdeFControlUpdate + Function-initialized MultipleControlParameter
     cases.push_back({
         "SDE",
-        0.0, 1.0,
-        0.0, 1.0,
+        adef::RealControlRange(0.0, 1.0),
+        adef::RealControlRange(0.0, 1.0),
         R"({
             "classname": "SdeFControlMechanism",
             "ControlRange": { "classname": "RealControlRange", "lower_bound": 0.0, "upper_bound": 1.0 },
@@ -591,14 +635,14 @@ std::vector<AlgorithmCase> make_algorithm_cases()
         })"
     });
 
-    // 5. NSDE: IndirectControlMechanism + nested ControlMechanism (RandomSelectionFunction)
+    // 5. NSDE: IndirectControlMechanism + unbounded F RealControlRange + RandomSelectionFunction
     cases.push_back({
         "NSDE",
-        0.0, 1.0,
-        0.0, 1.0,
+        adef::RealControlRange(),
+        adef::RealControlRange(0.0, 1.0),
         R"({
             "classname": "RealIndirectControlMechanism",
-            "ControlRange": { "classname": "RealControlRange", "lower_bound": 0.0, "upper_bound": 1.0 },
+            "ControlRange": { "classname": "RealControlRange" },
             "ControlParameter": { "classname": "RealMultipleControlParameter", "number_of_objects": 10 },
             "ControlSelection": { "classname": "NonInfoControlSelection" },
             "ControlUpdate": [],
@@ -645,15 +689,15 @@ std::vector<AlgorithmCase> make_algorithm_cases()
         })"
     });
 
-    // 6. SaNSDE: IndirectControlMechanism + nested LearningPeriodFunction + RouletteWheelSelectionFunction
-    //    with GenerationControlUpdate on the inner mechanism + SadeCrControlMechanism (WeightedAverageFunction)
+    // 6. SaNSDE: IndirectControlMechanism + unbounded F RealControlRange + fixed_period LearningPeriodFunction
+    //    + RouletteWheelSelectionFunction (default probability_floor = 0.0) + SadeCrControlMechanism
     cases.push_back({
         "SaNSDE",
-        0.0, 1.0,
-        0.0, 1.0,
+        adef::RealControlRange(),
+        adef::RealControlRange(0.0, 1.0),
         R"({
             "classname": "RealIndirectControlMechanism",
-            "ControlRange": { "classname": "RealControlRange", "lower_bound": 0.0, "upper_bound": 1.0 },
+            "ControlRange": { "classname": "RealControlRange" },
             "ControlParameter": { "classname": "RealMultipleControlParameter", "number_of_objects": 10 },
             "ControlSelection": { "classname": "NonInfoControlSelection" },
             "ControlUpdate": [],
@@ -733,7 +777,7 @@ int main()
         }
     }
 
-    std::cout << "All adaptive DE deterministic integration tests passed (rand1bin, jDE, DEPD, ISADE, SaDE, SDE, NSDE, SaNSDE)."
+    std::cout << "All adaptive DE deterministic integration tests passed (rand1bin, jDE, DEPD, ISADE, SaDE_2005, SaDE_2009, SDE, NSDE, SaNSDE)."
               << std::endl;
     return 0;
 }

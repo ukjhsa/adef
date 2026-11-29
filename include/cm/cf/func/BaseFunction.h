@@ -70,6 +70,41 @@ Update states in order to the next call for generate().
 */
     virtual void update() = 0;
 /**
+@brief Configure whether this function retains generation-tagged sliding-window
+memory across update() calls instead of clearing memory on update().
+
+Defaults to a no-op for functions without generation-window memory.
+*/
+    virtual void set_generation_window_mode(bool /*enabled*/)
+    {
+    }
+/**
+@brief Reset generation-window tracking and clear any retained windowed entries.
+
+Defaults to a no-op for functions without generation-window memory.
+*/
+    virtual void reset_generation_window()
+    {
+    }
+/**
+@brief Set the 1-indexed generation stamped onto subsequent record() entries
+when generation-window mode is enabled.
+
+Defaults to a no-op for functions without generation-window memory.
+*/
+    virtual void set_active_generation(int /*generation*/)
+    {
+    }
+/**
+@brief Evict all generation-tagged entries recorded before @a min_generation
+when generation-window mode is enabled.
+
+Defaults to a no-op for functions without generation-window memory.
+*/
+    virtual void evict_before_generation(int /*min_generation*/)
+    {
+    }
+/**
 @brief Return the number of parameters to be recorded.
 */
     virtual unsigned int number_of_parameters() const = 0;
