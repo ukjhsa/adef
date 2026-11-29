@@ -41,6 +41,9 @@ RouletteWheelSelectionFunction has extra configurations:
 - member
     - name: "score_size"
     - value: <tt>unsigned int</tt>
+- member (optional)
+    - name: "probability_floor"
+    - value: non-negative finite @c double (default: @c 0.0)
 - member:
     - name: "object"
     - value: array configurations
@@ -63,10 +66,13 @@ public:
 /**
 @brief The default constructor.
 
-The default value of the maximum of score size is 0.
+The default value of the maximum of score size is 0 and probability floor is 0.0.
 */
     RouletteWheelSelectionFunction() :
-        score_size_(0)
+        score_size_(0),
+        probability_floor_(Score{0}),
+        generation_window_mode_(false),
+        active_generation_(1)
     {
     }
 /**
@@ -75,6 +81,9 @@ The default value of the maximum of score size is 0.
     RouletteWheelSelectionFunction(const RouletteWheelSelectionFunction& rhs) :
         ScoredFunction<T>(rhs),
         score_size_(rhs.score_size_),
+        probability_floor_(rhs.probability_floor_),
+        generation_window_mode_(rhs.generation_window_mode_),
+        active_generation_(rhs.active_generation_),
         valued_objects_(rhs.valued_objects_)
     {
     }
@@ -148,6 +157,22 @@ its configuration should be
 
         score_size_ = config.get_uint_value("score_size");
 
+        auto floor_config = config.get_config("probability_floor");
+        if (floor_config.is_null()) {
+            probability_floor_ = Score{0};
+        }
+        else if (floor_config.is_number()) {
+            set_probability_floor(floor_config.get_double_value());
+        }
+        else {
+            throw std::invalid_argument(
+                "Invalid RouletteWheelSelectionFunction \"probability_floor\": "
+                "expected a finite non-negative number.");
+        }
+
+        valued_objects_.clear();
+        generation_window_mode_ = false;
+        active_generation_ = 1;
         auto object_config = config.get_config("object");
         auto object_size = object_config.get_array_size();
         for (decltype(object_size) idx = 0; idx < object_size; ++idx) {
@@ -161,6 +186,28 @@ its configuration should be
             v.object_ = object;
             valued_objects_.push_back(v);
         }
+    }
+
+/**
+@brief Set the additive probability floor (@f$\varepsilon \ge 0@f$) applied prior to normalization.
+@exception std::invalid_argument if @a floor is negative or non-finite.
+*/
+    void set_probability_floor(Score floor)
+    {
+        if (!std::isfinite(floor) || floor < Score{0}) {
+            throw std::invalid_argument(
+                "Invalid RouletteWheelSelectionFunction \"probability_floor\": "
+                "must be a finite non-negative number.");
+        }
+        probability_floor_ = floor;
+    }
+
+/**
+@brief Return the configured additive probability floor (@f$\varepsilon@f$).
+*/
+    Score probability_floor() const noexcept
+    {
+        return probability_floor_;
     }
 
     void init(std::shared_ptr<Repository> repos) override
@@ -183,25 +230,32 @@ its configuration should be
             throw std::logic_error("RouletteWheelSelectionFunction has no objects.");
         }
 
-        Score max_score = 0;
+        Score max_raw_score = 0;
         for (const auto& valued_object : valued_objects_) {
-            if (valued_object.score_ > max_score) {
-                max_score = valued_object.score_;
+            if (valued_object.score_ > max_raw_score) {
+                max_raw_score = valued_object.score_;
             }
         }
 
-        // If all scores are non-positive (including all zero), select uniformly at random.
-        if (!(max_score > Score{0})) {
+        const Score scale = (probability_floor_ > max_raw_score)
+                                ? probability_floor_
+                                : max_raw_score;
+
+        // If all scores are non-positive and no probability floor is configured,
+        // select uniformly at random.
+        if (!(scale > Score{0})) {
             auto index = BaseFunction::random_->uniform_index(valued_objects_.size());
             return valued_objects_.at(index).object_.object;
         }
 
-        const bool has_infinite_score = std::isinf(max_score);
-        auto normalized_weight = [max_score, has_infinite_score](Score score) -> Score {
+        const bool has_infinite_score = std::isinf(max_raw_score);
+        const Score floor = probability_floor_;
+        auto normalized_weight = [scale, has_infinite_score, floor](Score score) -> Score {
             if (has_infinite_score) {
                 return (std::isinf(score) && score > Score{0}) ? Score{1} : Score{0};
             }
-            return score > Score{0} ? score / max_score : Score{0};
+            const Score raw_pos = (score > Score{0}) ? score : Score{0};
+            return (raw_pos / scale) + (floor / scale);
         };
 
         Score sum_weight = 0;
@@ -233,8 +287,8 @@ its configuration should be
         return valued_objects_.at(last_positive_index).object_.object;
     }
 
-    bool record(const std::vector<std::any>& params,
-                const std::string& name = "") override
+    bool record(const std::vector<std::any>& /*params*/,
+                const std::string& /*name*/ = "") override
     {
         return true;
     }
@@ -242,7 +296,7 @@ its configuration should be
     bool record(const std::vector<std::any>& params,
                 std::shared_ptr<const Individual> parent,
                 std::shared_ptr<const Individual> offspring,
-                const std::string& name = "") override
+                const std::string& /*name*/ = "") override
     {
         // only one param
         auto param = std::any_cast<Object>(params.front());
@@ -255,6 +309,15 @@ its configuration should be
             throw std::logic_error("RouletteWheelSelectionFunction accept wrong record parameter.");
         }
 
+        if (generation_window_mode_) {
+            if (score_size_ == 0) {
+                return true;
+            }
+            const Score score = scoring_function_->calculate_score(parent, offspring);
+            active_generation_bucket(*result).push_back(score);
+            return true;
+        }
+
         result->scores_.push_back(scoring_function_->calculate_score(parent, offspring));
 
         if (result->scores_.size() > score_size_) {
@@ -263,17 +326,68 @@ its configuration should be
         return true;
     }
 
+    void set_generation_window_mode(bool enabled) override
+    {
+        generation_window_mode_ = enabled;
+        reset_generation_window();
+    }
+
+    void reset_generation_window() override
+    {
+        active_generation_ = 1;
+        for (auto& valued_object : valued_objects_) {
+            valued_object.windowed_scores_.clear();
+        }
+    }
+
+    void set_active_generation(int generation) override
+    {
+        active_generation_ = generation;
+    }
+
+    void evict_before_generation(int min_generation) override
+    {
+        if (!generation_window_mode_) {
+            return;
+        }
+        for (auto& valued_object : valued_objects_) {
+            valued_object.windowed_scores_.erase(
+                std::remove_if(valued_object.windowed_scores_.begin(),
+                               valued_object.windowed_scores_.end(),
+                               [min_generation](const GenerationScoreBucket& bucket) {
+                                   return bucket.generation < min_generation;
+                               }),
+                valued_object.windowed_scores_.end());
+        }
+    }
+
     void update() override
     {
+        if (generation_window_mode_) {
+            for (auto& valued_object : valued_objects_) {
+                Score sum = Score{0};
+                std::size_t count = 0;
+                for (const auto& bucket : valued_object.windowed_scores_) {
+                    for (const auto& score : bucket.scores) {
+                        sum += score;
+                    }
+                    count += bucket.scores.size();
+                }
+                valued_object.score_ =
+                    (count > 0) ? (sum / static_cast<Score>(count)) : Score{0};
+            }
+            return;
+        }
+
         for (auto& valued_object : valued_objects_) {
 
             // update score from score_memory
             valued_object.score_ = 0;
-            for (auto& score : valued_object.scores_) {
+            for (const auto& score : valued_object.scores_) {
                 valued_object.score_ += score;
             }
-            if (valued_object.scores_.size() > 0) {
-                valued_object.score_ /= valued_object.scores_.size();
+            if (!valued_object.scores_.empty()) {
+                valued_object.score_ /= static_cast<Score>(valued_object.scores_.size());
             }
             // clear
             valued_object.scores_.clear();
@@ -289,9 +403,20 @@ private:
 
 /// The size of score
     unsigned int score_size_;
+/// Additive probability floor (epsilon >= 0) applied prior to normalization.
+    Score probability_floor_;
+/// Whether generation-tagged sliding-window retention is active.
+    bool generation_window_mode_;
+/// Current 1-indexed generation stamped onto recorded scores in sliding-window mode.
+    int active_generation_;
 
 /// The type of the encapsulated object.
     using CO = ControlledObject<Object>;
+/// Generation-tagged score bucket for sliding-window mode.
+    struct GenerationScoreBucket {
+        int generation = 0;
+        std::vector<Score> scores;
+    };
 /**
 @brief ValuedObject contains informations of the object including
 its score, and scores.
@@ -300,8 +425,10 @@ its score, and scores.
 
 /// The counter of the score.
         unsigned int score_counter_;
-/// The list of scores of the object.
+/// The list of scores of the object (fixed-period mode).
         std::list<Score> scores_;
+/// Generation-tagged score buckets (sliding-window mode).
+        std::vector<GenerationScoreBucket> windowed_scores_;
 /// The score of the object.
         Score score_;
 /// The object.
@@ -314,6 +441,24 @@ its score, and scores.
     using ScoredFunction<T>::scoring_function_;
 
 private:
+
+    std::vector<Score>& active_generation_bucket(ValuedObject& valued_object)
+    {
+        auto& buckets = valued_object.windowed_scores_;
+        if (!buckets.empty() && buckets.back().generation == active_generation_) {
+            return buckets.back().scores;
+        }
+        auto it = std::find_if(buckets.begin(),
+                               buckets.end(),
+                               [this](const GenerationScoreBucket& bucket) {
+                                   return bucket.generation == active_generation_;
+                               });
+        if (it == buckets.end()) {
+            buckets.push_back(GenerationScoreBucket{ active_generation_, {} });
+            return buckets.back().scores;
+        }
+        return it->scores;
+    }
 
     std::shared_ptr<Prototype> clone_impl() const override
     {

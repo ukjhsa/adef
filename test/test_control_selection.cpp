@@ -1144,6 +1144,15 @@ bool test_example_configs_synchronized_and_valid(const adef::PrototypeManager& p
     const auto& sansde_mut = sansde_repo.at("Mutation");
     const auto& sansde_cr = sansde_repo.at("Crossover");
 
+    // Verify F ControlRange in example/SaNSDE.json is unbounded (-inf, +inf)
+    const auto& sansde_f_range = sansde_mut.at("F").at("ControlRange");
+    if (!require(sansde_f_range.at("classname") == "RealControlRange" &&
+                     sansde_f_range.find("lower_bound") == sansde_f_range.end() &&
+                     sansde_f_range.find("upper_bound") == sansde_f_range.end(),
+                 "example/SaNSDE.json F ControlRange must be unbounded RealControlRange")) {
+        return false;
+    }
+
     // Verify F inner ControlMechanism fields in example/SaNSDE.json
     const auto& inner_cm = sansde_mut.at("F").at("ControlMechanism");
     if (!require(inner_cm.at("ControlSelection").at("classname") == "RealControlAllOffspringControlSelection",
@@ -1156,9 +1165,19 @@ bool test_example_configs_synchronized_and_valid(const adef::PrototypeManager& p
                  "example/SaNSDE.json F inner ControlUpdate must include GenerationControlUpdate")) {
         return false;
     }
-    const auto& rws_fn = inner_cm.at("ControlFunction").at("Function").at("object");
+    const auto& inner_lp = inner_cm.at("ControlFunction").at("Function");
+    if (!require(inner_lp.find("mode") == inner_lp.end() || inner_lp.at("mode") == "fixed_period",
+                 "example/SaNSDE.json F LearningPeriodFunction must stay in fixed_period mode")) {
+        return false;
+    }
+    const auto& rws_fn = inner_lp.at("object");
     if (!require(rws_fn.at("score_size").get<unsigned int>() == 2500u,
                  "example/SaNSDE.json F score_size must cover population_size * learning_period (2500)")) {
+        return false;
+    }
+    if (!require(rws_fn.find("probability_floor") == rws_fn.end() ||
+                     approx_equal(rws_fn.at("probability_floor").get<double>(), 0.0),
+                 "example/SaNSDE.json F RouletteWheelSelectionFunction must keep probability_floor == 0.0")) {
         return false;
     }
     const auto& rws_objects = rws_fn.at("object");
@@ -1174,45 +1193,89 @@ bool test_example_configs_synchronized_and_valid(const adef::PrototypeManager& p
     }
 
     // Verify CR in example/SaNSDE.json preserves BetterOffspringControlSelection + GenerationControlUpdate
-    // and aligns WeightedAverageFunction object_size to 2500
+    // and aligns WeightedAverageFunction object_size to 2500 in fixed_period mode
     const auto& cr_cm = sansde_cr.at("CR");
+    const auto& sansde_cr_lp = cr_cm.at("ControlFunction").at("Function").at("mean");
     if (!require(cr_cm.at("classname") == "SadeCrControlMechanism" &&
                      cr_cm.at("ControlSelection").at("classname") == "RealBetterOffspringControlSelection" &&
                      cr_cm.at("ControlUpdate").is_array() &&
                      cr_cm.at("ControlUpdate").size() == 1 &&
                      cr_cm.at("ControlUpdate").at(0).at("classname") == "GenerationControlUpdate" &&
-                     cr_cm.at("ControlFunction").at("Function").at("mean").at("object").at("object_size").get<unsigned int>() == 2500u,
-                 "example/SaNSDE.json CR configuration must preserve SadeCr + BetterOffspring + GenerationControlUpdate with object_size=2500")) {
+                     (sansde_cr_lp.find("mode") == sansde_cr_lp.end() || sansde_cr_lp.at("mode") == "fixed_period") &&
+                     sansde_cr_lp.at("object").at("object_size").get<unsigned int>() == 2500u,
+                 "example/SaNSDE.json CR configuration must preserve SadeCr + BetterOffspring + GenerationControlUpdate in fixed_period mode with object_size=2500")) {
         return false;
     }
 
-    // Verify example/SaDE.json storage_size == 2500 and example/NSDE.json inner ControlSelection == NonInfoControlSelection
+    // Verify SaDE_2005.json, SaDE_2009.json, and backward-compatible SaDE.json
+    const auto sade_2005_json = read_json_file(source_dir + "/example/SaDE_2005.json");
+    const auto& sade_2005_repo = sade_2005_json.at("System").at("Experiment").at(0).at("Repository");
+    const auto& sade_2005_f_range = sade_2005_repo.at("Mutation").at("F").at("ControlRange");
+    const auto& sade_2005_cr_lp = sade_2005_repo.at("Crossover").at("CR").at("ControlFunction").at("Function").at("mean");
+    if (!require(sade_2005_repo.at("algorithm_name") == "SaDE_2005" &&
+                     sade_2005_f_range.at("classname") == "RealControlRange" &&
+                     approx_equal(sade_2005_f_range.at("lower_bound").get<double>(), 0.0) &&
+                     approx_equal(sade_2005_f_range.at("upper_bound").get<double>(), 2.0) &&
+                     sade_2005_f_range.at("lower_inclusive").get<bool>() == false &&
+                     sade_2005_cr_lp.at("mode") == "fixed_period" &&
+                     sade_2005_cr_lp.at("object").at("storage_size").get<unsigned int>() == 2500u,
+                 "example/SaDE_2005.json must configure F in (0.0, 2.0] and fixed_period CR MedianFunction with storage_size=2500")) {
+        return false;
+    }
+
+    const auto sade_2009_json = read_json_file(source_dir + "/example/SaDE_2009.json");
+    const auto& sade_2009_repo = sade_2009_json.at("System").at("Experiment").at(0).at("Repository");
+    const auto& sade_2009_f_range = sade_2009_repo.at("Mutation").at("F").at("ControlRange");
+    const auto& sade_2009_cr_lp = sade_2009_repo.at("Crossover").at("CR").at("ControlFunction").at("Function").at("mean");
+    if (!require(sade_2009_repo.at("algorithm_name") == "SaDE_2009" &&
+                     sade_2009_f_range.at("classname") == "RealControlRange" &&
+                     approx_equal(sade_2009_f_range.at("lower_bound").get<double>(), 0.0) &&
+                     approx_equal(sade_2009_f_range.at("upper_bound").get<double>(), 2.0) &&
+                     sade_2009_f_range.at("lower_inclusive").get<bool>() == false &&
+                     sade_2009_cr_lp.at("mode") == "sliding_window" &&
+                     sade_2009_cr_lp.at("object").at("storage_size").get<unsigned int>() == 2500u,
+                 "example/SaDE_2009.json must configure F in (0.0, 2.0] and sliding_window CR MedianFunction with storage_size=2500")) {
+        return false;
+    }
+
     const auto sade_json = read_json_file(source_dir + "/example/SaDE.json");
     const auto& sade_repo = sade_json.at("System").at("Experiment").at(0).at("Repository");
-    if (!require(sade_repo.at("Crossover").at("CR").at("ControlFunction").at("Function").at("mean").at("object").at("storage_size").get<unsigned int>() == 2500u,
-                 "example/SaDE.json CR MedianFunction storage_size must be 2500")) {
+    auto expected_sade_cr = sade_2005_repo.at("Crossover");
+    expected_sade_cr.at("CR").at("ControlFunction").at("Function").at("mean").erase("mode");
+    if (!require(sade_repo.at("Mutation") == sade_2005_repo.at("Mutation") &&
+                     sade_repo.at("Crossover") == expected_sade_cr,
+                 "example/SaDE.json must stay synchronized with example/SaDE_2005.json (using default omitted mode)")) {
         return false;
     }
 
     const auto nsde_json = read_json_file(source_dir + "/example/NSDE.json");
     const auto& nsde_repo = nsde_json.at("System").at("Experiment").at(0).at("Repository");
-    if (!require(nsde_repo.at("Mutation").at("F").at("ControlMechanism").at("ControlSelection").at("classname") == "NonInfoControlSelection",
-                 "example/NSDE.json F inner ControlSelection must be NonInfoControlSelection")) {
+    const auto& nsde_f_range = nsde_repo.at("Mutation").at("F").at("ControlRange");
+    if (!require(nsde_f_range.at("classname") == "RealControlRange" &&
+                     nsde_f_range.find("lower_bound") == nsde_f_range.end() &&
+                     nsde_f_range.find("upper_bound") == nsde_f_range.end() &&
+                     nsde_repo.at("Mutation").at("F").at("ControlMechanism").at("ControlSelection").at("classname") == "NonInfoControlSelection",
+                 "example/NSDE.json must configure unbounded F RealControlRange and NonInfoControlSelection")) {
         return false;
     }
 
-    // Verify all 7 adaptive DE algorithms (23 entries each) in example/fully_exp.json match their standalone example/*.json
+    // Verify all 8 adaptive DE algorithm variants (23 entries each) in example/fully_exp.json match their standalone example/*.json
     const std::vector<std::pair<std::string, std::string>> standalone_examples = {
         { "DEPD", source_dir + "/example/DEPD.json" },
         { "ISADE", source_dir + "/example/ISADE.json" },
         { "jDE", source_dir + "/example/jDE.json" },
         { "NSDE", source_dir + "/example/NSDE.json" },
-        { "SaDE", source_dir + "/example/SaDE.json" },
+        { "SaDE_2005", source_dir + "/example/SaDE_2005.json" },
+        { "SaDE_2009", source_dir + "/example/SaDE_2009.json" },
         { "SaNSDE", source_dir + "/example/SaNSDE.json" },
         { "SDE", source_dir + "/example/SDE.json" }
     };
     const auto fully_json = read_json_file(fully_exp_path);
     const auto& experiments = fully_json.at("System").at("Experiment");
+    if (!require(experiments.size() == standalone_examples.size() * 23,
+                 "Expected exact 184 experiments (8 variants x 23 problems) in example/fully_exp.json")) {
+        return false;
+    }
     for (const auto& entry : standalone_examples) {
         const auto alg_json = read_json_file(entry.second);
         const auto& alg_repo = alg_json.at("System").at("Experiment").at(0).at("Repository");
@@ -1246,6 +1309,8 @@ bool test_example_configs_synchronized_and_valid(const adef::PrototypeManager& p
         source_dir + "/example/jDE.json",
         source_dir + "/example/NSDE.json",
         source_dir + "/example/SaDE.json",
+        source_dir + "/example/SaDE_2005.json",
+        source_dir + "/example/SaDE_2009.json",
         source_dir + "/example/SaNSDE.json",
         source_dir + "/example/SDE.json",
         source_dir + "/example/rand1bin_F0.5CR0.5.json"

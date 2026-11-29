@@ -7,6 +7,7 @@
 #include <any>
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <type_traits>
 #include "GatherInfoFunction.h"
 #include "Configuration.h"
@@ -85,6 +86,10 @@ its configuration should be
         storage_counter_ = 0;
         storage_.clear();
         storage_.reserve(storage_size_);
+
+        generation_window_mode_ = false;
+        active_generation_ = 1;
+        windowed_storage_.clear();
     }
 
     Object generate() override
@@ -96,6 +101,16 @@ its configuration should be
                 const std::string& /*name*/ = "") override
     {
         if (storage_size_ == 0) {
+            return true;
+        }
+        if (generation_window_mode_) {
+            if (params.empty()) {
+                return true;
+            }
+            auto& bucket_values = active_generation_bucket();
+            for (auto&& param : params) {
+                bucket_values.push_back(std::any_cast<Object>(param));
+            }
             return true;
         }
         for (auto&& param : params) {
@@ -119,19 +134,129 @@ its configuration should be
         return record(params, name);
     }
 
+    void set_generation_window_mode(bool enabled) override
+    {
+        generation_window_mode_ = enabled;
+        reset_generation_window();
+    }
+
+    void reset_generation_window() override
+    {
+        active_generation_ = 1;
+        windowed_storage_.clear();
+    }
+
+    void set_active_generation(int generation) override
+    {
+        active_generation_ = generation;
+    }
+
+    void evict_before_generation(int min_generation) override
+    {
+        if (!generation_window_mode_) {
+            return;
+        }
+        windowed_storage_.erase(
+            std::remove_if(windowed_storage_.begin(),
+                           windowed_storage_.end(),
+                           [min_generation](const GenerationBucket& bucket) {
+                               return bucket.generation < min_generation;
+                           }),
+            windowed_storage_.end());
+    }
+
     void update() override
     {
+        if (generation_window_mode_) {
+            std::size_t total_size = 0;
+            for (const auto& bucket : windowed_storage_) {
+                total_size += bucket.values.size();
+            }
+            if (total_size == 0) {
+                return;
+            }
+
+            std::vector<Object> sorted_storage;
+            sorted_storage.reserve(total_size);
+            for (const auto& bucket : windowed_storage_) {
+                sorted_storage.insert(sorted_storage.end(),
+                                      bucket.values.begin(),
+                                      bucket.values.end());
+            }
+            update_median_from_values(sorted_storage);
+            return;
+        }
+
         if (storage_.empty()) {
             return;
         }
 
         auto sorted_storage = storage_;
-        std::sort(sorted_storage.begin(), sorted_storage.end());
+        update_median_from_values(sorted_storage);
 
-        const auto size = sorted_storage.size();
+        storage_.clear();
+        storage_counter_ = 0;
+    }
+/**
+@brief Return the number of parameters to be recorded.
+@return The maximum of the number of parameters.
+*/
+    unsigned int number_of_parameters() const override
+    {
+        return storage_size_;
+    }
+
+private:
+
+    struct GenerationBucket {
+        int generation = 0;
+        std::vector<Object> values;
+    };
+
+/// The median value.
+    Object median_{};
+/// @copydoc GatherInfoFunction::storage_size_
+    using GatherInfoFunction<T>::storage_size_;
+/// The counter of the storage.
+    unsigned int storage_counter_ = 0;
+/// The storage for fixed-period (reset-on-update) mode.
+    std::vector<Object> storage_;
+/// Whether generation-tagged sliding-window retention is active.
+    bool generation_window_mode_ = false;
+/// Current 1-indexed generation stamped onto recorded values in sliding-window mode.
+    int active_generation_ = 1;
+/// Generation-tagged buckets for sliding-window mode.
+    std::vector<GenerationBucket> windowed_storage_;
+
+private:
+
+    std::vector<Object>& active_generation_bucket()
+    {
+        if (!windowed_storage_.empty() &&
+            windowed_storage_.back().generation == active_generation_) {
+            return windowed_storage_.back().values;
+        }
+        auto it = std::find_if(windowed_storage_.begin(),
+                               windowed_storage_.end(),
+                               [this](const GenerationBucket& bucket) {
+                                   return bucket.generation == active_generation_;
+                               });
+        if (it == windowed_storage_.end()) {
+            windowed_storage_.push_back(GenerationBucket{ active_generation_, {} });
+            return windowed_storage_.back().values;
+        }
+        return it->values;
+    }
+
+    void update_median_from_values(std::vector<Object>& values)
+    {
+        const auto size = values.size();
+        const auto mid_it = values.begin() + static_cast<std::ptrdiff_t>(size / 2);
+        std::nth_element(values.begin(), mid_it, values.end());
+
         if (size % 2 == 0) {
-            const Object lo = sorted_storage[size / 2 - 1];
-            const Object hi = sorted_storage[size / 2];
+            const Object hi = *mid_it;
+            const Object lo = *std::max_element(values.begin(), mid_it);
             if constexpr (std::is_floating_point_v<Object>) {
                 const Object sum = lo + hi;
                 median_ = std::isfinite(sum) ? (sum / 2) : (lo / 2 + hi / 2);
@@ -151,33 +276,9 @@ its configuration should be
             }
         }
         else {
-            median_ = sorted_storage[size / 2];
+            median_ = *mid_it;
         }
-
-        storage_.clear();
-        storage_counter_ = 0;
     }
-/**
-@brief Return the number of parameters to be recorded.
-@return The maximum of the number of parameters.
-*/
-    unsigned int number_of_parameters() const override
-    {
-        return storage_size_;
-    }
-
-private:
-
-/// The median value.
-    Object median_{};
-/// @copydoc GatherInfoFunction::storage_size_
-    using GatherInfoFunction<T>::storage_size_;
-/// The counter of the storage.
-    unsigned int storage_counter_ = 0;
-/// The storage.
-    std::vector<Object> storage_;
-
-private:
 
     std::shared_ptr<Prototype> clone_impl() const override
     {

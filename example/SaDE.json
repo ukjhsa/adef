@@ -67,7 +67,8 @@
 							"ControlRange" : {
 								"classname" : "RealControlRange",
 								"lower_bound" : 0.0,
-								"upper_bound" : 1.0
+								"upper_bound" : 2.0,
+								"lower_inclusive" : false
 							},
 							"ControlParameter" : {
 								"classname" : "RealMultipleControlParameter",

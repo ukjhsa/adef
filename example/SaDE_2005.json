@@ -1,0 +1,151 @@
+{
+	"System" : {
+		"classname" : "System",
+		"name" : "experiments",
+		"SystemStatistics" : {
+			"classname" : "SystemStatistics"
+		},
+		"Experiment" : [
+			{
+				"classname" : "Experiment",
+				"number_of_runs" : 3,
+				"ExperimentalStatistics" : {
+					"classname" : "ExperimentalStatistics"
+				},
+				"Repository" : {
+					"classname" : "Repository",
+					"algorithm_name" : "SaDE_2005",
+					"Evolution" : {
+						"classname" : "Evolution",
+						"max_generation" : 10000
+					},
+					"Problem": {
+						"classname" : "Sphere"
+					},
+					"Statistics" : {
+						"classname" : "Statistics",
+						"item" : [
+							"parents",
+							"offspring",
+							"f",
+							"cr"
+						]
+					},
+					"Parameters" : {
+						"classname" : "Parameters"
+					},
+					"Initializer" : {
+						"classname" : "Initializer"
+					},
+					"Evaluator" : {
+						"classname" : "Evaluator"
+					},
+					"Population" : {
+						"classname" : "Population",
+						"population_size" : 50,
+						"Individual" : {
+							"classname" : "Individual"
+						}
+					},
+					"Reproduction" : {
+						"classname" : "DEReproduction"
+					},
+					"EnvironmentalSelection" : {
+						"classname" : "DEEnvironmentalSelection"
+					},
+					"Mutation" : {
+						"classname" : "DEMutation",
+						"DEVariantX" : {
+							"classname" : "DERand"
+						},
+						"DEVariantY" : {
+							"classname" : "DEVariantY",
+							"number_of_difference_vector" : 1
+						},
+						"F" : {
+							"classname" : "RealControlMechanism",
+							"ControlRange" : {
+								"classname" : "RealControlRange",
+								"lower_bound" : 0.0,
+								"upper_bound" : 2.0,
+								"lower_inclusive" : false
+							},
+							"ControlParameter" : {
+								"classname" : "RealMultipleControlParameter",
+								"number_of_objects" : 50
+							},
+							"ControlFunction" : {
+								"classname" : "SingleControlFunction",
+								"Function" : {
+									"classname" : "RealNormalDisFunction",
+									"mean" : {
+										"classname" : "RealConstantFunction",
+										"object" : 0.5
+									},
+									"stddev" : {
+										"classname" : "RealConstantFunction",
+										"object" : 0.3
+									}
+								}
+							},
+							"ControlSelection" : {
+								"classname" : "NonInfoControlSelection"
+							},
+							"ControlUpdate" : [
+							]
+						}
+					},
+					"Crossover" : {
+						"classname" : "DECrossover",
+						"DEVariantZ" : {
+							"classname" : "DEBinomial"
+						},
+						"CR" : {
+							"classname" : "SadeCrControlMechanism",
+							"ControlRange" : {
+								"classname" : "RealControlRange",
+								"lower_bound" : 0.0,
+								"upper_bound" : 1.0
+							},
+							"ControlParameter" : {
+								"classname" : "RealMultipleControlParameter",
+								"number_of_objects" : 50
+							},
+							"ControlFunction" : {
+								"classname" : "SingleControlFunction",
+								"Function" : {
+									"classname" : "RealNormalDisFunction",
+									"mean" : {
+										"classname" : "RealLearningPeriodFunction",
+										"learning_period" : 50,
+										"mode" : "fixed_period",
+										"object" : {
+											"classname" : "RealMedianFunction",
+											"storage_size" : 2500,
+											"initial_value" : 0.5
+										}
+									},
+									"stddev" : {
+										"classname" : "RealConstantFunction",
+										"object" : 0.1
+									}
+								}
+							},
+							"ControlSelection" : {
+								"classname" : "RealBetterOffspringControlSelection"
+							},
+							"ControlUpdate" : [
+								{
+									"classname" : "GenerationControlUpdate"
+								}
+							]
+						}
+					},
+					"Repair" : {
+						"classname" : "ReflectiveRepair"
+					}
+				}
+			}
+		]
+	}
+}

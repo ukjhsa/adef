@@ -377,21 +377,48 @@ What is the difference between `ControlMechanism` and its subclasses?
 ### ControlRange
 http://ukjhsa.github.io/adef/classadef_1_1_control_range.html
 ##### Description
-`ControlRange` manages the range, including the lower bound and upper bound, of the object.
+`ControlRange` manages the valid numeric domain of the object.
 
 It has two template versions
 
-1. arithmetic type.
-    - it has the range of the object.
-2. non-arithmetic type.
-    - it has no defenition of the range.
+1. arithmetic type (`IntegerControlRange`, `RealControlRange`).
+    - supports closed (`[a, b]`), half-open (`(a, b]`, `[a, b)`), open (`(a, b)`), one-sided (`[a, +∞)`, `(a, +∞)`, `(-∞, b]`, `(-∞, b)`), and unbounded finite domains (`(-∞, +∞)`).
+    - rejects non-finite values (`NaN`, `±Inf`) in `is_valid(...)` even when unbounded.
+    - fails fast with `std::invalid_argument` during `setup()` or bound mutation on non-finite bounds, `lower_bound > upper_bound`, equal bounds with an open endpoint, empty open intervals with no representable values (e.g., integer `(1, 2)` or adjacent/extreme open floating-point bounds), non-integer bounds for `IntegerControlRange`, or endpoint inclusivity flags specified without the corresponding bound.
+2. non-arithmetic type (`IntegerControlControlRange`, `RealControlControlRange`).
+    - has no definition of a numeric range and always returns `true` from `is_valid(...)`.
     - see http://ukjhsa.github.io/adef/classadef_1_1_control_range_3_01_t_00_01std_1_1enable__if__t_3_9std_1_1is__arithmetic_3_01_t_01_4_1_1value_01_4_01_4.html
 
 ##### Diagram
 See the API documentation.
 
 ##### Usage
-`is_valid(...)` to check whether the object is in the range. If the Object type is not arithmetic, it always return `true`.
+JSON configuration fields for numeric `ControlRange` (all optional):
+- `"lower_bound"`: finite number or `null`/omitted (default: unbounded below).
+- `"upper_bound"`: finite number or `null`/omitted (default: unbounded above).
+- `"lower_inclusive"`: boolean (default: `true` when `"lower_bound"` is set; invalid if `"lower_bound"` is omitted/`null`).
+- `"upper_inclusive"`: boolean (default: `true` when `"upper_bound"` is set; invalid if `"upper_bound"` is omitted/`null`).
+
+Examples:
+```json
+// Closed [0.0, 1.0] (100% backward compatible)
+{ "classname": "RealControlRange", "lower_bound": 0.0, "upper_bound": 1.0 }
+
+// Half-open (0.0, 2.0] (e.g., SaDE F)
+{ "classname": "RealControlRange", "lower_bound": 0.0, "upper_bound": 2.0, "lower_inclusive": false }
+
+// Unbounded finite reals (-inf, +inf) (e.g., NSDE / SaNSDE F)
+{ "classname": "RealControlRange" }
+```
+
+Operations:
+- `is_valid(object)` checks whether `object` is finite (for floating-point types) and satisfies the configured lower/upper bounds.
+- Read-only boundary metadata (for downstream consumers such as out-of-range repair policies):
+  - `has_lower_bound()` / `has_upper_bound()`
+  - `lower_bound()` / `upper_bound()` (returning `const std::optional<Object>&`)
+  - `is_lower_inclusive()` / `is_upper_inclusive()` (returns `false` when unbounded on that side)
+  - `is_bounded()` / `is_unbounded()`
+- Programmatic configuration: `set_bounds(...)`, `set_lower_bound(val, inclusive = true)`, `clear_lower_bound()`, `set_upper_bound(val, inclusive = true)`, `clear_upper_bound()`.
 
 It is used in `ControlMechanism::generate(...)`
 
@@ -705,6 +732,17 @@ They are used in `ControlSelection::select(...)` and `ControlUpdate::update(...)
 - `update()` to update the internal states.
 
 It is used in `ControlMechanism::update_generation(...)`, `ControlMechanism::update_individual(...)`, and `ControlMechanism::update(...)`. As defense-in-depth, `LearningPeriodFunction::update()` also tracks the last updated generation so repeated calls within the same generation trigger its wrapped `object->update()` at most once.
+
+Learning-period modes (`LearningPeriodFunction`):
+- Optional JSON field `"mode"` selects the learning-period update schedule and memory windowing behavior (invalid values fail fast with `std::invalid_argument` during `setup()`):
+  - `"fixed_period"` (default when omitted): updates at 1-indexed generations $G = LP + 1, 2 \cdot LP + 1, \dots$ over outcomes recorded during the just-completed $LP$-generation block and clears period memory on each update (used by `SaDE_2005` and `SaNSDE`).
+  - `"sliding_window"`: performs no update during warm-up generations $1 \dots LP$, then updates once at every generation $G > LP$ over outcomes strictly from the trailing $LP$ completed generations $[G - LP, G - 1]$ (used by `SaDE_2009`).
+- In `"sliding_window"` mode, `LearningPeriodFunction` drives generation-age windowing on its wrapped memory-backed `Function` (`MedianFunction`, `WeightedAverageFunction`, or `RouletteWheelSelectionFunction`) through `BaseFunction`'s generation-window hooks (`set_generation_window_mode()`, `reset_generation_window()`, `set_active_generation()`, `evict_before_generation()`). Eviction is strictly by generation age ($LP$ generations)—not fixed scalar entry count—so empty generations still advance the window and expire older records.
+
+Probability floor (`RouletteWheelSelectionFunction`):
+- Optional JSON field `"probability_floor"` (non-negative finite `double`, default `0.0`; also accessible via `set_probability_floor()` / `probability_floor()`) specifies an additive floor $\varepsilon$ applied to each candidate's non-negative raw score prior to normalization.
+- When omitted or `0.0`, strict zero-weight normalization is preserved (matching `SaNSDE` 2008).
+- When $\varepsilon > 0$, each candidate receives pre-normalization weight $\max(\text{raw score}_k, 0) + \varepsilon$ (with zero-trial candidates treated as $0.0 + \varepsilon = \varepsilon$, never `NaN`), preventing candidate starvation after zero-win periods (matching `SaDE` 2009). Negative or non-finite values fail fast with `std::invalid_argument`.
 
 ##### Design issue
 What the use does `BaseFunction` have?

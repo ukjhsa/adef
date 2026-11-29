@@ -88,6 +88,14 @@ its configuration should be
                 std::shared_ptr<const Individual> offspring,
                 const std::string& name = "") override;
 
+    void set_generation_window_mode(bool enabled) override;
+
+    void reset_generation_window() override;
+
+    void set_active_generation(int generation) override;
+
+    void evict_before_generation(int min_generation) override;
+
     void update() override;
 
     unsigned int number_of_parameters() const override;
@@ -108,14 +116,27 @@ private:
         Score score_ = 0.0;  ///< The score of the object.
         CO object_;          ///< The object.
     };
+/// Generation-tagged bucket of scored values for sliding-window mode.
+    struct GenerationBucket {
+        int generation = 0;
+        std::vector<ValuedObject> entries;
+    };
 /// The counter of the valued object.
     unsigned int valued_object_counter_ = 0;
-/// The list of valued objects.
+/// The list of valued objects (fixed-period mode).
     std::vector<ValuedObject> valued_objects_;
+/// Whether generation-tagged sliding-window retention is active.
+    bool generation_window_mode_ = false;
+/// Current 1-indexed generation stamped onto recorded values in sliding-window mode.
+    int active_generation_ = 1;
+/// Generation-tagged buckets for sliding-window mode.
+    std::vector<GenerationBucket> windowed_buckets_;
 
     using ScoredFunction<T>::scoring_function_;
 
 private:
+
+    std::vector<ValuedObject>& active_generation_bucket();
 
     std::shared_ptr<Prototype> clone_impl() const override
     {
