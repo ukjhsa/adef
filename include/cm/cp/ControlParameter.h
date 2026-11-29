@@ -5,6 +5,7 @@
 #include <cstddef>
 #include "BaseControlParameter.h"
 #include "cm/ControlledObject.h"
+#include "cm/cr/ControlRange.h"
 
 namespace adef {
 
@@ -75,6 +76,35 @@ If @em Class is derived from ControlParameter, its configuration should be
 */
     virtual void setup(const Configuration& config,
                        const PrototypeManager& pm) override = 0;
+
+    using BaseControlParameter::init;
+/**
+@brief Validate any configured constant initial_value against @a range.
+
+Defaults to a no-op. Arithmetic specializations override this to reject
+explicitly configured out-of-range numeric constant @c initial_value settings,
+while non-arithmetic specializations without @c initial_value inherit this
+default no-op.
+*/
+    virtual void validate_initial_value(const ControlRange<Object>& /*range*/) const
+    {
+    }
+/**
+@brief Initialize this state from other states while enforcing @a range on initial_value.
+@param repos The Repository to get initialization informations.
+@param range The enclosing ControlMechanism's ControlRange.
+
+Defaults to forwarding to init(std::shared_ptr<Repository>). Arithmetic
+specializations override this to validate constant @c initial_value values and
+rejection-sample @c Function-based @c initial_value values within @a range,
+while non-arithmetic specializations without @c initial_value inherit this
+forwarding behavior (and thus BaseControlParameter::init()'s default no-op).
+*/
+    virtual void init(std::shared_ptr<Repository> repos,
+                      const ControlRange<Object>& /*range*/)
+    {
+        init(repos);
+    }
 /**
 @name object access
 */

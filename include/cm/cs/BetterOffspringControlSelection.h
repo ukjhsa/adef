@@ -20,7 +20,7 @@ namespace adef {
 
 /**
 @brief BetterOffspringControlSelection updates internal states by
-the condition of offspring is better than parent.
+the condition that offspring is better than or equal to parent.
 
 @par Requirement
 Take out parameters from Parameters:
@@ -76,7 +76,7 @@ its configuration should be
         auto index = repos->parameters()->take_out<std::size_t>("target_index");
         auto parent = repos->population()->at(index);
         auto offspring = repos->offspring()->at(index);
-        if (offspring->fitness() < parent->fitness()) {
+        if (offspring->fitness() <= parent->fitness()) {
 
             auto succ = function->record({param->load(index)},
                                          parent, offspring, "object");

@@ -138,6 +138,9 @@ its configuration should be
         parameter_ = make_and_setup_type<ControlParameter<Object>>(
                                                             "ControlParameter",
                                                             config, pm);
+        if (parameter_ && range_) {
+            parameter_->validate_initial_value(*range_);
+        }
         function_ = make_and_setup_type<ControlFunction>("ControlFunction",
                                                          config, pm);
         selection_ = make_and_setup_type<ControlSelection>("ControlSelection",
@@ -158,7 +161,14 @@ its configuration should be
 */
     virtual void init(std::shared_ptr<Repository> repos) override
     {
-        if (parameter_) { parameter_->init(repos); }
+        if (parameter_) {
+            if (range_) {
+                parameter_->init(repos, *range_);
+            }
+            else {
+                parameter_->init(repos);
+            }
+        }
         if (function_) { function_->init(repos); }
     }
 /**
@@ -204,9 +214,10 @@ automatically fall back to update() via BaseControlMechanism::update_individual(
         auto index = repos->parameters()->take_out<std::size_t>("target_index");
         auto root = function_->at(index);
         auto target = resolve_update_target(root);
+        auto update_param = resolve_update_parameter();
         for (auto& update : updates_) {
             if (update) {
-                update->update(repos, parameter_, target);
+                update->update(repos, update_param, target);
             }
         }
 
@@ -229,12 +240,13 @@ once per unique function and resets all already-generated parameter flags.
         }
 
         if (function_) {
+            auto update_param = resolve_update_parameter();
             function_->for_each_function([&](std::shared_ptr<BaseFunction> root) {
                 if (has_generation) {
                     auto target = resolve_update_target(root);
                     for (auto& update : updates_) {
                         if (update && update->update_scope() == UpdateScope::Generation) {
-                            update->update(repos, parameter_, target);
+                            update->update(repos, update_param, target);
                         }
                     }
                 }
@@ -264,9 +276,10 @@ resets the already-generated flag for the current target_index.
         auto index = repos->parameters()->take_out<std::size_t>("target_index");
         auto root = function_->at(index);
         auto target = resolve_update_target(root);
+        auto update_param = resolve_update_parameter();
         for (auto& update : updates_) {
             if (update && update->update_scope() == UpdateScope::Individual) {
-                update->update(repos, parameter_, target);
+                update->update(repos, update_param, target);
             }
         }
 
@@ -283,6 +296,14 @@ protected:
         std::shared_ptr<BaseFunction> root) const
     {
         return root;
+    }
+
+/**
+@brief Resolve the BaseControlParameter view passed to ControlUpdate::update().
+*/
+    virtual std::shared_ptr<BaseControlParameter> resolve_update_parameter() const
+    {
+        return parameter_;
     }
 
 /**

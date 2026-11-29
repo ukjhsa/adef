@@ -142,8 +142,8 @@ its configuration should be
         generation->update();
         auto current_generation = generation->generate();
 
-        if (learning_period_ > 0 && current_generation >= 0 &&
-            static_cast<unsigned int>(current_generation) % learning_period_ == 0 &&
+        if (learning_period_ > 0 && current_generation > 1 &&
+            static_cast<unsigned int>(current_generation - 1) % learning_period_ == 0 &&
             (!last_updated_generation_.has_value() ||
              *last_updated_generation_ != current_generation)) {
             Function<T>::get_function("object")->update();

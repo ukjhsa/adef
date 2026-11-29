@@ -119,7 +119,7 @@
 										"learning_period" : 50,
 										"object" : {
 											"classname" : "RealMedianFunction",
-											"storage_size" : 50,
+											"storage_size" : 2500,
 											"initial_value" : 0.5
 										}
 									},

@@ -3,6 +3,7 @@
 
 #include <memory>
 #include <cstddef>
+#include <stdexcept>
 #include "ControlParameter.h"
 #include "Configuration.h"
 #include "PrototypeManager.h"
@@ -32,12 +33,20 @@ public:
 /// The type of the object.
     using Object = typename ControlParameter<T>::Object;
 
-    SingleControlParameter() : object_{}, already_generated_(false) {}
+    SingleControlParameter() :
+        object_{},
+        already_generated_(false),
+        has_constant_initial_value_(false),
+        constant_initial_value_{}
+    {
+    }
     SingleControlParameter(const SingleControlParameter& rhs) :
         ControlParameter<T>(rhs),
         object_(rhs.object_),
         already_generated_(rhs.already_generated_),
-        initial_function_(rhs.initial_function_ ? rhs.initial_function_->clone() : nullptr)
+        initial_function_(rhs.initial_function_ ? rhs.initial_function_->clone() : nullptr),
+        has_constant_initial_value_(rhs.has_constant_initial_value_),
+        constant_initial_value_(rhs.constant_initial_value_)
     {
     }
 
@@ -102,17 +111,29 @@ its configuration should be
         auto init_config = config.get_config("initial_value");
         // initial value is arithmetic
         if (init_config.is_number()) {
-            object_ = init_config.get_value<Object>();
+            constant_initial_value_ = init_config.get_value<Object>();
+            has_constant_initial_value_ = true;
+            object_ = constant_initial_value_;
             initial_function_.reset();
         }
         // initial value is generated from Function
         else if (init_config.is_object()) {
+            has_constant_initial_value_ = false;
             initial_function_ = make_and_setup_type<Function<Object>>(
                                                             init_config, pm);
         }
         // initial value is default value of Object type
         else {
+            has_constant_initial_value_ = false;
             initial_function_.reset();
+        }
+    }
+
+    void validate_initial_value(const ControlRange<Object>& range) const override
+    {
+        if (has_constant_initial_value_ && !range.is_valid(constant_initial_value_)) {
+            throw std::invalid_argument(
+                "SingleControlParameter initial_value is outside ControlRange");
         }
     }
 
@@ -122,6 +143,17 @@ its configuration should be
             initial_function_->init(repos);
             initial_function_->update();
             object_ = initial_function_->generate();
+        }
+    }
+
+    void init(std::shared_ptr<Repository> repos,
+              const ControlRange<Object>& range) override
+    {
+        validate_initial_value(range);
+        if (initial_function_) {
+            initial_function_->init(repos);
+            initial_function_->update();
+            object_ = sample_valid_initial_value(range);
         }
     }
 
@@ -198,8 +230,26 @@ private:
     bool already_generated_;
 /// Optional Function used to initialize object_ during init().
     std::shared_ptr<Function<Object>> initial_function_;
+/// Whether a numeric constant initial_value was explicitly configured.
+    bool has_constant_initial_value_;
+/// Configured numeric constant initial_value for range validation.
+    Object constant_initial_value_;
 
 private:
+
+    Object sample_valid_initial_value(const ControlRange<Object>& range)
+    {
+        constexpr std::size_t kMaxInitialValueAttempts = 100000;
+        for (std::size_t attempt = 0; attempt < kMaxInitialValueAttempts; ++attempt) {
+            auto value = initial_function_->generate();
+            if (range.is_valid(value)) {
+                return value;
+            }
+        }
+        throw std::runtime_error(
+            "SingleControlParameter initial_value Function failed to generate "
+            "a value within ControlRange");
+    }
 
     std::shared_ptr<Prototype> clone_impl() const override
     {
@@ -212,7 +262,9 @@ private:
 @tparam T The type of the object is the non-arithmetic type.
 
 This template specialization does NOT have the member configuration
-named "initial_value"
+named "initial_value". It therefore inherits the default no-op
+validate_initial_value() and init() / init(repos, range) implementations from
+ControlParameter and BaseControlParameter.
 
 @par The configuration
 SingleControlParameter template specialization has no extra configurations.@n

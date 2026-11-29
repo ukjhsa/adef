@@ -3339,7 +3339,7 @@
 										"learning_period" : 50,
 										"object" : {
 											"classname" : "RealMedianFunction",
-											"storage_size" : 50,
+											"storage_size" : 2500,
 											"initial_value" : 0.5
 										}
 									},
@@ -3477,7 +3477,7 @@
 										"learning_period" : 50,
 										"object" : {
 											"classname" : "RealMedianFunction",
-											"storage_size" : 50,
+											"storage_size" : 2500,
 											"initial_value" : 0.5
 										}
 									},
@@ -3615,7 +3615,7 @@
 										"learning_period" : 50,
 										"object" : {
 											"classname" : "RealMedianFunction",
-											"storage_size" : 50,
+											"storage_size" : 2500,
 											"initial_value" : 0.5
 										}
 									},
@@ -3753,7 +3753,7 @@
 										"learning_period" : 50,
 										"object" : {
 											"classname" : "RealMedianFunction",
-											"storage_size" : 50,
+											"storage_size" : 2500,
 											"initial_value" : 0.5
 										}
 									},
@@ -3891,7 +3891,7 @@
 										"learning_period" : 50,
 										"object" : {
 											"classname" : "RealMedianFunction",
-											"storage_size" : 50,
+											"storage_size" : 2500,
 											"initial_value" : 0.5
 										}
 									},
@@ -4029,7 +4029,7 @@
 										"learning_period" : 50,
 										"object" : {
 											"classname" : "RealMedianFunction",
-											"storage_size" : 50,
+											"storage_size" : 2500,
 											"initial_value" : 0.5
 										}
 									},
@@ -4167,7 +4167,7 @@
 										"learning_period" : 50,
 										"object" : {
 											"classname" : "RealMedianFunction",
-											"storage_size" : 50,
+											"storage_size" : 2500,
 											"initial_value" : 0.5
 										}
 									},
@@ -4305,7 +4305,7 @@
 										"learning_period" : 50,
 										"object" : {
 											"classname" : "RealMedianFunction",
-											"storage_size" : 50,
+											"storage_size" : 2500,
 											"initial_value" : 0.5
 										}
 									},
@@ -4443,7 +4443,7 @@
 										"learning_period" : 50,
 										"object" : {
 											"classname" : "RealMedianFunction",
-											"storage_size" : 50,
+											"storage_size" : 2500,
 											"initial_value" : 0.5
 										}
 									},
@@ -4581,7 +4581,7 @@
 										"learning_period" : 50,
 										"object" : {
 											"classname" : "RealMedianFunction",
-											"storage_size" : 50,
+											"storage_size" : 2500,
 											"initial_value" : 0.5
 										}
 									},
@@ -4719,7 +4719,7 @@
 										"learning_period" : 50,
 										"object" : {
 											"classname" : "RealMedianFunction",
-											"storage_size" : 50,
+											"storage_size" : 2500,
 											"initial_value" : 0.5
 										}
 									},
@@ -4857,7 +4857,7 @@
 										"learning_period" : 50,
 										"object" : {
 											"classname" : "RealMedianFunction",
-											"storage_size" : 50,
+											"storage_size" : 2500,
 											"initial_value" : 0.5
 										}
 									},
@@ -4995,7 +4995,7 @@
 										"learning_period" : 50,
 										"object" : {
 											"classname" : "RealMedianFunction",
-											"storage_size" : 50,
+											"storage_size" : 2500,
 											"initial_value" : 0.5
 										}
 									},
@@ -5133,7 +5133,7 @@
 										"learning_period" : 50,
 										"object" : {
 											"classname" : "RealMedianFunction",
-											"storage_size" : 50,
+											"storage_size" : 2500,
 											"initial_value" : 0.5
 										}
 									},
@@ -5271,7 +5271,7 @@
 										"learning_period" : 50,
 										"object" : {
 											"classname" : "RealMedianFunction",
-											"storage_size" : 50,
+											"storage_size" : 2500,
 											"initial_value" : 0.5
 										}
 									},
@@ -5409,7 +5409,7 @@
 										"learning_period" : 50,
 										"object" : {
 											"classname" : "RealMedianFunction",
-											"storage_size" : 50,
+											"storage_size" : 2500,
 											"initial_value" : 0.5
 										}
 									},
@@ -5547,7 +5547,7 @@
 										"learning_period" : 50,
 										"object" : {
 											"classname" : "RealMedianFunction",
-											"storage_size" : 50,
+											"storage_size" : 2500,
 											"initial_value" : 0.5
 										}
 									},
@@ -5685,7 +5685,7 @@
 										"learning_period" : 50,
 										"object" : {
 											"classname" : "RealMedianFunction",
-											"storage_size" : 50,
+											"storage_size" : 2500,
 											"initial_value" : 0.5
 										}
 									},
@@ -5823,7 +5823,7 @@
 										"learning_period" : 50,
 										"object" : {
 											"classname" : "RealMedianFunction",
-											"storage_size" : 50,
+											"storage_size" : 2500,
 											"initial_value" : 0.5
 										}
 									},
@@ -5961,7 +5961,7 @@
 										"learning_period" : 50,
 										"object" : {
 											"classname" : "RealMedianFunction",
-											"storage_size" : 50,
+											"storage_size" : 2500,
 											"initial_value" : 0.5
 										}
 									},
@@ -6099,7 +6099,7 @@
 										"learning_period" : 50,
 										"object" : {
 											"classname" : "RealMedianFunction",
-											"storage_size" : 50,
+											"storage_size" : 2500,
 											"initial_value" : 0.5
 										}
 									},
@@ -6237,7 +6237,7 @@
 										"learning_period" : 50,
 										"object" : {
 											"classname" : "RealMedianFunction",
-											"storage_size" : 50,
+											"storage_size" : 2500,
 											"initial_value" : 0.5
 										}
 									},
@@ -6375,7 +6375,7 @@
 										"learning_period" : 50,
 										"object" : {
 											"classname" : "RealMedianFunction",
-											"storage_size" : 50,
+											"storage_size" : 2500,
 											"initial_value" : 0.5
 										}
 									},
@@ -16749,7 +16749,7 @@
 											"scoring_function" : {
 												"classname" : "SuccessScoringFunction"
 											},
-											"score_size" : 50,
+											"score_size" : 2500,
 											"object" : [
 												{
 													"classname" : "RealNormalDisFunction",
@@ -16816,7 +16816,7 @@
 											"scoring_function" : {
 												"classname" : "ImprovedPercentageScoringFunction"
 											},
-											"object_size" : 50,
+											"object_size" : 2500,
 											"initial_value" : 0.5
 										}
 									},
@@ -16932,7 +16932,7 @@
 											"scoring_function" : {
 												"classname" : "SuccessScoringFunction"
 											},
-											"score_size" : 50,
+											"score_size" : 2500,
 											"object" : [
 												{
 													"classname" : "RealNormalDisFunction",
@@ -16999,7 +16999,7 @@
 											"scoring_function" : {
 												"classname" : "ImprovedPercentageScoringFunction"
 											},
-											"object_size" : 50,
+											"object_size" : 2500,
 											"initial_value" : 0.5
 										}
 									},
@@ -17115,7 +17115,7 @@
 											"scoring_function" : {
 												"classname" : "SuccessScoringFunction"
 											},
-											"score_size" : 50,
+											"score_size" : 2500,
 											"object" : [
 												{
 													"classname" : "RealNormalDisFunction",
@@ -17182,7 +17182,7 @@
 											"scoring_function" : {
 												"classname" : "ImprovedPercentageScoringFunction"
 											},
-											"object_size" : 50,
+											"object_size" : 2500,
 											"initial_value" : 0.5
 										}
 									},
@@ -17298,7 +17298,7 @@
 											"scoring_function" : {
 												"classname" : "SuccessScoringFunction"
 											},
-											"score_size" : 50,
+											"score_size" : 2500,
 											"object" : [
 												{
 													"classname" : "RealNormalDisFunction",
@@ -17365,7 +17365,7 @@
 											"scoring_function" : {
 												"classname" : "ImprovedPercentageScoringFunction"
 											},
-											"object_size" : 50,
+											"object_size" : 2500,
 											"initial_value" : 0.5
 										}
 									},
@@ -17481,7 +17481,7 @@
 											"scoring_function" : {
 												"classname" : "SuccessScoringFunction"
 											},
-											"score_size" : 50,
+											"score_size" : 2500,
 											"object" : [
 												{
 													"classname" : "RealNormalDisFunction",
@@ -17548,7 +17548,7 @@
 											"scoring_function" : {
 												"classname" : "ImprovedPercentageScoringFunction"
 											},
-											"object_size" : 50,
+											"object_size" : 2500,
 											"initial_value" : 0.5
 										}
 									},
@@ -17664,7 +17664,7 @@
 											"scoring_function" : {
 												"classname" : "SuccessScoringFunction"
 											},
-											"score_size" : 50,
+											"score_size" : 2500,
 											"object" : [
 												{
 													"classname" : "RealNormalDisFunction",
@@ -17731,7 +17731,7 @@
 											"scoring_function" : {
 												"classname" : "ImprovedPercentageScoringFunction"
 											},
-											"object_size" : 50,
+											"object_size" : 2500,
 											"initial_value" : 0.5
 										}
 									},
@@ -17847,7 +17847,7 @@
 											"scoring_function" : {
 												"classname" : "SuccessScoringFunction"
 											},
-											"score_size" : 50,
+											"score_size" : 2500,
 											"object" : [
 												{
 													"classname" : "RealNormalDisFunction",
@@ -17914,7 +17914,7 @@
 											"scoring_function" : {
 												"classname" : "ImprovedPercentageScoringFunction"
 											},
-											"object_size" : 50,
+											"object_size" : 2500,
 											"initial_value" : 0.5
 										}
 									},
@@ -18030,7 +18030,7 @@
 											"scoring_function" : {
 												"classname" : "SuccessScoringFunction"
 											},
-											"score_size" : 50,
+											"score_size" : 2500,
 											"object" : [
 												{
 													"classname" : "RealNormalDisFunction",
@@ -18097,7 +18097,7 @@
 											"scoring_function" : {
 												"classname" : "ImprovedPercentageScoringFunction"
 											},
-											"object_size" : 50,
+											"object_size" : 2500,
 											"initial_value" : 0.5
 										}
 									},
@@ -18213,7 +18213,7 @@
 											"scoring_function" : {
 												"classname" : "SuccessScoringFunction"
 											},
-											"score_size" : 50,
+											"score_size" : 2500,
 											"object" : [
 												{
 													"classname" : "RealNormalDisFunction",
@@ -18280,7 +18280,7 @@
 											"scoring_function" : {
 												"classname" : "ImprovedPercentageScoringFunction"
 											},
-											"object_size" : 50,
+											"object_size" : 2500,
 											"initial_value" : 0.5
 										}
 									},
@@ -18396,7 +18396,7 @@
 											"scoring_function" : {
 												"classname" : "SuccessScoringFunction"
 											},
-											"score_size" : 50,
+											"score_size" : 2500,
 											"object" : [
 												{
 													"classname" : "RealNormalDisFunction",
@@ -18463,7 +18463,7 @@
 											"scoring_function" : {
 												"classname" : "ImprovedPercentageScoringFunction"
 											},
-											"object_size" : 50,
+											"object_size" : 2500,
 											"initial_value" : 0.5
 										}
 									},
@@ -18579,7 +18579,7 @@
 											"scoring_function" : {
 												"classname" : "SuccessScoringFunction"
 											},
-											"score_size" : 50,
+											"score_size" : 2500,
 											"object" : [
 												{
 													"classname" : "RealNormalDisFunction",
@@ -18646,7 +18646,7 @@
 											"scoring_function" : {
 												"classname" : "ImprovedPercentageScoringFunction"
 											},
-											"object_size" : 50,
+											"object_size" : 2500,
 											"initial_value" : 0.5
 										}
 									},
@@ -18762,7 +18762,7 @@
 											"scoring_function" : {
 												"classname" : "SuccessScoringFunction"
 											},
-											"score_size" : 50,
+											"score_size" : 2500,
 											"object" : [
 												{
 													"classname" : "RealNormalDisFunction",
@@ -18829,7 +18829,7 @@
 											"scoring_function" : {
 												"classname" : "ImprovedPercentageScoringFunction"
 											},
-											"object_size" : 50,
+											"object_size" : 2500,
 											"initial_value" : 0.5
 										}
 									},
@@ -18945,7 +18945,7 @@
 											"scoring_function" : {
 												"classname" : "SuccessScoringFunction"
 											},
-											"score_size" : 50,
+											"score_size" : 2500,
 											"object" : [
 												{
 													"classname" : "RealNormalDisFunction",
@@ -19012,7 +19012,7 @@
 											"scoring_function" : {
 												"classname" : "ImprovedPercentageScoringFunction"
 											},
-											"object_size" : 50,
+											"object_size" : 2500,
 											"initial_value" : 0.5
 										}
 									},
@@ -19128,7 +19128,7 @@
 											"scoring_function" : {
 												"classname" : "SuccessScoringFunction"
 											},
-											"score_size" : 50,
+											"score_size" : 2500,
 											"object" : [
 												{
 													"classname" : "RealNormalDisFunction",
@@ -19195,7 +19195,7 @@
 											"scoring_function" : {
 												"classname" : "ImprovedPercentageScoringFunction"
 											},
-											"object_size" : 50,
+											"object_size" : 2500,
 											"initial_value" : 0.5
 										}
 									},
@@ -19311,7 +19311,7 @@
 											"scoring_function" : {
 												"classname" : "SuccessScoringFunction"
 											},
-											"score_size" : 50,
+											"score_size" : 2500,
 											"object" : [
 												{
 													"classname" : "RealNormalDisFunction",
@@ -19378,7 +19378,7 @@
 											"scoring_function" : {
 												"classname" : "ImprovedPercentageScoringFunction"
 											},
-											"object_size" : 50,
+											"object_size" : 2500,
 											"initial_value" : 0.5
 										}
 									},
@@ -19494,7 +19494,7 @@
 											"scoring_function" : {
 												"classname" : "SuccessScoringFunction"
 											},
-											"score_size" : 50,
+											"score_size" : 2500,
 											"object" : [
 												{
 													"classname" : "RealNormalDisFunction",
@@ -19561,7 +19561,7 @@
 											"scoring_function" : {
 												"classname" : "ImprovedPercentageScoringFunction"
 											},
-											"object_size" : 50,
+											"object_size" : 2500,
 											"initial_value" : 0.5
 										}
 									},
@@ -19677,7 +19677,7 @@
 											"scoring_function" : {
 												"classname" : "SuccessScoringFunction"
 											},
-											"score_size" : 50,
+											"score_size" : 2500,
 											"object" : [
 												{
 													"classname" : "RealNormalDisFunction",
@@ -19744,7 +19744,7 @@
 											"scoring_function" : {
 												"classname" : "ImprovedPercentageScoringFunction"
 											},
-											"object_size" : 50,
+											"object_size" : 2500,
 											"initial_value" : 0.5
 										}
 									},
@@ -19860,7 +19860,7 @@
 											"scoring_function" : {
 												"classname" : "SuccessScoringFunction"
 											},
-											"score_size" : 50,
+											"score_size" : 2500,
 											"object" : [
 												{
 													"classname" : "RealNormalDisFunction",
@@ -19927,7 +19927,7 @@
 											"scoring_function" : {
 												"classname" : "ImprovedPercentageScoringFunction"
 											},
-											"object_size" : 50,
+											"object_size" : 2500,
 											"initial_value" : 0.5
 										}
 									},
@@ -20043,7 +20043,7 @@
 											"scoring_function" : {
 												"classname" : "SuccessScoringFunction"
 											},
-											"score_size" : 50,
+											"score_size" : 2500,
 											"object" : [
 												{
 													"classname" : "RealNormalDisFunction",
@@ -20110,7 +20110,7 @@
 											"scoring_function" : {
 												"classname" : "ImprovedPercentageScoringFunction"
 											},
-											"object_size" : 50,
+											"object_size" : 2500,
 											"initial_value" : 0.5
 										}
 									},
@@ -20226,7 +20226,7 @@
 											"scoring_function" : {
 												"classname" : "SuccessScoringFunction"
 											},
-											"score_size" : 50,
+											"score_size" : 2500,
 											"object" : [
 												{
 													"classname" : "RealNormalDisFunction",
@@ -20293,7 +20293,7 @@
 											"scoring_function" : {
 												"classname" : "ImprovedPercentageScoringFunction"
 											},
-											"object_size" : 50,
+											"object_size" : 2500,
 											"initial_value" : 0.5
 										}
 									},
@@ -20409,7 +20409,7 @@
 											"scoring_function" : {
 												"classname" : "SuccessScoringFunction"
 											},
-											"score_size" : 50,
+											"score_size" : 2500,
 											"object" : [
 												{
 													"classname" : "RealNormalDisFunction",
@@ -20476,7 +20476,7 @@
 											"scoring_function" : {
 												"classname" : "ImprovedPercentageScoringFunction"
 											},
-											"object_size" : 50,
+											"object_size" : 2500,
 											"initial_value" : 0.5
 										}
 									},
@@ -20592,7 +20592,7 @@
 											"scoring_function" : {
 												"classname" : "SuccessScoringFunction"
 											},
-											"score_size" : 50,
+											"score_size" : 2500,
 											"object" : [
 												{
 													"classname" : "RealNormalDisFunction",
@@ -20659,7 +20659,7 @@
 											"scoring_function" : {
 												"classname" : "ImprovedPercentageScoringFunction"
 											},
-											"object_size" : 50,
+											"object_size" : 2500,
 											"initial_value" : 0.5
 										}
 									},
@@ -20775,7 +20775,7 @@
 											"scoring_function" : {
 												"classname" : "SuccessScoringFunction"
 											},
-											"score_size" : 50,
+											"score_size" : 2500,
 											"object" : [
 												{
 													"classname" : "RealNormalDisFunction",
@@ -20842,7 +20842,7 @@
 											"scoring_function" : {
 												"classname" : "ImprovedPercentageScoringFunction"
 											},
-											"object_size" : 50,
+											"object_size" : 2500,
 											"initial_value" : 0.5
 										}
 									},
@@ -20979,7 +20979,7 @@
 									}
 								},
 								"ControlSelection" : {
-									"classname" : "RealControlBetterOffspringControlSelection"
+									"classname" : "NonInfoControlSelection"
 								},
 								"ControlUpdate" : [
 								]
@@ -21140,7 +21140,7 @@
 									}
 								},
 								"ControlSelection" : {
-									"classname" : "RealControlBetterOffspringControlSelection"
+									"classname" : "NonInfoControlSelection"
 								},
 								"ControlUpdate" : [
 								]
@@ -21301,7 +21301,7 @@
 									}
 								},
 								"ControlSelection" : {
-									"classname" : "RealControlBetterOffspringControlSelection"
+									"classname" : "NonInfoControlSelection"
 								},
 								"ControlUpdate" : [
 								]
@@ -21462,7 +21462,7 @@
 									}
 								},
 								"ControlSelection" : {
-									"classname" : "RealControlBetterOffspringControlSelection"
+									"classname" : "NonInfoControlSelection"
 								},
 								"ControlUpdate" : [
 								]
@@ -21623,7 +21623,7 @@
 									}
 								},
 								"ControlSelection" : {
-									"classname" : "RealControlBetterOffspringControlSelection"
+									"classname" : "NonInfoControlSelection"
 								},
 								"ControlUpdate" : [
 								]
@@ -21784,7 +21784,7 @@
 									}
 								},
 								"ControlSelection" : {
-									"classname" : "RealControlBetterOffspringControlSelection"
+									"classname" : "NonInfoControlSelection"
 								},
 								"ControlUpdate" : [
 								]
@@ -21945,7 +21945,7 @@
 									}
 								},
 								"ControlSelection" : {
-									"classname" : "RealControlBetterOffspringControlSelection"
+									"classname" : "NonInfoControlSelection"
 								},
 								"ControlUpdate" : [
 								]
@@ -22106,7 +22106,7 @@
 									}
 								},
 								"ControlSelection" : {
-									"classname" : "RealControlBetterOffspringControlSelection"
+									"classname" : "NonInfoControlSelection"
 								},
 								"ControlUpdate" : [
 								]
@@ -22267,7 +22267,7 @@
 									}
 								},
 								"ControlSelection" : {
-									"classname" : "RealControlBetterOffspringControlSelection"
+									"classname" : "NonInfoControlSelection"
 								},
 								"ControlUpdate" : [
 								]
@@ -22428,7 +22428,7 @@
 									}
 								},
 								"ControlSelection" : {
-									"classname" : "RealControlBetterOffspringControlSelection"
+									"classname" : "NonInfoControlSelection"
 								},
 								"ControlUpdate" : [
 								]
@@ -22589,7 +22589,7 @@
 									}
 								},
 								"ControlSelection" : {
-									"classname" : "RealControlBetterOffspringControlSelection"
+									"classname" : "NonInfoControlSelection"
 								},
 								"ControlUpdate" : [
 								]
@@ -22750,7 +22750,7 @@
 									}
 								},
 								"ControlSelection" : {
-									"classname" : "RealControlBetterOffspringControlSelection"
+									"classname" : "NonInfoControlSelection"
 								},
 								"ControlUpdate" : [
 								]
@@ -22911,7 +22911,7 @@
 									}
 								},
 								"ControlSelection" : {
-									"classname" : "RealControlBetterOffspringControlSelection"
+									"classname" : "NonInfoControlSelection"
 								},
 								"ControlUpdate" : [
 								]
@@ -23072,7 +23072,7 @@
 									}
 								},
 								"ControlSelection" : {
-									"classname" : "RealControlBetterOffspringControlSelection"
+									"classname" : "NonInfoControlSelection"
 								},
 								"ControlUpdate" : [
 								]
@@ -23233,7 +23233,7 @@
 									}
 								},
 								"ControlSelection" : {
-									"classname" : "RealControlBetterOffspringControlSelection"
+									"classname" : "NonInfoControlSelection"
 								},
 								"ControlUpdate" : [
 								]
@@ -23394,7 +23394,7 @@
 									}
 								},
 								"ControlSelection" : {
-									"classname" : "RealControlBetterOffspringControlSelection"
+									"classname" : "NonInfoControlSelection"
 								},
 								"ControlUpdate" : [
 								]
@@ -23555,7 +23555,7 @@
 									}
 								},
 								"ControlSelection" : {
-									"classname" : "RealControlBetterOffspringControlSelection"
+									"classname" : "NonInfoControlSelection"
 								},
 								"ControlUpdate" : [
 								]
@@ -23716,7 +23716,7 @@
 									}
 								},
 								"ControlSelection" : {
-									"classname" : "RealControlBetterOffspringControlSelection"
+									"classname" : "NonInfoControlSelection"
 								},
 								"ControlUpdate" : [
 								]
@@ -23877,7 +23877,7 @@
 									}
 								},
 								"ControlSelection" : {
-									"classname" : "RealControlBetterOffspringControlSelection"
+									"classname" : "NonInfoControlSelection"
 								},
 								"ControlUpdate" : [
 								]
@@ -24038,7 +24038,7 @@
 									}
 								},
 								"ControlSelection" : {
-									"classname" : "RealControlBetterOffspringControlSelection"
+									"classname" : "NonInfoControlSelection"
 								},
 								"ControlUpdate" : [
 								]
@@ -24199,7 +24199,7 @@
 									}
 								},
 								"ControlSelection" : {
-									"classname" : "RealControlBetterOffspringControlSelection"
+									"classname" : "NonInfoControlSelection"
 								},
 								"ControlUpdate" : [
 								]
@@ -24360,7 +24360,7 @@
 									}
 								},
 								"ControlSelection" : {
-									"classname" : "RealControlBetterOffspringControlSelection"
+									"classname" : "NonInfoControlSelection"
 								},
 								"ControlUpdate" : [
 								]
@@ -24521,7 +24521,7 @@
 									}
 								},
 								"ControlSelection" : {
-									"classname" : "RealControlBetterOffspringControlSelection"
+									"classname" : "NonInfoControlSelection"
 								},
 								"ControlUpdate" : [
 								]

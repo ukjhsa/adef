@@ -1,8 +1,8 @@
+#include <algorithm>
 #include <memory>
 #include <vector>
 #include <string>
 #include <cmath>
-#include <limits>
 #include "cm/cf/func/DepdFFunction.h"
 #include "Configuration.h"
 #include "PrototypeManager.h"
@@ -34,16 +34,21 @@ void DepdFFunction::setup(const Configuration & config, const PrototypeManager &
 
 DepdFFunction::Object DepdFFunction::generate()
 {
-    // avoid min_ equal to zero
-    if (std::abs(min_) < std::numeric_limits<Object>::epsilon()) {
-        min_ = std::numeric_limits<Object>::epsilon();
+    if (min_ == max_) {
+        return lower_bound_;
     }
 
-    if (std::abs(max_ / min_) < 1) {
-        return std::max(lower_bound_, 1 - std::abs(max_ / min_));
+    const Object abs_min = std::abs(min_);
+    const Object abs_max = std::abs(max_);
+    if (abs_min == abs_max) {
+        return std::max(lower_bound_, Object{0});
+    }
+
+    if (abs_max < abs_min) {
+        return std::max(lower_bound_, 1.0 - abs_max / abs_min);
     }
     else {
-        return std::max(lower_bound_, 1 - std::abs(min_ / max_));
+        return std::max(lower_bound_, 1.0 - abs_min / abs_max);
     }
 }
 

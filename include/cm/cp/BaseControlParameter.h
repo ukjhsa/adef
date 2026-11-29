@@ -28,6 +28,10 @@ public:
 /**
 @brief Initialize this state from other states.
 @param repos The Repository to get initialization informations.
+
+Defaults to a no-op for parameter types that do not require runtime
+initialization (such as non-arithmetic specializations without an
+@c initial_value).
 */
     virtual void init(std::shared_ptr<Repository>) {}
 

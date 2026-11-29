@@ -118,7 +118,7 @@
 									}
 								},
 								"ControlSelection" : {
-									"classname" : "RealControlBetterOffspringControlSelection"
+									"classname" : "NonInfoControlSelection"
 								},
 								"ControlUpdate" : [
 								]

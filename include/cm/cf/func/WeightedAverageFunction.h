@@ -95,9 +95,9 @@ its configuration should be
 private:
 
 /// The value of weighted average.
-    Object weighted_average_;
+    Object weighted_average_ = 0.0;
 /// The size of valued object.
-    unsigned int object_size_;
+    unsigned int object_size_ = 0;
 
 /// The type of the encapsulated object.
     using CO = ControlledObject<Object>;
@@ -105,11 +105,11 @@ private:
 /// ValuedObject contains informations of the object including its score.
     struct ValuedObject {
 
-        Score score_;  ///< The score of the object.
-        CO object_;    ///< The object.
+        Score score_ = 0.0;  ///< The score of the object.
+        CO object_;          ///< The object.
     };
 /// The counter of the valued object.
-    unsigned int valued_object_counter_;
+    unsigned int valued_object_counter_ = 0;
 /// The list of valued objects.
     std::vector<ValuedObject> valued_objects_;
 

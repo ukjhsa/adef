@@ -2,7 +2,6 @@
 #include <vector>
 #include <string>
 #include <cmath>
-#include <limits>
 #include <random>
 #include "cm/cf/func/IsadeFFunction.h"
 #include "Configuration.h"
@@ -51,11 +50,18 @@ IsadeFFunction::Object IsadeFFunction::generate()
     std::uniform_real_distribution<> uniform;
     auto random = random_->generate(uniform);
     if (random < tau_ && current_ < average_) {
-        if (std::abs(average_ - min_) < std::numeric_limits<Object>::epsilon()) {
-            average_ += std::numeric_limits<Object>::epsilon();
+        const Object denom = average_ - min_;
+        Object ratio = 0.0;
+        if (std::isinf(denom)) {
+            const Object half_denom = average_ * 0.5 - min_ * 0.5;
+            ratio = (half_denom > 0.0 && std::isfinite(half_denom) && std::isfinite(current_))
+                ? (current_ * 0.5 - min_ * 0.5) / half_denom
+                : 0.0;
         }
-        return 0.1 + (object_ - 0.1) *
-            (current_ - min_) / (average_ - min_);
+        else if (denom > 0.0 && std::isfinite(current_)) {
+            ratio = (current_ - min_) / denom;
+        }
+        return 0.1 + (object_ - 0.1) * ratio;
     }
     else if (random < tau_ && current_ >= average_) {
         std::uniform_real_distribution<> uniform(0.1, 1);

@@ -368,7 +368,7 @@ By issues above, why parameters *F* and *CR* are the member data of `DEMutation`
 
 What is the difference between `ControlMechanism` and its subclasses?
 - `SadeCrControlMechanism`: routes `ControlUpdate`s to the sub-function `"mean"` via `resolve_update_target(...)` (and records into `"mean"` during `select(...)`).
-- `SdeFControlMechanism`: if the new object is invalid, then truncate the constant part.
+- `SdeFControlMechanism`: if the new object is invalid, then truncate the constant part; also exposes a synchronous parent-generation `ControlParameter` snapshot to `ControlUpdate` so same-generation `F` writes do not affect subsequent individuals in the same generation.
 - `IndirectControlMechanism`:
     - it has a data member declared by `ControlMechanism`.
     - it has no own `ControlFunction`, the function is obtained from the data member instead.
@@ -418,6 +418,12 @@ According to the ownership of objects on each individual, it has two implementat
 - All individuals has its own object, that is, objects are independent to each individual.
     - use `MultipleControlParameter`.
 
+Like `ControlRange`, both `SingleControlParameter` and `MultipleControlParameter` have two template versions:
+1. arithmetic type (`Integer*`, `Real*`).
+    - supports an optional `"initial_value"` configuration (omitted default, numeric constant, or `Function` object) with `ControlRange` validation during `setup()` / `init()`.
+2. non-arithmetic type (`IntegerControl*`, `RealControl*`).
+    - has no `"initial_value"` configuration and inherits the default `ControlParameter::validate_initial_value(...)` (no-op) and `ControlParameter::init(repos, range)` (delegates to `BaseControlParameter::init(repos)`, also a no-op).
+
 Note that the ownership of objects does **NOT** imply the information source. Individuals have its own object, but it is possible to collect objects from all individuals to adjust.
 
 See `Function` for the details to generate the object.
@@ -432,6 +438,9 @@ Operations
 - `save(object, index)` to store the object.
 - `load(index)` to load the object.
 - `number_of_objects()` to return the number of objects.
+- `validate_initial_value(range)` to validate an explicitly configured numeric constant `initial_value` against `ControlRange` (called by `ControlMechanism::setup(...)` and `init(repos, range)`). Omitted `initial_value` leaves the default value allowed without error; defaults to a no-op for non-arithmetic specializations.
+- `init(repos, range)` to initialize `Function`-based `initial_value` objects while enforcing `ControlRange` via bounded rejection sampling (and re-checking constant `initial_value`). Defaults to forwarding to `init(repos)` (which defaults to a no-op on `BaseControlParameter`), so non-arithmetic specializations without `initial_value` inherit no-op behavior directly.
+- `init(repos)` fallback overload without range validation (used only if no `ControlRange` is attached).
 
 The following operations manages the flag of already generated:
 - `is_already_generated(index)` to return the flag.
@@ -473,7 +482,7 @@ http://ukjhsa.github.io/adef/classadef_1_1_control_selection.html
 It has many way to use the relation between parent and offspring:
 - don't use it
     - use `NonInfoControlSelection`
-- check whether offspring is better than parent
+- check whether offspring is better than or equal to parent
     - use `BetterOffspringControlSelection`
 - record every parent/offspring outcome (both improved and non-improved) so scoring functions such as `SuccessScoringFunction` receive both successes and failures
     - use `AllOffspringControlSelection`
