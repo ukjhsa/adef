@@ -368,11 +368,63 @@ By issues above, why parameters *F* and *CR* are the member data of `DEMutation`
 
 What is the difference between `ControlMechanism` and its subclasses?
 - `SadeCrControlMechanism`: routes `ControlUpdate`s to the sub-function `"mean"` via `resolve_update_target(...)` (and records into `"mean"` during `select(...)`).
-- `SdeFControlMechanism`: if the new object is invalid, then truncate the constant part; also exposes a synchronous parent-generation `ControlParameter` snapshot to `ControlUpdate` so same-generation `F` writes do not affect subsequent individuals in the same generation.
+- `SdeFControlMechanism`: defaults `"repair_policy"` to `"fractional"` when omitted (can still be overridden in JSON; inherits `ControlMechanism::generate(...)` directly without overriding it) and exposes a synchronous parent-generation `ControlParameter` snapshot to `ControlUpdate` so same-generation `F` writes do not affect subsequent individuals in the same generation.
 - `IndirectControlMechanism`:
     - it has a data member declared by `ControlMechanism`.
     - it has no own `ControlFunction`, the function is obtained from the data member instead.
     - `select(...)`, `update(...)`, `update_generation(...)`, and `update_individual(...)` coordinate with the inner `ControlMechanism`, updating the inner mechanism before selecting and updating the current-generation leaf function.
+    - shares the same configurable `"repair_policy"` and unified initialization/generation validation path as `ControlMechanism`.
+
+##### Out-of-Range Repair Policy (`"repair_policy"`)
+Both `ControlMechanism` and `IndirectControlMechanism` (as well as subclasses such as `SadeCrControlMechanism` and `SdeFControlMechanism`) support an optional JSON field `"repair_policy"` that governs how out-of-range numeric values are handled uniformly across **both** `Function`-based `initial_value` initialization (`init(...)`) and per-generation parameter generation (`generate(...)`):
+
+- **Default (omitted or `null`)**:
+  - `ControlMechanism` / `IndirectControlMechanism` / `SadeCrControlMechanism`: `"resample"` (100% backward-compatible with all existing JSON configurations).
+  - `SdeFControlMechanism`: `"fractional"` (preserving backward compatibility with existing SDE JSON configurations that omit `"repair_policy"`, while still allowing explicit JSON overrides).
+- **Supported policies**:
+  1. `"resample"`: Re-invokes the generator until `ControlRange::is_valid(...)` holds, guarded by a finite retry cap (`ParameterRepairPolicy::kDefaultMaxResampleAttempts = 100000`) that throws `std::runtime_error` on exhaustion (preventing infinite loops).
+  2. `"clamp"`: Saturates values below `lower_bound` to `lower_bound` and values above `upper_bound` to `upper_bound`.
+  3. `"fractional"`: Maps out-of-range floating-point values via `std::abs(x - std::trunc(x))` (output domain $[0, 1)$), matching SDE's fractional repair without needing a custom `generate()` override.
+  4. `"reflect"`: Reflects out-of-range values into finite, closed bounds $[L, U]$ in $O(1)$ time (overflow-safe for both floating-point and integer types).
+  5. Asymmetric per-side object `{ "lower": "resample"|"clamp", "upper": "resample"|"clamp" }`: Applies independent actions to lower-bound and upper-bound violations (for example, JADE/SHADE $F$ on $(0.0, 1.0]$ with `{ "lower": "resample", "upper": "clamp" }`).
+
+JSON examples:
+```json
+// Clamp CR to [0.0, 1.0]
+"CR": {
+    "classname": "RealControlMechanism",
+    "repair_policy": "clamp",
+    "ControlRange": { "classname": "RealControlRange", "lower_bound": 0.0, "upper_bound": 1.0 },
+    ...
+}
+
+// JADE / SHADE style F on (0.0, 1.0]: resample <= 0.0, clamp > 1.0 to 1.0
+"F": {
+    "classname": "RealControlMechanism",
+    "repair_policy": { "lower": "resample", "upper": "clamp" },
+    "ControlRange": { "classname": "RealControlRange", "lower_bound": 0.0, "upper_bound": 1.0, "lower_inclusive": false },
+    ...
+}
+```
+
+**Initialization invariants**:
+- Every value stored into `ControlParameter` during `init(...)` or `generate(...)` strictly satisfies `ControlRange::is_valid(...)`.
+- Explicitly configured numeric **constant** `"initial_value"` values outside `ControlRange` always **fail fast** with `std::invalid_argument` during `setup(...)` (and `init(...)`), regardless of `"repair_policy"` (constants are never silently repaired).
+- Omitted `"initial_value"` (as used by `DEPD` and `jDE`) remains valid without error.
+
+**Non-finite value (`NaN`, `±Inf`) handling**:
+- Pure resampling (`"resample"` or `{ "lower": "resample", "upper": "resample" }`): rejects non-finite values because `ControlRange::is_valid(...)` returns `false`, and retries up to the retry cap (`100000`) before throwing `std::runtime_error`.
+- Deterministic / clamping policies (`"clamp"`, `"fractional"`, `"reflect"`, and any asymmetric policy where either side is `"clamp"`): fail fast with `std::runtime_error` if the generator produces `NaN` or `±Inf`. Non-finite values are never silently converted into finite bounds.
+
+**`ControlRange` compatibility rules** (validated fail-fast with `std::invalid_argument` during `setup(...)` and `set_repair_policy(...)`):
+
+| Policy | Compatible `ControlRange` Domains | Incompatible (Fails Fast in `setup()`) |
+| --- | --- | --- |
+| `"resample"` | All valid arithmetic and non-arithmetic `ControlRange`s (closed, half-open, open, one-sided, unbounded) | None |
+| `"clamp"` | Arithmetic `ControlRange` with at least one finite bound where every configured bound is closed (`[a, b]`, `[a, +∞)`, `(-∞, b]`) | Non-arithmetic; completely unbounded `(-∞, +∞)`; any open endpoint `(a, b]`, `[a, b)`, `(a, b)`, `(a, +∞)`, `(-∞, b)` |
+| `"fractional"` | Floating-point `ControlRange` containing $[0, 1)$ (i.e., lower unbounded or $< 0$ or closed $0$; upper unbounded or $\ge 1$, such as `[0, 1]`, `[0, 1)`, `[-1, 2]`, `[0, +∞)`, `(-∞, 1]`) | Non-arithmetic; integer `ControlRange`; open lower $0$ `(0, 1]`; lower $> 0$ `[0.4, 1]`; upper $< 1$ `[0, 0.9]` |
+| `"reflect"` | Bounded arithmetic `ControlRange` with both endpoints closed (`[a, b]`) | Non-arithmetic; one-sided or unbounded ranges; any open endpoint |
+| `{"lower": L, "upper": U}` | Arithmetic `ControlRange` where each side using `"clamp"` has a finite, closed bound on that side (sides using `"resample"` accept closed, open, or unbounded endpoints) | Non-arithmetic; `"lower": "clamp"` on open/unbounded lower; `"upper": "clamp"` on open/unbounded upper; missing `"lower"`/`"upper"` keys or unsupported side actions |
 
 ### ControlRange
 http://ukjhsa.github.io/adef/classadef_1_1_control_range.html
@@ -420,14 +472,12 @@ Operations:
   - `is_bounded()` / `is_unbounded()`
 - Programmatic configuration: `set_bounds(...)`, `set_lower_bound(val, inclusive = true)`, `clear_lower_bound()`, `set_upper_bound(val, inclusive = true)`, `clear_upper_bound()`.
 
-It is used in `ControlMechanism::generate(...)`
+It is used in `ControlMechanism::generate(...)` and `ControlMechanism::init(...)` via the configured `"repair_policy"` (defaulting to bounded rejection resampling):
 
 ```cpp
-generate the newer object
-while (! is_valid(object)) {
-    re-generate object
-}
-return object
+object = generate_with_repair_policy(*func, *range_, repair_policy_);
+// Guarantees range_->is_valid(object) holds for every stored value
+return object;
 ```
 
 ##### Design issue
@@ -447,9 +497,9 @@ According to the ownership of objects on each individual, it has two implementat
 
 Like `ControlRange`, both `SingleControlParameter` and `MultipleControlParameter` have two template versions:
 1. arithmetic type (`Integer*`, `Real*`).
-    - supports an optional `"initial_value"` configuration (omitted default, numeric constant, or `Function` object) with `ControlRange` validation during `setup()` / `init()`.
+    - supports an optional `"initial_value"` configuration (omitted default, numeric constant, or `Function` object). `ControlParameter` only parses and stores this metadata; it has **no dependency on `ControlRange`** and does not execute `Function::generate()` on its own. `ControlMechanism` / `IndirectControlMechanism` own constant validation, `Function`-based initialization, and out-of-range repair.
 2. non-arithmetic type (`IntegerControl*`, `RealControl*`).
-    - has no `"initial_value"` configuration and inherits the default `ControlParameter::validate_initial_value(...)` (no-op) and `ControlParameter::init(repos, range)` (delegates to `BaseControlParameter::init(repos)`, also a no-op).
+    - has no `"initial_value"` configuration and inherits the default metadata accessors (`constant_initial_value()` returning `std::nullopt`, `initial_value_function()` returning `nullptr`) and no-op `BaseControlParameter::init(repos)`.
 
 Note that the ownership of objects does **NOT** imply the information source. Individuals have its own object, but it is possible to collect objects from all individuals to adjust.
 
@@ -462,12 +512,13 @@ It also has superclass `BaseControlParameter`.
 
 ##### Usage
 Operations
-- `save(object, index)` to store the object.
+- `save(object, index)` to store the object and mark `already_generated` as `true`.
+- `set_initial_object(object, index)` to store an initial object while keeping `already_generated` as `false` (used by `ControlMechanism::init(...)`).
 - `load(index)` to load the object.
 - `number_of_objects()` to return the number of objects.
-- `validate_initial_value(range)` to validate an explicitly configured numeric constant `initial_value` against `ControlRange` (called by `ControlMechanism::setup(...)` and `init(repos, range)`). Omitted `initial_value` leaves the default value allowed without error; defaults to a no-op for non-arithmetic specializations.
-- `init(repos, range)` to initialize `Function`-based `initial_value` objects while enforcing `ControlRange` via bounded rejection sampling (and re-checking constant `initial_value`). Defaults to forwarding to `init(repos)` (which defaults to a no-op on `BaseControlParameter`), so non-arithmetic specializations without `initial_value` inherit no-op behavior directly.
-- `init(repos)` fallback overload without range validation (used only if no `ControlRange` is attached).
+- `constant_initial_value()` to inspect an explicitly configured numeric constant `"initial_value"` (`std::optional<Object>`, `std::nullopt` if omitted, `Function`-based, or non-arithmetic).
+- `initial_value_function()` to inspect a configured `Function`-based `"initial_value"` (`std::shared_ptr<Function<Object>>`, `nullptr` if none).
+- `init(repos)` defaults to a no-op on `BaseControlParameter` and is no longer overridden by `SingleControlParameter` / `MultipleControlParameter` to sample `Function`-based initial values.
 
 The following operations manages the flag of already generated:
 - `is_already_generated(index)` to return the flag.
@@ -475,6 +526,12 @@ The following operations manages the flag of already generated:
 - `reset_all_already_generated()` to reset the flags for all managed objects (used by `ControlMechanism::update_generation(...)` when no individual-scoped `ControlUpdate` exists).
 
 The parameter `index` is ignored by `SingleControlParameter` because it has only one object.
+
+##### C++ API Migration Notes (`ControlParameter` Decoupling)
+As part of centralizing out-of-range repair and initialization inside `ControlMechanism` (Issue #6), the following intentional C++ API breaking changes apply to `ControlParameter` (all JSON configurations remain 100% backward-compatible):
+- **Removed `ControlRange` overloads**: `ControlParameter::validate_initial_value(const ControlRange<Object>&)` and `ControlParameter::init(std::shared_ptr<Repository>, const ControlRange<Object>&)` have been removed, and `ControlParameter` headers no longer depend on `ControlRange`.
+- **No standalone `Function`-based `init(repos)` execution**: Calling `SingleControlParameter::init(repos)` or `MultipleControlParameter::init(repos)` directly no longer invokes `initial_value_function()->generate()`.
+- **Migration**: C++ callers and tests that need range-validated constant checks or `Function`-based `initial_value` initialization must initialize through `ControlMechanism::setup(...)` / `ControlMechanism::init(repos)` (or `IndirectControlMechanism`), rather than invoking `ControlParameter::init(repos)` or `ControlParameter::init(repos, range)` directly. Standalone `ControlParameter` usage remains valid for storage (`save`, `load`, `set_initial_object`, `already_generated` flags), metadata inspection (`constant_initial_value()`, `initial_value_function()`), and `Prototype::clone()` isolation.
 
 They are used in `ControlMechanism::generate(...)`
 

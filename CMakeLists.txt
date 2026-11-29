@@ -175,4 +175,17 @@ if(BUILD_TESTING)
              COMMAND test_learning_period_floor_and_control_range
              WORKING_DIRECTORY $<TARGET_FILE_DIR:test_learning_period_floor_and_control_range>)
     set_tests_properties(test_learning_period_floor_and_control_range PROPERTIES TIMEOUT 120)
+
+    add_executable(test_parameter_repair_policy
+                   test/test_parameter_repair_policy.cpp)
+    target_link_libraries(test_parameter_repair_policy PRIVATE adef::adef)
+    target_compile_definitions(test_parameter_repair_policy PRIVATE
+                               ADEF_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
+    set_target_properties(test_parameter_repair_policy PROPERTIES
+                          RUNTIME_OUTPUT_DIRECTORY ${PROJECT_BINARY_DIR}
+                          CXX_EXTENSIONS OFF)
+    add_test(NAME test_parameter_repair_policy
+             COMMAND test_parameter_repair_policy
+             WORKING_DIRECTORY $<TARGET_FILE_DIR:test_parameter_repair_policy>)
+    set_tests_properties(test_parameter_repair_policy PROPERTIES TIMEOUT 120)
 endif()

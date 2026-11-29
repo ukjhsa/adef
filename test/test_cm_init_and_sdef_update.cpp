@@ -454,61 +454,172 @@ bool test_init_propagation(const adef::PrototypeManager& pm)
 }
 
 // 2. Verify SingleControlParameter & MultipleControlParameter deferred Function initial_value
-//    and clone() determinism.
+//    through ControlMechanism (and standalone ControlParameter storage + clone isolation).
 bool test_deferred_parameter_initial_value(const adef::PrototypeManager& pm)
 {
-    auto single_cfg = load_json_config(R"({
-        "classname": "RealSingleControlParameter",
-        "initial_value": {
-            "classname": "RealNormalDisFunction",
-            "mean": { "classname": "RealConstantFunction", "object": 0.5 },
-            "stddev": { "classname": "RealConstantFunction", "object": 0.15 }
+    class ParameterCapturingControlUpdate : public adef::ControlUpdate
+    {
+    public:
+        explicit ParameterCapturingControlUpdate(
+            std::shared_ptr<std::vector<double>> captured) :
+            captured_(std::move(captured))
+        {
         }
-    })", "test_issue20_single_cp.json");
 
-    auto single_proto = adef::make_and_setup_type<adef::RealSingleControlParameter>(single_cfg, pm);
-    auto single_a = single_proto->clone();
-    auto single_b = single_proto->clone();
+        void setup(const adef::Configuration&, const adef::PrototypeManager&) override
+        {
+        }
+
+        void update(std::shared_ptr<adef::Repository>,
+                    std::shared_ptr<adef::BaseControlParameter> parameter,
+                    std::shared_ptr<adef::BaseFunction>) const override
+        {
+            auto typed = std::dynamic_pointer_cast<adef::ControlParameter<double>>(parameter);
+            if (typed && captured_) {
+                captured_->clear();
+                for (std::size_t idx = 0; idx < typed->number_of_objects(); ++idx) {
+                    captured_->push_back(typed->load(idx));
+                }
+            }
+        }
+
+    private:
+        std::shared_ptr<std::vector<double>> captured_;
+
+        std::shared_ptr<adef::Prototype> clone_impl() const override
+        {
+            return std::make_shared<ParameterCapturingControlUpdate>(*this);
+        }
+    };
+
+    // Standalone ControlParameter storage and clone() isolation (no Function execution in standalone init())
+    {
+        auto standalone_cfg = load_json_config(R"({
+            "classname": "RealMultipleControlParameter",
+            "number_of_objects": 3,
+            "initial_value": 0.4
+        })", "test_issue20_standalone_cp.json");
+        auto cp_proto = adef::make_and_setup_type<adef::RealMultipleControlParameter>(standalone_cfg, pm);
+        auto cp_a = cp_proto->clone();
+        auto cp_b = cp_proto->clone();
+        cp_a->save(0.9, 1);
+        if (!require(cp_a->load(1) == 0.9 && cp_a->is_already_generated(1) &&
+                         cp_b->load(1) == 0.4 && !cp_b->is_already_generated(1) &&
+                         cp_a->constant_initial_value().has_value() &&
+                         *cp_a->constant_initial_value() == 0.4,
+                     "Expected standalone ControlParameter storage and clone() isolation")) {
+            return false;
+        }
+    }
+
+    auto single_values_a = std::make_shared<std::vector<double>>();
+    auto single_values_b = std::make_shared<std::vector<double>>();
+    adef::PrototypeManager pm_single_a = pm;
+    adef::PrototypeManager pm_single_b = pm;
+    pm_single_a.register_type("CaptureCU", std::make_shared<ParameterCapturingControlUpdate>(single_values_a));
+    pm_single_b.register_type("CaptureCU", std::make_shared<ParameterCapturingControlUpdate>(single_values_b));
+
+    const std::string single_cm_json = R"({
+        "classname": "RealControlMechanism",
+        "ControlRange": { "classname": "RealControlRange", "lower_bound": 0.0, "upper_bound": 1.0 },
+        "ControlParameter": {
+            "classname": "RealSingleControlParameter",
+            "initial_value": {
+                "classname": "RealNormalDisFunction",
+                "mean": { "classname": "RealConstantFunction", "object": 0.5 },
+                "stddev": { "classname": "RealConstantFunction", "object": 0.15 }
+            }
+        },
+        "ControlFunction": {
+            "classname": "SingleControlFunction",
+            "Function": { "classname": "RealConstantFunction", "object": 0.5 }
+        },
+        "ControlSelection": { "classname": "NonInfoControlSelection" },
+        "ControlUpdate": [ { "classname": "CaptureCU" } ]
+    })";
+    auto single_cfg_a = load_json_config(single_cm_json, "test_issue20_single_cm_a.json");
+    auto single_cfg_b = load_json_config(single_cm_json, "test_issue20_single_cm_b.json");
+
+    auto single_proto_a = adef::make_and_setup_type<adef::RealControlMechanism>(single_cfg_a, pm_single_a);
+    auto single_proto_b = adef::make_and_setup_type<adef::RealControlMechanism>(single_cfg_b, pm_single_b);
+    auto single_a = single_proto_a->clone();
+    auto single_b = single_proto_b->clone();
 
     auto repos_a = std::make_shared<TestRepository>();
     repos_a->set_random(make_random(123, pm, "cp_a"));
+    repos_a->parameters()->store("target_index", std::size_t{0});
     single_a->init(repos_a);
+    single_a->update(repos_a);
 
     auto repos_b = std::make_shared<TestRepository>();
     repos_b->set_random(make_random(123, pm, "cp_b"));
+    repos_b->parameters()->store("target_index", std::size_t{0});
     single_b->init(repos_b);
+    single_b->update(repos_b);
 
-    if (!require(std::isfinite(single_a->load(0)) && single_a->load(0) == single_b->load(0),
-                 "Expected cloned RealSingleControlParameter with Function initial_value to initialize deterministically")) {
+    if (!require(single_values_a->size() == 1 && single_values_b->size() == 1 &&
+                     std::isfinite((*single_values_a)[0]) &&
+                     (*single_values_a)[0] >= 0.0 && (*single_values_a)[0] <= 1.0 &&
+                     (*single_values_a)[0] == (*single_values_b)[0],
+                 "Expected cloned RealControlMechanism with SingleControlParameter Function initial_value to initialize deterministically")) {
         return false;
     }
 
-    auto multi_cfg = load_json_config(R"({
-        "classname": "RealMultipleControlParameter",
-        "number_of_objects": 5,
-        "initial_value": {
-            "classname": "RealNormalDisFunction",
-            "mean": { "classname": "RealConstantFunction", "object": 0.5 },
-            "stddev": { "classname": "RealConstantFunction", "object": 0.15 }
-        }
-    })", "test_issue20_multi_cp.json");
+    auto multi_values_a = std::make_shared<std::vector<double>>();
+    auto multi_values_b = std::make_shared<std::vector<double>>();
+    adef::PrototypeManager pm_multi_a = pm;
+    adef::PrototypeManager pm_multi_b = pm;
+    pm_multi_a.register_type("CaptureCU", std::make_shared<ParameterCapturingControlUpdate>(multi_values_a));
+    pm_multi_b.register_type("CaptureCU", std::make_shared<ParameterCapturingControlUpdate>(multi_values_b));
 
-    auto multi_proto = adef::make_and_setup_type<adef::RealMultipleControlParameter>(multi_cfg, pm);
-    auto multi_a = multi_proto->clone();
-    auto multi_b = multi_proto->clone();
+    const std::string multi_cm_json = R"({
+        "classname": "RealControlMechanism",
+        "ControlRange": { "classname": "RealControlRange", "lower_bound": 0.0, "upper_bound": 1.0 },
+        "ControlParameter": {
+            "classname": "RealMultipleControlParameter",
+            "number_of_objects": 5,
+            "initial_value": {
+                "classname": "RealNormalDisFunction",
+                "mean": { "classname": "RealConstantFunction", "object": 0.5 },
+                "stddev": { "classname": "RealConstantFunction", "object": 0.15 }
+            }
+        },
+        "ControlFunction": {
+            "classname": "SingleControlFunction",
+            "Function": { "classname": "RealConstantFunction", "object": 0.5 }
+        },
+        "ControlSelection": { "classname": "NonInfoControlSelection" },
+        "ControlUpdate": [ { "classname": "CaptureCU" } ]
+    })";
+    auto multi_cfg_a = load_json_config(multi_cm_json, "test_issue20_multi_cm_a.json");
+    auto multi_cfg_b = load_json_config(multi_cm_json, "test_issue20_multi_cm_b.json");
+
+    auto multi_proto_a = adef::make_and_setup_type<adef::RealControlMechanism>(multi_cfg_a, pm_multi_a);
+    auto multi_proto_b = adef::make_and_setup_type<adef::RealControlMechanism>(multi_cfg_b, pm_multi_b);
+    auto multi_a = multi_proto_a->clone();
+    auto multi_b = multi_proto_b->clone();
 
     auto repos_ma = std::make_shared<TestRepository>();
     repos_ma->set_random(make_random(321, pm, "mcp_a"));
+    repos_ma->parameters()->store("target_index", std::size_t{0});
     multi_a->init(repos_ma);
+    multi_a->update(repos_ma);
 
     auto repos_mb = std::make_shared<TestRepository>();
     repos_mb->set_random(make_random(321, pm, "mcp_b"));
+    repos_mb->parameters()->store("target_index", std::size_t{0});
     multi_b->init(repos_mb);
+    multi_b->update(repos_mb);
 
+    if (!require(multi_values_a->size() == 5 && multi_values_b->size() == 5,
+                 "Expected 5 initialized values from RealMultipleControlParameter through ControlMechanism")) {
+        return false;
+    }
     for (std::size_t idx = 0; idx < 5; ++idx) {
-        if (!require(std::isfinite(multi_a->load(idx)) &&
-                         multi_a->load(idx) == multi_b->load(idx),
-                     "Expected cloned RealMultipleControlParameter with Function initial_value to match across same-seed runs")) {
+        if (!require(std::isfinite((*multi_values_a)[idx]) &&
+                         (*multi_values_a)[idx] >= 0.0 && (*multi_values_a)[idx] <= 1.0 &&
+                         (*multi_values_a)[idx] == (*multi_values_b)[idx],
+                     "Expected cloned RealControlMechanism with MultipleControlParameter Function initial_value to match across same-seed runs")) {
             return false;
         }
     }

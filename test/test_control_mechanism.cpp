@@ -1315,13 +1315,13 @@ bool test_sde_f_control_mechanism()
         }
     }
 
-    // Part 2: Prove single truncation WITHOUT resampling even when truncated result is still outside range
+    // Part 2: Incompatible range [0.4, 1.0] fails fast during setup() for fractional repair
+    //         instead of silently storing out-of-range fractional outputs (like 0.1).
     {
         adef::PrototypeManager pm;
         adef::register_type(pm);
 
         auto obs = std::make_shared<FunctionObserver>();
-        // Range is [0.4, 1.0]; 1.1 truncates once to 0.1 (still < 0.4) and must NOT resample 0.8
         pm.register_type("SeqFn", std::make_shared<SequenceRealFunction>(
             std::vector<double>{1.1, 0.8}, obs));
 
@@ -1335,17 +1335,17 @@ bool test_sde_f_control_mechanism()
             },
             "ControlSelection": { "classname": "NonInfoControlSelection" },
             "ControlUpdate": []
-        })", "test_cm_sde_no_resample.json");
+        })", "test_cm_sde_incompatible_range.json");
 
-        auto cm = adef::make_and_setup_type<adef::SdeFControlMechanism>(cfg, pm);
-        auto repos = std::make_shared<TestRepository>();
-        repos->parameters()->store("target_index", std::size_t{0});
-        cm->init(repos);
-
-        cm->update(repos);
-        const double val = cm->generate(repos);
-        if (!require(approx_equal(val, 0.1) && obs->total_generate_calls == 1,
-                     "SdeFControlMechanism must truncate once without resampling even if still outside range")) {
+        bool threw = false;
+        try {
+            (void)adef::make_and_setup_type<adef::SdeFControlMechanism>(cfg, pm);
+        }
+        catch (const std::invalid_argument&) {
+            threw = true;
+        }
+        if (!require(threw,
+                     "SdeFControlMechanism with default fractional policy must fail fast on incompatible range [0.4, 1.0]")) {
             return false;
         }
     }

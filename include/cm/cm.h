@@ -52,6 +52,7 @@ please see the documentation of each class.
 */
 
 #include "ControlMechanism.h"
+#include "ParameterRepairPolicy.h"
 #include "SadeCrControlMechanism.h"
 #include "SdeFControlMechanism.h"
 #include "IndirectControlMechanism.h"

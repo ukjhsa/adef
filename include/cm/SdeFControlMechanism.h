@@ -1,17 +1,12 @@
 #ifndef SDE_F_CONTROL_MECHANISM_H
 #define SDE_F_CONTROL_MECHANISM_H
 
-#include <memory>
 #include <cstddef>
-#include <cmath>
+#include <memory>
 #include <unordered_set>
 #include "ControlMechanism.h"
+#include "ParameterRepairPolicy.h"
 #include "cp/ControlParameter.h"
-#include "cf/ControlFunction.h"
-#include "cr/ControlRange.h"
-#include "Repository.h"
-#include "Parameters.h"
-#include "cf/func/Function.h"
 
 namespace adef {
 
@@ -22,7 +17,10 @@ class Repository;
 the procedure of the F value in the SDE algorithm.
 
 The difference between this and ControlMechanism:
-- generate(): if the object is invalid, then truncate the constant part.
+- Default out-of-range repair policy is @c "fractional"
+  (@c std::abs(x - std::trunc(x))) when @c "repair_policy" is omitted in JSON,
+  applied uniformly across initialization and generate() without overriding
+  generate(). Explicit @c "repair_policy" settings in JSON override this default.
 - update_generation() / update_individual() / update(): expose a synchronous
   parent-generation snapshot of ControlParameter to ControlUpdate so same-generation
   F writes never affect subsequent individuals in the same generation.
@@ -34,7 +32,8 @@ generate(), select(), and update().
 .
 
 @par The configuration
-SdeFControlMechanism has no extra configurations.@n
+Inherits all configurations from ControlMechanism, with @c "repair_policy"
+defaulting to @c "fractional".@n
 See setup() for the details.
 */
 class SdeFControlMechanism : public ControlMechanism<double>
@@ -45,7 +44,7 @@ public:
 /// The type of the object.
     using Object = typename ControlMechanism<T>::Object;
 
-    SdeFControlMechanism() = default;
+    SdeFControlMechanism();
     SdeFControlMechanism(const SdeFControlMechanism& rhs);
 
 /**
@@ -59,8 +58,6 @@ public:
 
     void init(std::shared_ptr<Repository> repos) override;
 
-    Object generate(std::shared_ptr<Repository> repos) override;
-
     void update(std::shared_ptr<Repository> repos) override;
 
     void update_generation(std::shared_ptr<Repository> repos) override;
@@ -68,6 +65,8 @@ public:
     void update_individual(std::shared_ptr<Repository> repos) override;
 
 protected:
+
+    ParameterRepairPolicy default_repair_policy() const noexcept override;
 
     std::shared_ptr<BaseControlParameter> resolve_update_parameter() const override;
 

@@ -58,3 +58,4 @@ This document lists the adaptive Differential Evolution (DE) algorithms supporte
 **Self-adaptive Differential Evolution**
 
 - M. G. Omran, A. Salman, and A. P. Engelbrecht, "Self-adaptive differential evolution," *Computational Intelligence and Security*, pp. 192–199, 2005.
+- Example configuration ([SDE.json](../example/SDE.json)): configures `"repair_policy": "fractional"` on `RealControlRange` $[0.0, 1.0]$ for $F$ (also the default policy of `SdeFControlMechanism` when omitted) and uses `SdeFControlMechanism` for synchronous parent-generation $F$ snapshotting.
