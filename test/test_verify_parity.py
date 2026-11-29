@@ -3,19 +3,59 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
-from pathlib import Path
 import stat
 import subprocess
 import sys
 import tempfile
 import unittest
+from pathlib import Path
+from typing import Iterator
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT / "scripts"))
 
 import verify_parity as vp  # noqa: E402
+
+
+def _write_python_wrapper(directory: Path, stem: str, script_path: Path) -> Path:
+    """Create a cross-platform executable wrapper invoking script_path."""
+    if os.name == "nt":
+        wrapper = directory / f"{stem}.cmd"
+        wrapper.write_text(
+            f'@"{sys.executable}" "{script_path}" %*\r\n', encoding="utf-8"
+        )
+        return wrapper
+
+    wrapper = directory / f"{stem}.sh"
+    wrapper.write_text(
+        f'#!/bin/sh\nexec "{sys.executable}" "{script_path}" "$@"\n',
+        encoding="utf-8",
+    )
+    wrapper.chmod(wrapper.stat().st_mode | stat.S_IXUSR)
+    return wrapper
+
+
+@contextlib.contextmanager
+def _isolated_git_env() -> Iterator[None]:
+    """Temporarily isolate git calls from system and global git config files."""
+    old_nosys = os.environ.get("GIT_CONFIG_NOSYSTEM")
+    old_glob = os.environ.get("GIT_CONFIG_GLOBAL")
+    os.environ["GIT_CONFIG_NOSYSTEM"] = "1"
+    os.environ["GIT_CONFIG_GLOBAL"] = os.devnull
+    try:
+        yield
+    finally:
+        if old_nosys is None:
+            os.environ.pop("GIT_CONFIG_NOSYSTEM", None)
+        else:
+            os.environ["GIT_CONFIG_NOSYSTEM"] = old_nosys
+        if old_glob is None:
+            os.environ.pop("GIT_CONFIG_GLOBAL", None)
+        else:
+            os.environ["GIT_CONFIG_GLOBAL"] = old_glob
 
 
 def _make_minimal_config(
@@ -237,7 +277,143 @@ class TestPrepareParityConfig(unittest.TestCase):
         with self.assertRaises(ValueError):
             vp.prepare_parity_config({}, ["Sphere"], 1, 10, None, 42)
         with self.assertRaises(ValueError):
-            vp.prepare_parity_config({"System": {"name": "s", "Experiment": []}}, ["Sphere"], 1, 10, None, 42)
+            vp.prepare_parity_config(
+                {"System": {"name": "s", "Experiment": []}}, ["Sphere"], 1, 10, None, 42
+            )
+
+    def test_uses_problem_display_names_for_expected_files_and_classname_for_category(
+        self,
+    ) -> None:
+        raw = _make_minimal_config(algo_name="jDE")
+        prepared, expected, _ = vp.prepare_parity_config(
+            raw_config=raw,
+            problems=["BentCigar", "Schwefel1pt2", "Sphere"],
+            runs=1,
+            max_generations=20,
+            forced_seed=42,
+            default_seed=42,
+        )
+        exps = prepared["System"]["Experiment"]
+        self.assertEqual(
+            [e["Repository"]["Problem"]["classname"] for e in exps],
+            ["BentCigar", "Schwefel1pt2", "Sphere"],
+        )
+
+        # Filenames use Problem::name() display strings while categories keep JSON classname.
+        self.assertEqual(expected["jDE_Bent Cigar.csv"], "BentCigar")
+        self.assertEqual(expected["jDE_Bent Cigar_run1_best_fitness.csv"], "BentCigar")
+        self.assertEqual(expected["jDE_Bent Cigar_run1_f.csv"], "BentCigar")
+        self.assertNotIn("jDE_BentCigar.csv", expected)
+        self.assertEqual(expected["jDE_Schwefel 1.2.csv"], "Schwefel1pt2")
+        self.assertEqual(expected["jDE_Sphere.csv"], "Sphere")
+
+        # Explicit problem_display_names overrides built-in fallbacks.
+        _, custom_expected, _ = vp.prepare_parity_config(
+            raw_config=raw,
+            problems=["BentCigar", "CustomProb"],
+            runs=1,
+            max_generations=10,
+            forced_seed=42,
+            default_seed=42,
+            problem_display_names={
+                "BentCigar": "BentCigar",
+                "CustomProb": "Custom Problem 1.0",
+            },
+        )
+        self.assertEqual(custom_expected["jDE_BentCigar.csv"], "BentCigar")
+        self.assertEqual(custom_expected["jDE_Custom Problem 1.0.csv"], "CustomProb")
+
+
+class TestProblemDisplayNameResolutionAndParsing(unittest.TestCase):
+    def test_discover_real_repo_problem_display_names(self) -> None:
+        discovered = vp.discover_problem_display_names(REPO_ROOT)
+        self.assertEqual(len(discovered), 28)
+
+        # Every differing built-in display name matches the real C++ headers.
+        differing = {k: v for k, v in discovered.items() if k != v}
+        self.assertEqual(differing, vp.BUILTIN_PROBLEM_DISPLAY_NAMES)
+        self.assertEqual(discovered["BentCigar"], "Bent Cigar")
+        self.assertEqual(
+            discovered["QuarticFunctionWithNoise"], "Quartic Function with Noise"
+        )
+        self.assertEqual(discovered["SixHumpCamelBack"], "Six-Hump Camel-Back")
+        self.assertEqual(discovered["Sphere"], "Sphere")
+        self.assertEqual(discovered["Rastrigin"], "Rastrigin")
+
+    def test_discover_and_resolve_synthetic_cpp_sources(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            self.assertEqual(vp.discover_problem_display_names(root), {})
+            fallback = vp.resolve_problem_display_names(root)
+            self.assertEqual(fallback["BentCigar"], "Bent Cigar")
+
+            hdr_dir = root / "include" / "problem" / "basic"
+            src_dir = root / "src" / "problem" / "basic"
+            hdr_dir.mkdir(parents=True)
+            src_dir.mkdir(parents=True)
+
+            # Inline ctor with comments, digit separator, and a renamed built-in.
+            (hdr_dir / "CustomFunc.h").write_text(
+                "/** Example:\n"
+                ' * FakeDoc() : Problem("Do Not Match")\n'
+                " */\n"
+                '// CustomFunc() : Problem("Commented Out")\n'
+                "class CustomFunc : public Problem {\n"
+                "public:\n"
+                "    static constexpr int kScale = 1'000'000;\n"
+                '    CustomFunc() : Problem("Custom Func 2.0") {}\n'
+                "};\n"
+                "class BentCigar : public Problem {\n"
+                "public:\n"
+                '    BentCigar() : Problem("BentCigar") {}\n'
+                "};\n",
+                encoding="utf-8",
+            )
+            # Out-of-line ctor in .cpp.
+            (src_dir / "OutOfLine.cpp").write_text(
+                'OutOfLine::OutOfLine() : Problem("Out Of Line") {}\n'
+                'Other::Wrong() : Problem("Mismatch") {}\n',
+                encoding="utf-8",
+            )
+            # Custom register_type alias in src/adef.cpp.
+            (root / "src" / "adef.cpp").write_text(
+                'pm.register_type("CustomAlias", std::make_shared<CustomFunc>());\n'
+                '// pm.register_type("IgnoredAlias", std::make_shared<CustomFunc>());\n',
+                encoding="utf-8",
+            )
+
+            discovered = vp.discover_problem_display_names(root)
+            self.assertEqual(discovered["CustomFunc"], "Custom Func 2.0")
+            self.assertEqual(discovered["CustomAlias"], "Custom Func 2.0")
+            self.assertEqual(discovered["OutOfLine"], "Out Of Line")
+            self.assertEqual(discovered["BentCigar"], "BentCigar")
+            self.assertNotIn("FakeDoc", discovered)
+            self.assertNotIn("Wrong", discovered)
+            self.assertNotIn("IgnoredAlias", discovered)
+
+            # Resolved map overrides built-in fallback with source-tree definition.
+            resolved = vp.resolve_problem_display_names(root)
+            self.assertEqual(resolved["BentCigar"], "BentCigar")
+            self.assertEqual(resolved["CustomFunc"], "Custom Func 2.0")
+            self.assertEqual(resolved["Schwefel1pt2"], "Schwefel 1.2")
+
+    def test_parse_problems_splits_commas_deduplicates_and_rejects_empty(self) -> None:
+        self.assertEqual(
+            vp.parse_problems(["Sphere,BentCigar"]), ["Sphere", "BentCigar"]
+        )
+        self.assertEqual(
+            vp.parse_problems(["Sphere, Rastrigin;BentCigar", "Sphere"]),
+            ["Sphere", "Rastrigin", "BentCigar"],
+        )
+        parser = vp.build_arg_parser()
+        args = parser.parse_args(["--problems", "BentCigar,Sphere", "Rastrigin"])
+        self.assertEqual(
+            vp.parse_problems(args.problems), ["BentCigar", "Sphere", "Rastrigin"]
+        )
+
+        for empty_input in ([], [""], [","], [" , ; "]):
+            with self.assertRaises(RuntimeError):
+                vp.parse_problems(empty_input)
 
 
 class TestOutputComparisonAndRunner(unittest.TestCase):
@@ -319,18 +495,7 @@ class TestOutputComparisonAndRunner(unittest.TestCase):
                 "    pass\n",
                 encoding="utf-8",
             )
-            if os.name == "nt":
-                wrapper = root / "fake_adef.cmd"
-                wrapper.write_text(
-                    f'@"{sys.executable}" "{script}" %*\r\n', encoding="utf-8"
-                )
-            else:
-                wrapper = root / "fake_adef.sh"
-                wrapper.write_text(
-                    f'#!/bin/sh\nexec "{sys.executable}" "{script}" "$@"\n',
-                    encoding="utf-8",
-                )
-                wrapper.chmod(wrapper.stat().st_mode | stat.S_IXUSR)
+            wrapper = _write_python_wrapper(root, "fake_adef", script)
 
             expected = {"out.csv": "Sphere"}
             for mode, expect_ok, err_substr in [
@@ -359,21 +524,12 @@ class TestOutputComparisonAndRunner(unittest.TestCase):
                 "content = 'Problem/Algorithm,jDE,,,,\\n,NFE,SRun,SRate,SP\\n'\n"
                 "if cfg['with_row']:\n"
                 "    content += 'Sphere,30000,3,1,30000,\\n'\n"
-                "pathlib.Path('experiments_success_performance.csv').write_text(content, encoding='utf-8')\n",
+                "pathlib.Path('experiments_success_performance.csv').write_text(\n"
+                "    content, encoding='utf-8'\n"
+                ")\n",
                 encoding="utf-8",
             )
-            if os.name == "nt":
-                sp_wrapper = root / "fake_sp.cmd"
-                sp_wrapper.write_text(
-                    f'@"{sys.executable}" "{sp_script}" %*\r\n', encoding="utf-8"
-                )
-            else:
-                sp_wrapper = root / "fake_sp.sh"
-                sp_wrapper.write_text(
-                    f'#!/bin/sh\nexec "{sys.executable}" "{sp_script}" "$@"\n',
-                    encoding="utf-8",
-                )
-                sp_wrapper.chmod(sp_wrapper.stat().st_mode | stat.S_IXUSR)
+            sp_wrapper = _write_python_wrapper(root, "fake_sp", sp_script)
 
             sp_expected = {"experiments_success_performance.csv": vp.SUMMARY_CATEGORY}
             cfg_no_row = root / "cfg_sp_no_row.json"
@@ -408,12 +564,24 @@ class TestOutputComparisonAndRunner(unittest.TestCase):
 
 class TestVerdictAndReporting(unittest.TestCase):
     def test_evaluate_verdict_strict_and_advisory(self) -> None:
-        r_exact = vp.ConfigResult("jDE", "example/jDE.json", vp.STATUS_BIT_EXACT, True, "Pass")
-        r_added = vp.ConfigResult("NewAlg", "example/NewAlg.json", vp.STATUS_ADDED, True, "New")
-        r_chg_exp = vp.ConfigResult("SaNSDE", "example/SaNSDE.json", vp.STATUS_CHANGED, True, "Expected")
-        r_chg_unexp = vp.ConfigResult("SDE", "example/SDE.json", vp.STATUS_CHANGED, False, "Unexpected")
-        r_rem_unexp = vp.ConfigResult("DEPD", "example/DEPD.json", vp.STATUS_REMOVED, False, "Unexpected")
-        r_err = vp.ConfigResult("ISADE", "example/ISADE.json", vp.STATUS_ERROR, False, "Error")
+        r_exact = vp.ConfigResult(
+            "jDE", "example/jDE.json", vp.STATUS_BIT_EXACT, True, "Pass"
+        )
+        r_added = vp.ConfigResult(
+            "NewAlg", "example/NewAlg.json", vp.STATUS_ADDED, True, "New"
+        )
+        r_chg_exp = vp.ConfigResult(
+            "SaNSDE", "example/SaNSDE.json", vp.STATUS_CHANGED, True, "Expected"
+        )
+        r_chg_unexp = vp.ConfigResult(
+            "SDE", "example/SDE.json", vp.STATUS_CHANGED, False, "Unexpected"
+        )
+        r_rem_unexp = vp.ConfigResult(
+            "DEPD", "example/DEPD.json", vp.STATUS_REMOVED, False, "Unexpected"
+        )
+        r_err = vp.ConfigResult(
+            "ISADE", "example/ISADE.json", vp.STATUS_ERROR, False, "Error"
+        )
 
         self.assertEqual(vp.evaluate_verdict([r_exact, r_added, r_chg_exp], False), (True, 0))
         self.assertEqual(vp.evaluate_verdict([r_exact, r_chg_unexp], False), (False, 1))
@@ -611,11 +779,7 @@ class TestGitHelpers(unittest.TestCase):
             status_before = self._git(repo, "status", "--porcelain")
             branch_before = self._git(repo, "rev-parse", "--abbrev-ref", "HEAD")
 
-            old_nosys = os.environ.get("GIT_CONFIG_NOSYSTEM")
-            old_glob = os.environ.get("GIT_CONFIG_GLOBAL")
-            os.environ["GIT_CONFIG_NOSYSTEM"] = "1"
-            os.environ["GIT_CONFIG_GLOBAL"] = os.devnull
-            try:
+            with _isolated_git_env():
                 base_sha, head_sha, _, _ = vp.resolve_base_and_head(
                     repo=repo,
                     base_ref=None,
@@ -637,15 +801,6 @@ class TestGitHelpers(unittest.TestCase):
                     (h_extract / "file.txt").read_text(encoding="utf-8"), "feature-v2\n"
                 )
                 self.assertFalse((h_extract / "untracked.tmp").exists())
-            finally:
-                if old_nosys is None:
-                    os.environ.pop("GIT_CONFIG_NOSYSTEM", None)
-                else:
-                    os.environ["GIT_CONFIG_NOSYSTEM"] = old_nosys
-                if old_glob is None:
-                    os.environ.pop("GIT_CONFIG_GLOBAL", None)
-                else:
-                    os.environ["GIT_CONFIG_GLOBAL"] = old_glob
 
             self.assertEqual(self._git(repo, "status", "--porcelain"), status_before)
             self.assertEqual(
@@ -657,6 +812,12 @@ class TestGitHelpers(unittest.TestCase):
     def test_working_tree_and_head_ref_cannot_be_combined(self) -> None:
         parser = vp.build_arg_parser()
         args = parser.parse_args(["--working-tree", "--head-ref", "HEAD"])
+        with self.assertRaises(RuntimeError):
+            vp.execute_parity_check(args)
+
+    def test_empty_problems_is_rejected_by_execute_parity_check(self) -> None:
+        parser = vp.build_arg_parser()
+        args = parser.parse_args(["--problems", ","])
         with self.assertRaises(RuntimeError):
             vp.execute_parity_check(args)
 
@@ -687,21 +848,8 @@ class TestGitHelpers(unittest.TestCase):
             self._git(repo, "commit", "-m", "feature tip")
             head_sha = self._git(repo, "rev-parse", "HEAD")
 
-            old_nosys = os.environ.get("GIT_CONFIG_NOSYSTEM")
-            old_glob = os.environ.get("GIT_CONFIG_GLOBAL")
-            os.environ["GIT_CONFIG_NOSYSTEM"] = "1"
-            os.environ["GIT_CONFIG_GLOBAL"] = os.devnull
-            try:
+            with _isolated_git_env():
                 ref, mb = vp._detect_default_base_ref(repo, head_sha)
-            finally:
-                if old_nosys is None:
-                    os.environ.pop("GIT_CONFIG_NOSYSTEM", None)
-                else:
-                    os.environ["GIT_CONFIG_NOSYSTEM"] = old_nosys
-                if old_glob is None:
-                    os.environ.pop("GIT_CONFIG_GLOBAL", None)
-                else:
-                    os.environ["GIT_CONFIG_GLOBAL"] = old_glob
 
             self.assertEqual(ref, "develop")
             self.assertEqual(mb, dev_sha)
@@ -710,26 +858,13 @@ class TestGitHelpers(unittest.TestCase):
 
     def test_configs_none_or_empty_is_rejected(self) -> None:
         parser = vp.build_arg_parser()
-        old_nosys = os.environ.get("GIT_CONFIG_NOSYSTEM")
-        old_glob = os.environ.get("GIT_CONFIG_GLOBAL")
-        os.environ["GIT_CONFIG_NOSYSTEM"] = "1"
-        os.environ["GIT_CONFIG_GLOBAL"] = os.devnull
-        try:
+        with _isolated_git_env():
             for bad_val in ("none", ","):
                 args = parser.parse_args(
                     ["--repo", str(REPO_ROOT), "--configs", bad_val]
                 )
                 with self.assertRaises(RuntimeError):
                     vp.execute_parity_check(args)
-        finally:
-            if old_nosys is None:
-                os.environ.pop("GIT_CONFIG_NOSYSTEM", None)
-            else:
-                os.environ["GIT_CONFIG_NOSYSTEM"] = old_nosys
-            if old_glob is None:
-                os.environ.pop("GIT_CONFIG_GLOBAL", None)
-            else:
-                os.environ["GIT_CONFIG_GLOBAL"] = old_glob
 
 
 if __name__ == "__main__":

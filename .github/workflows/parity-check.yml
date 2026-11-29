@@ -58,10 +58,10 @@ jobs:
 
         if [ "${GITHUB_EVENT_NAME}" = "pull_request" ]; then
           args+=(--pr-body-env PR_BODY)
-          if git rev-parse --verify --quiet HEAD^2 >/dev/null 2>&1; then
+          if [[ "${GITHUB_REF:-}" =~ ^refs/pull/[0-9]+/merge$ ]] && git rev-parse --verify --quiet HEAD^2 >/dev/null 2>&1; then
             args+=(--base-commit HEAD^1 --head-ref HEAD)
           else
-            args+=(--base-ref "origin/${GITHUB_BASE_REF:-develop}" --head-ref HEAD)
+            args+=("--base-ref=origin/${GITHUB_BASE_REF:-develop}" --head-ref HEAD)
           fi
         else
           args+=("--base-ref=${INPUT_BASE_REF:-origin/develop}" --head-ref HEAD)
