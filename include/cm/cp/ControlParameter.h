@@ -1,16 +1,17 @@
 #ifndef CONTROL_PARAMETER_H
 #define CONTROL_PARAMETER_H
 
-#include <memory>
 #include <cstddef>
+#include <memory>
+#include <optional>
 #include "BaseControlParameter.h"
 #include "cm/ControlledObject.h"
-#include "cm/cr/ControlRange.h"
 
 namespace adef {
 
 class Configuration;
 class PrototypeManager;
+template<typename T> class Function;
 
 /**
 @brief ControlParameter is the abstract base class of object storage.
@@ -79,36 +80,44 @@ If @em Class is derived from ControlParameter, its configuration should be
 
     using BaseControlParameter::init;
 /**
-@brief Validate any configured constant initial_value against @a range.
+@brief Return the explicitly configured constant initial_value, if any.
 
-Defaults to a no-op. Arithmetic specializations override this to reject
-explicitly configured out-of-range numeric constant @c initial_value settings,
-while non-arithmetic specializations without @c initial_value inherit this
-default no-op.
+Returns @c std::nullopt when @c initial_value was omitted, configured as a
+Function, or not supported by this specialization (e.g., non-arithmetic types).
+ControlMechanism uses this metadata to fail fast if a constant initial_value
+falls outside ControlRange.
 */
-    virtual void validate_initial_value(const ControlRange<Object>& /*range*/) const
+    virtual std::optional<Object> constant_initial_value() const
     {
+        return std::nullopt;
     }
 /**
-@brief Initialize this state from other states while enforcing @a range on initial_value.
-@param repos The Repository to get initialization informations.
-@param range The enclosing ControlMechanism's ControlRange.
+@brief Return the configured Function-based initial_value, if any.
 
-Defaults to forwarding to init(std::shared_ptr<Repository>). Arithmetic
-specializations override this to validate constant @c initial_value values and
-rejection-sample @c Function-based @c initial_value values within @a range,
-while non-arithmetic specializations without @c initial_value inherit this
-forwarding behavior (and thus BaseControlParameter::init()'s default no-op).
+Returns @c nullptr when @c initial_value was omitted, configured as a constant,
+or not supported by this specialization. ControlMechanism owns initializing and
+executing this Function under its configured repair policy.
 */
-    virtual void init(std::shared_ptr<Repository> repos,
-                      const ControlRange<Object>& /*range*/)
+    virtual std::shared_ptr<Function<Object>> initial_value_function() const
     {
-        init(repos);
+        return nullptr;
     }
 /**
 @name object access
 */
 ///@{
+/**
+@brief Store an initial object at position @a index without marking it as generated.
+
+Unlike save(), this method populates initial storage while keeping the
+already-generated flag @c false. Defaults to calling save() followed by
+reset_already_generated() for custom subclasses that do not override it.
+*/
+    virtual void set_initial_object(const Object& object, std::size_t index)
+    {
+        save(object, index);
+        reset_already_generated(index);
+    }
 /**
 @brief Save the object at position @a index.
 @param object The object to be stored.

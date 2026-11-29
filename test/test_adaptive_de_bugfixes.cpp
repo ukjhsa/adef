@@ -1249,54 +1249,146 @@ bool test_bug8_control_parameter_initial_value_range(const adef::PrototypeManage
         cm_m->init(repos);
     }
 
-    // 8c. Deterministic rejection sampling for Function-based initial_value (Single & Multiple, Real & Int)
+    // 8c. Deterministic rejection sampling for Function-based initial_value through ControlMechanism
+    //     (Single & Multiple, Real & Int)
     {
+        auto real_captured = std::make_shared<std::vector<double>>();
+        auto int_captured = std::make_shared<std::vector<int>>();
+
+        class RealParamCaptureCU : public adef::ControlUpdate
+        {
+        public:
+            explicit RealParamCaptureCU(std::shared_ptr<std::vector<double>> out) : out_(std::move(out)) {}
+            void setup(const adef::Configuration&, const adef::PrototypeManager&) override {}
+            void update(std::shared_ptr<adef::Repository>,
+                        std::shared_ptr<adef::BaseControlParameter> parameter,
+                        std::shared_ptr<adef::BaseFunction>) const override
+            {
+                auto typed = std::dynamic_pointer_cast<adef::ControlParameter<double>>(parameter);
+                if (typed && out_) {
+                    out_->clear();
+                    for (std::size_t i = 0; i < typed->number_of_objects(); ++i) {
+                        out_->push_back(typed->load(i));
+                    }
+                }
+            }
+        private:
+            std::shared_ptr<std::vector<double>> out_;
+            std::shared_ptr<adef::Prototype> clone_impl() const override
+            {
+                return std::make_shared<RealParamCaptureCU>(*this);
+            }
+        };
+
+        class IntParamCaptureCU : public adef::ControlUpdate
+        {
+        public:
+            explicit IntParamCaptureCU(std::shared_ptr<std::vector<int>> out) : out_(std::move(out)) {}
+            void setup(const adef::Configuration&, const adef::PrototypeManager&) override {}
+            void update(std::shared_ptr<adef::Repository>,
+                        std::shared_ptr<adef::BaseControlParameter> parameter,
+                        std::shared_ptr<adef::BaseFunction>) const override
+            {
+                auto typed = std::dynamic_pointer_cast<adef::ControlParameter<int>>(parameter);
+                if (typed && out_) {
+                    out_->clear();
+                    for (std::size_t i = 0; i < typed->number_of_objects(); ++i) {
+                        out_->push_back(typed->load(i));
+                    }
+                }
+            }
+        private:
+            std::shared_ptr<std::vector<int>> out_;
+            std::shared_ptr<adef::Prototype> clone_impl() const override
+            {
+                return std::make_shared<IntParamCaptureCU>(*this);
+            }
+        };
+
         adef::PrototypeManager local_pm;
         adef::register_type(local_pm);
+        local_pm.register_type("RealCaptureCU", std::make_shared<RealParamCaptureCU>(real_captured));
+        local_pm.register_type("IntCaptureCU", std::make_shared<IntParamCaptureCU>(int_captured));
         local_pm.register_type("SeqRealInit", std::make_shared<SequenceRealFunction>(
             std::vector<double>{ -0.5, 1.5, 0.25, 2.0, -1.0, 0.75, 0.0, 1.0 }));
         local_pm.register_type("SeqIntInit", std::make_shared<SequenceIntFunction>(
             std::vector<int>{ -1, 10, 3 }));
 
         auto repos = std::make_shared<TestRepository>();
-        adef::RealControlRange real_range(0.0, 1.0);
-        adef::IntegerControlRange int_range(1, 5);
+        repos->parameters()->store("target_index", std::size_t{ 0 });
 
-        // SingleControlParameter<double>
+        // SingleControlParameter<double> via RealControlMechanism
         auto single_cfg = load_json_config(R"({
-            "classname": "RealSingleControlParameter",
-            "initial_value": { "classname": "SeqRealInit" }
+            "classname": "RealControlMechanism",
+            "ControlRange": { "classname": "RealControlRange", "lower_bound": 0.0, "upper_bound": 1.0 },
+            "ControlParameter": {
+                "classname": "RealSingleControlParameter",
+                "initial_value": { "classname": "SeqRealInit" }
+            },
+            "ControlFunction": {
+                "classname": "SingleControlFunction",
+                "Function": { "classname": "RealConstantFunction", "object": 0.5 }
+            },
+            "ControlSelection": { "classname": "NonInfoControlSelection" },
+            "ControlUpdate": [ { "classname": "RealCaptureCU" } ]
         })", "test_bug8_fn_single_real.json");
-        auto single_p = adef::make_and_setup_type<adef::RealSingleControlParameter>(single_cfg, local_pm);
-        single_p->init(repos, real_range);
-        if (!require(approx_equal(single_p->load(0), 0.25),
-                     "SingleControlParameter<double> must reject -0.5, 1.5 and accept 0.25")) {
+        auto single_cm = adef::make_and_setup_type<adef::RealControlMechanism>(single_cfg, local_pm);
+        single_cm->init(repos);
+        single_cm->update(repos);
+        if (!require(real_captured->size() == 1 && approx_equal((*real_captured)[0], 0.25),
+                     "RealControlMechanism + SingleControlParameter<double> must reject -0.5, 1.5 and accept 0.25")) {
             return false;
         }
 
-        // SingleControlParameter<int>
+        // SingleControlParameter<int> via IntegerControlMechanism
         auto single_int_cfg = load_json_config(R"({
-            "classname": "IntegerSingleControlParameter",
-            "initial_value": { "classname": "SeqIntInit" }
+            "classname": "IntegerControlMechanism",
+            "ControlRange": { "classname": "IntegerControlRange", "lower_bound": 1, "upper_bound": 5 },
+            "ControlParameter": {
+                "classname": "IntegerSingleControlParameter",
+                "initial_value": { "classname": "SeqIntInit" }
+            },
+            "ControlFunction": {
+                "classname": "SingleControlFunction",
+                "Function": { "classname": "IntegerConstantFunction", "object": 2 }
+            },
+            "ControlSelection": { "classname": "NonInfoControlSelection" },
+            "ControlUpdate": [ { "classname": "IntCaptureCU" } ]
         })", "test_bug8_fn_single_int.json");
-        auto single_ip = adef::make_and_setup_type<adef::IntegerSingleControlParameter>(single_int_cfg, local_pm);
-        single_ip->init(repos, int_range);
-        if (!require(single_ip->load(0) == 3,
-                     "SingleControlParameter<int> must reject -1, 10 and accept 3")) {
+        auto single_icm = adef::make_and_setup_type<adef::IntegerControlMechanism>(single_int_cfg, local_pm);
+        single_icm->init(repos);
+        single_icm->update(repos);
+        if (!require(int_captured->size() == 1 && (*int_captured)[0] == 3,
+                     "IntegerControlMechanism + SingleControlParameter<int> must reject -1, 10 and accept 3")) {
             return false;
         }
 
-        // MultipleControlParameter<double>
+        // MultipleControlParameter<double> via RealControlMechanism
         auto multi_cfg = load_json_config(R"({
-            "classname": "RealMultipleControlParameter",
-            "number_of_objects": 4,
-            "initial_value": { "classname": "SeqRealInit" }
+            "classname": "RealControlMechanism",
+            "ControlRange": { "classname": "RealControlRange", "lower_bound": 0.0, "upper_bound": 1.0 },
+            "ControlParameter": {
+                "classname": "RealMultipleControlParameter",
+                "number_of_objects": 4,
+                "initial_value": { "classname": "SeqRealInit" }
+            },
+            "ControlFunction": {
+                "classname": "SingleControlFunction",
+                "Function": { "classname": "RealConstantFunction", "object": 0.5 }
+            },
+            "ControlSelection": { "classname": "NonInfoControlSelection" },
+            "ControlUpdate": [ { "classname": "RealCaptureCU" } ]
         })", "test_bug8_fn_multi_real.json");
-        auto multi_p = adef::make_and_setup_type<adef::RealMultipleControlParameter>(multi_cfg, local_pm);
-        multi_p->init(repos, real_range);
+        auto multi_cm = adef::make_and_setup_type<adef::RealControlMechanism>(multi_cfg, local_pm);
+        multi_cm->init(repos);
+        multi_cm->update(repos);
         const std::vector<double> expected_multi = { 0.25, 0.75, 0.0, 1.0 };
+        if (!require(real_captured->size() == expected_multi.size(),
+                     "MultipleControlParameter<double> expected 4 initialized values")) {
+            return false;
+        }
         for (std::size_t idx = 0; idx < expected_multi.size(); ++idx) {
-            if (!require(approx_equal(multi_p->load(idx), expected_multi[idx]),
+            if (!require(approx_equal((*real_captured)[idx], expected_multi[idx]),
                          "MultipleControlParameter<double> resampled value mismatch at index " +
                              std::to_string(idx))) {
                 return false;
@@ -1305,13 +1397,23 @@ bool test_bug8_control_parameter_initial_value_range(const adef::PrototypeManage
 
         // Always-invalid initial_value Function must fail fast instead of looping infinitely
         auto bad_fn_cfg = load_json_config(R"({
-            "classname": "RealSingleControlParameter",
-            "initial_value": { "classname": "RealConstantFunction", "object": 2.0 }
+            "classname": "RealControlMechanism",
+            "ControlRange": { "classname": "RealControlRange", "lower_bound": 0.0, "upper_bound": 1.0 },
+            "ControlParameter": {
+                "classname": "RealSingleControlParameter",
+                "initial_value": { "classname": "RealConstantFunction", "object": 2.0 }
+            },
+            "ControlFunction": {
+                "classname": "SingleControlFunction",
+                "Function": { "classname": "RealConstantFunction", "object": 0.5 }
+            },
+            "ControlSelection": { "classname": "NonInfoControlSelection" },
+            "ControlUpdate": []
         })", "test_bug8_fn_always_invalid.json");
-        auto bad_p = adef::make_and_setup_type<adef::RealSingleControlParameter>(bad_fn_cfg, local_pm);
+        auto bad_cm = adef::make_and_setup_type<adef::RealControlMechanism>(bad_fn_cfg, local_pm);
         bool threw_exhausted = false;
         try {
-            bad_p->init(repos, real_range);
+            bad_cm->init(repos);
         }
         catch (const std::runtime_error&) {
             threw_exhausted = true;
@@ -1320,28 +1422,42 @@ bool test_bug8_control_parameter_initial_value_range(const adef::PrototypeManage
                      "Always-out-of-range Function initial_value must throw std::runtime_error")) {
             return false;
         }
-    }
 
-    // 8d. Large-sample SDE N(0.5, 0.15) initialization through SdeFControlMechanism:
-    //     10,000 initial F values must ALL lie within [0.0, 1.0] before generation 1 begins!
-    {
+        // 8d. Large-sample SDE N(0.5, 0.15) initialization through SdeFControlMechanism:
+        //     10,000 initial F values must ALL lie within [0.0, 1.0] before generation 1 begins!
         auto sde_cfg = load_json_config(R"({
-            "classname": "RealMultipleControlParameter",
-            "number_of_objects": 10000,
-            "initial_value": {
-                "classname": "RealNormalDisFunction",
-                "mean": { "classname": "RealConstantFunction", "object": 0.5 },
-                "stddev": { "classname": "RealConstantFunction", "object": 0.15 }
-            }
+            "classname": "SdeFControlMechanism",
+            "ControlRange": { "classname": "RealControlRange", "lower_bound": 0.0, "upper_bound": 1.0 },
+            "ControlParameter": {
+                "classname": "RealMultipleControlParameter",
+                "number_of_objects": 10000,
+                "initial_value": {
+                    "classname": "RealNormalDisFunction",
+                    "mean": { "classname": "RealConstantFunction", "object": 0.5 },
+                    "stddev": { "classname": "RealConstantFunction", "object": 0.15 }
+                }
+            },
+            "ControlFunction": {
+                "classname": "SingleControlFunction",
+                "Function": { "classname": "RealConstantFunction", "object": 0.5 }
+            },
+            "ControlSelection": { "classname": "NonInfoControlSelection" },
+            "ControlUpdate": [ { "classname": "RealCaptureCU" } ]
         })", "test_bug8_sde_10000.json");
-        auto sde_param = adef::make_and_setup_type<adef::RealMultipleControlParameter>(sde_cfg, pm);
-        auto repos = std::make_shared<TestRepository>();
-        repos->set_random(std::make_shared<adef::Random>(2026u));
+        auto sde_cm = adef::make_and_setup_type<adef::SdeFControlMechanism>(sde_cfg, local_pm);
+        auto sde_repos = std::make_shared<TestRepository>();
+        sde_repos->set_random(std::make_shared<adef::Random>(2026u));
+        sde_repos->parameters()->store("target_index", std::size_t{ 0 });
         adef::RealControlRange range(0.0, 1.0);
-        sde_param->init(repos, range);
+        sde_cm->init(sde_repos);
+        sde_cm->update(sde_repos);
 
+        if (!require(real_captured->size() == 10000,
+                     "Expected 10000 SDE initial F values")) {
+            return false;
+        }
         for (std::size_t idx = 0; idx < 10000; ++idx) {
-            const double v = sde_param->load(idx);
+            const double v = (*real_captured)[idx];
             if (!require(std::isfinite(v) && range.is_valid(v),
                          "SDE initial F value out of [0.0, 1.0] at index " + std::to_string(idx) +
                              ": " + std::to_string(v))) {
@@ -1452,12 +1568,17 @@ bool test_bug9_sde_synchronous_parent_snapshot()
         return false;
     }
 
-    // Initial snapshot (after rejecting -0.2 and 1.3 via Bug 8 fix) must be {0.11, 0.22, 0.33, 0.44, 0.55}
-    const std::vector<double> expected_init = { 0.11, 0.22, 0.33, 0.44, 0.55 };
+    // Initial snapshot (using SdeFControlMechanism's unified default fractional repair policy:
+    // -0.2 -> 0.2, 0.11 -> 0.11, 1.3 -> 0.3, 0.22 -> 0.22, 0.33 -> 0.33)
+    const std::vector<double> expected_init = { 0.2, 0.11, 0.3, 0.22, 0.33 };
 
     // Gen 1 (indices 0..4): every individual observes exact initial snapshot
     for (std::size_t i = 0; i < kPop; ++i) {
-        if (!require((*snaps_a)[i] == expected_init,
+        bool match = ((*snaps_a)[i].size() == expected_init.size());
+        for (std::size_t j = 0; match && j < expected_init.size(); ++j) {
+            match = approx_equal((*snaps_a)[i][j], expected_init[j]);
+        }
+        if (!require(match,
                      "SDE gen 1 individual " + std::to_string(i) +
                          " did not observe exact initial F snapshot")) {
             return false;

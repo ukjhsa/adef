@@ -2,8 +2,11 @@
 #define CONTROL_MECHANISM_H
 
 #include <cstddef>
+#include <stdexcept>
+#include <utility>
 #include <vector>
 #include "BaseControlMechanism.h"
+#include "ParameterRepairPolicy.h"
 #include "cp/ControlParameter.h"
 #include "cf/ControlFunction.h"
 #include "cr/ControlRange.h"
@@ -52,6 +55,11 @@ ControlMechanism has extra configurations:
     - name: "ControlUpdate"
     - value: array configurations
         - element: object configurations which represents ControlUpdate.
+- member (optional)
+    - name: "repair_policy"
+    - value: string (<tt>"resample"</tt> [default], <tt>"clamp"</tt>,
+      <tt>"fractional"</tt>, <tt>"reflect"</tt>) or asymmetric object
+      <tt>{"lower": "resample"|"clamp", "upper": "resample"|"clamp"}</tt>.
 .
 See setup() for the details.
 */
@@ -64,7 +72,9 @@ public:
     using Object = typename ControlledObject<T>::Object;
 
     ControlMechanism() = default;
-    ControlMechanism(const ControlMechanism& rhs) : BaseControlMechanism(rhs)
+    ControlMechanism(const ControlMechanism& rhs) :
+        BaseControlMechanism(rhs),
+        repair_policy_(rhs.repair_policy_)
     {
         if (rhs.range_) { range_ = rhs.range_->clone(); }
         if (rhs.parameter_) { parameter_ = rhs.parameter_->clone(); }
@@ -133,27 +143,73 @@ its configuration should be
     virtual void setup(const Configuration& config,
                        const PrototypeManager& pm) override
     {
-        range_ = make_and_setup_type<ControlRange<Object>>("ControlRange",
-                                                           config, pm);
-        parameter_ = make_and_setup_type<ControlParameter<Object>>(
-                                                            "ControlParameter",
-                                                            config, pm);
-        if (parameter_ && range_) {
-            parameter_->validate_initial_value(*range_);
+        auto parsed_range = make_and_setup_type<ControlRange<Object>>(
+            "ControlRange", config, pm);
+        if (!parsed_range) {
+            throw std::invalid_argument(
+                "ControlMechanism requires a compatible ControlRange.");
         }
-        function_ = make_and_setup_type<ControlFunction>("ControlFunction",
-                                                         config, pm);
-        selection_ = make_and_setup_type<ControlSelection>("ControlSelection",
-                                                           config, pm);
+        auto parsed_parameter = make_and_setup_type<ControlParameter<Object>>(
+            "ControlParameter", config, pm);
+        if (!parsed_parameter) {
+            throw std::invalid_argument(
+                "ControlMechanism requires a compatible ControlParameter.");
+        }
+        const auto parsed_policy = parse_repair_policy(config, default_repair_policy());
+        validate_repair_policy(parsed_policy, *parsed_range);
+        validate_initial_value(*parsed_parameter, *parsed_range);
+
+        auto parsed_function = make_and_setup_type<ControlFunction>(
+            "ControlFunction", config, pm);
+        if (!parsed_function) {
+            throw std::invalid_argument(
+                "ControlMechanism requires a compatible ControlFunction.");
+        }
+        auto parsed_selection = make_and_setup_type<ControlSelection>(
+            "ControlSelection", config, pm);
+        if (!parsed_selection) {
+            throw std::invalid_argument(
+                "ControlMechanism requires a compatible ControlSelection.");
+        }
 
         auto updates_config = config.get_config("ControlUpdate");
         auto updates_size = updates_config.get_array_size();
-        updates_.reserve(updates_size);
+        std::vector<CUPtr> parsed_updates;
+        parsed_updates.reserve(updates_size);
         for (decltype(updates_size) idx = 0; idx < updates_size; ++idx) {
             auto update_config = updates_config.get_config(idx);
             auto update = make_and_setup_type<ControlUpdate>(update_config, pm);
-            updates_.push_back(update);
+            if (!update) {
+                throw std::invalid_argument(
+                    "ControlMechanism requires compatible ControlUpdate entries.");
+            }
+            parsed_updates.push_back(update);
         }
+
+        range_ = std::move(parsed_range);
+        parameter_ = std::move(parsed_parameter);
+        repair_policy_ = parsed_policy;
+        function_ = std::move(parsed_function);
+        selection_ = std::move(parsed_selection);
+        updates_ = std::move(parsed_updates);
+    }
+/**
+@brief Return the configured out-of-range repair policy.
+*/
+    const ParameterRepairPolicy& repair_policy() const noexcept
+    {
+        return repair_policy_;
+    }
+/**
+@brief Set the out-of-range repair policy, validating against ControlRange when set.
+@exception std::invalid_argument if @a policy is incompatible with the current ControlRange.
+*/
+    void set_repair_policy(const ParameterRepairPolicy& policy)
+    {
+        if (range_) {
+            validate_repair_policy(policy, *range_);
+        }
+        repair_policy_ = policy;
     }
 /**
 @brief Initialize this state from other states.
@@ -161,14 +217,7 @@ its configuration should be
 */
     virtual void init(std::shared_ptr<Repository> repos) override
     {
-        if (parameter_) {
-            if (range_) {
-                parameter_->init(repos, *range_);
-            }
-            else {
-                parameter_->init(repos);
-            }
-        }
+        init_parameter(repos);
         if (function_) { function_->init(repos); }
     }
 /**
@@ -184,10 +233,11 @@ its configuration should be
         }
         else {
             auto func = std::dynamic_pointer_cast<Function<Object>>(function_->at(index));
-            auto object = func->generate();
-            while (!range_->is_valid(object)) {
-                object = func->generate();
+            if (!func) {
+                throw std::runtime_error(
+                    "ControlMechanism function is null or has incompatible type.");
             }
+            auto object = generate_valid_object(*func);
             parameter_->save(object, index);
             return object;
         }
@@ -290,6 +340,70 @@ resets the already-generated flag for the current target_index.
 protected:
 
 /**
+@brief Return the default out-of-range repair policy used when omitted in JSON.
+*/
+    virtual ParameterRepairPolicy default_repair_policy() const noexcept
+    {
+        return ParameterRepairPolicy::resample();
+    }
+
+/**
+@brief Validate an explicitly configured constant initial_value against @a range.
+*/
+    static void validate_initial_value(const ControlParameter<Object>& parameter,
+                                       const ControlRange<Object>& range)
+    {
+        if (const auto constant_init = parameter.constant_initial_value();
+            constant_init.has_value() && !range.is_valid(*constant_init)) {
+            throw std::invalid_argument(
+                "ControlParameter initial_value is outside ControlRange.");
+        }
+    }
+
+/**
+@brief Initialize parameter_ storage, constant validation, and Function-based initial_value.
+*/
+    void init_parameter(std::shared_ptr<Repository> repos)
+    {
+        if (!parameter_) {
+            return;
+        }
+        if (range_) {
+            validate_repair_policy(repair_policy_, *range_);
+            validate_initial_value(*parameter_, *range_);
+        }
+        parameter_->init(repos);
+        if (auto init_fn = parameter_->initial_value_function()) {
+            init_fn->init(repos);
+            const auto count = parameter_->number_of_objects();
+            for (std::size_t idx = 0; idx < count; ++idx) {
+                init_fn->update();
+                const auto value = generate_valid_object(*init_fn);
+                parameter_->set_initial_object(value, idx);
+            }
+        }
+        else if (const auto constant_init = parameter_->constant_initial_value();
+                 constant_init.has_value()) {
+            const auto count = parameter_->number_of_objects();
+            for (std::size_t idx = 0; idx < count; ++idx) {
+                parameter_->set_initial_object(*constant_init, idx);
+            }
+        }
+    }
+
+/**
+@brief Generate a valid object from @a func under range_ and repair_policy_.
+*/
+    Object generate_valid_object(Function<Object>& func) const
+    {
+        if (!range_) {
+            throw std::logic_error(
+                "ControlMechanism has no ControlRange configured.");
+        }
+        return generate_with_repair_policy(func, *range_, repair_policy_);
+    }
+
+/**
 @brief Resolve the BaseFunction target that receives ControlUpdate::update().
 */
     virtual std::shared_ptr<BaseFunction> resolve_update_target(
@@ -356,6 +470,9 @@ protected:
     using CUPtr = std::shared_ptr<ControlUpdate>;
 /// The function.
     std::vector<CUPtr> updates_;
+
+/// Configured out-of-range repair policy.
+    ParameterRepairPolicy repair_policy_ = ParameterRepairPolicy::resample();
 
 private:
 

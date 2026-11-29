@@ -2,6 +2,8 @@
 #define INDIRECT_CONTROL_MECHANISM_H
 
 #include <cstddef>
+#include <stdexcept>
+#include <utility>
 #include <vector>
 #include "ControlMechanism.h"
 #include "cp/ControlParameter.h"
@@ -59,6 +61,11 @@ IndirectControlMechanism has configurations:
     - name: "ControlMechanism"
     - value: object configurations which represents ControlMechanism
              with Object type %Function.
+- member (optional)
+    - name: "repair_policy"
+    - value: string (<tt>"resample"</tt> [default], <tt>"clamp"</tt>,
+      <tt>"fractional"</tt>, <tt>"reflect"</tt>) or asymmetric object
+      <tt>{"lower": "resample"|"clamp", "upper": "resample"|"clamp"}</tt>.
 .
 See setup() for the details.
 */
@@ -128,42 +135,64 @@ its configuration should be
 */
     void setup(const Configuration& config, const PrototypeManager& pm) override
     {
-        range_ = make_and_setup_type<ControlRange<Object>>("ControlRange",
-                                                           config, pm);
-        parameter_ = make_and_setup_type<ControlParameter<Object>>(
-                                                            "ControlParameter",
-                                                            config, pm);
-        if (parameter_ && range_) {
-            parameter_->validate_initial_value(*range_);
+        auto parsed_range = make_and_setup_type<ControlRange<Object>>(
+            "ControlRange", config, pm);
+        if (!parsed_range) {
+            throw std::invalid_argument(
+                "IndirectControlMechanism requires a compatible ControlRange.");
         }
+        auto parsed_parameter = make_and_setup_type<ControlParameter<Object>>(
+            "ControlParameter", config, pm);
+        if (!parsed_parameter) {
+            throw std::invalid_argument(
+                "IndirectControlMechanism requires a compatible ControlParameter.");
+        }
+        const auto parsed_policy = parse_repair_policy(
+            config, this->default_repair_policy());
+        validate_repair_policy(parsed_policy, *parsed_range);
+        this->validate_initial_value(*parsed_parameter, *parsed_range);
+
         // ControlFunction does NOT exist.
         // all operators related to function is obtained by cm.
-        selection_ = make_and_setup_type<ControlSelection>("ControlSelection",
-                                                           config, pm);
+        auto parsed_selection = make_and_setup_type<ControlSelection>(
+            "ControlSelection", config, pm);
+        if (!parsed_selection) {
+            throw std::invalid_argument(
+                "IndirectControlMechanism requires a compatible ControlSelection.");
+        }
 
         auto updates_config = config.get_config("ControlUpdate");
         auto updates_size = updates_config.get_array_size();
-        updates_.reserve(updates_size);
+        std::vector<typename ControlMechanism<T>::CUPtr> parsed_updates;
+        parsed_updates.reserve(updates_size);
         for (decltype(updates_size) idx = 0; idx < updates_size; ++idx) {
             auto update_config = updates_config.get_config(idx);
             auto update = make_and_setup_type<ControlUpdate>(update_config, pm);
-            updates_.push_back(update);
+            if (!update) {
+                throw std::invalid_argument(
+                    "IndirectControlMechanism requires compatible ControlUpdate entries.");
+            }
+            parsed_updates.push_back(update);
         }
 
-        cm_ = make_and_setup_type<typename decltype(cm_)::element_type>(
-                                        "ControlMechanism", config, pm);
+        auto parsed_cm = make_and_setup_type<typename decltype(cm_)::element_type>(
+            "ControlMechanism", config, pm);
+        if (!parsed_cm) {
+            throw std::invalid_argument(
+                "IndirectControlMechanism requires a compatible inner ControlMechanism.");
+        }
+
+        range_ = std::move(parsed_range);
+        parameter_ = std::move(parsed_parameter);
+        this->repair_policy_ = parsed_policy;
+        selection_ = std::move(parsed_selection);
+        updates_ = std::move(parsed_updates);
+        cm_ = std::move(parsed_cm);
     }
 
     void init(std::shared_ptr<Repository> repos) override
     {
-        if (parameter_) {
-            if (range_) {
-                parameter_->init(repos, *range_);
-            }
-            else {
-                parameter_->init(repos);
-            }
-        }
+        this->init_parameter(repos);
         if (cm_) { cm_->init(repos); }
     }
 
@@ -177,10 +206,11 @@ its configuration should be
         }
         else {
             auto func = cm_->generate(repos);
-            auto object = func->generate();
-            while (!range_->is_valid(object)) {
-                object = func->generate();
+            if (!func) {
+                throw std::runtime_error(
+                    "IndirectControlMechanism inner ControlMechanism returned null Function.");
             }
+            auto object = this->generate_valid_object(*func);
             parameter_->save(object, index);
             return object;
         }
