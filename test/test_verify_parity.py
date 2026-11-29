@@ -1,0 +1,531 @@
+#!/usr/bin/env python3
+"""Unit tests for scripts/verify_parity.py (Python stdlib unittest only)."""
+
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+import stat
+import subprocess
+import sys
+import tempfile
+import unittest
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(REPO_ROOT / "scripts"))
+
+import verify_parity as vp  # noqa: E402
+
+
+def _make_minimal_config(
+    *,
+    algo_name: str = "TestAlgo",
+    sys_name: str = "experiments",
+    random_cfg: object = None,
+    stat_items: object = None,
+) -> dict:
+    exp: dict = {
+        "classname": "Experiment",
+        "number_of_runs": 1,
+        "ExperimentalStatistics": {"classname": "ExperimentalStatistics"},
+        "Repository": {
+            "classname": "Repository",
+            "algorithm_name": algo_name,
+            "Evolution": {"classname": "Evolution", "max_generation": 10},
+            "Problem": {"classname": "Sphere"},
+            "Statistics": {
+                "classname": "Statistics",
+                "item": ["parents", "offspring", "f", "cr"]
+                if stat_items is None
+                else stat_items,
+            },
+        },
+    }
+    if random_cfg is not None:
+        exp["Random"] = random_cfg
+    return {
+        "System": {
+            "classname": "System",
+            "name": sys_name,
+            "SystemStatistics": {"classname": "SystemStatistics"},
+            "Experiment": [exp],
+        }
+    }
+
+
+class TestConfigDiscoveryAndAliases(unittest.TestCase):
+    def test_discover_real_repo_configs(self) -> None:
+        discovered = vp.discover_configs(REPO_ROOT)
+        expected_ids = {
+            "config.json",
+            "rand1bin_F0.5CR0.5",
+            "DEPD",
+            "ISADE",
+            "jDE",
+            "NSDE",
+            "SaDE",
+            "SaDE_2005",
+            "SaDE_2009",
+            "SaNSDE",
+            "SDE",
+        }
+        self.assertTrue(expected_ids.issubset(set(discovered.keys())))
+        self.assertNotIn("fully_exp", discovered)
+        self.assertNotIn("fully_exp.json", discovered)
+
+        ordered = vp.canonical_config_order(discovered.keys())
+        self.assertEqual(ordered[0], "config.json")
+        self.assertEqual(ordered[1], "rand1bin_F0.5CR0.5")
+
+    def test_discover_missing_paths(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            self.assertEqual(vp.discover_configs(Path(td)), {})
+
+    def test_alias_map_and_allow_changed_resolution(self) -> None:
+        specs = {
+            "config.json": vp.ConfigSpec("config.json", "config.json"),
+            "SaNSDE": vp.ConfigSpec("SaNSDE", "example/SaNSDE.json"),
+            "jDE": vp.ConfigSpec("jDE", "example/jDE.json"),
+        }
+        aliases = vp.build_config_alias_map(specs)
+
+        allow_all, allowed, unknown = vp.resolve_allow_changed(
+            ["config", "example/SaNSDE.json", "JDE.json", "none", "UnknownAlgo", "UnknownAlgo"],
+            aliases,
+        )
+        self.assertFalse(allow_all)
+        self.assertEqual(allowed, {"config.json", "SaNSDE", "jDE"})
+        self.assertEqual(unknown, ["UnknownAlgo"])
+
+        allow_all2, allowed2, unknown2 = vp.resolve_allow_changed(["ALL"], aliases)
+        self.assertTrue(allow_all2)
+        self.assertEqual(allowed2, set())
+        self.assertEqual(unknown2, [])
+
+        allow_all3, _, _ = vp.resolve_allow_changed(["*"], aliases)
+        self.assertTrue(allow_all3)
+
+
+class TestPrBodyParsing(unittest.TestCase):
+    def test_various_directive_formats(self) -> None:
+        body = "\n".join(
+            [
+                "## Summary",
+                "Fixes SaNSDE and SDE.",
+                "",
+                "Parity-Allow-Changed: SaNSDE, `SDE`  # expected changes",
+                "- **Parity-Allow-Changed**: jDE; example/DEPD.json",
+                "<!-- parity-allow-changed: config.json -->",
+                "<!--",
+                "Parity-Allow-Changed: NSDE",
+                "-->",
+                "",
+                "> Parity-Allow-Changed: SaDE",
+                "Inline mention should not trigger: Parity-Allow-Changed: ISADE",
+                "",
+                "```markdown",
+                "Parity-Allow-Changed: SaDE_2005",
+                "```",
+                "",
+                "~~~text",
+                "Parity-Allow-Changed: SaDE_2009",
+                "~~~",
+            ]
+        )
+        tokens = vp.parse_allow_changed_from_pr_body(body)
+        self.assertEqual(
+            tokens,
+            ["SaNSDE", "SDE", "jDE", "example/DEPD.json", "config.json", "NSDE"],
+        )
+
+    def test_empty_and_none_directives(self) -> None:
+        self.assertEqual(vp.parse_allow_changed_from_pr_body(""), [])
+        self.assertEqual(
+            vp.parse_allow_changed_from_pr_body("Parity-Allow-Changed: none"),
+            [],
+        )
+
+
+class TestPrepareParityConfig(unittest.TestCase):
+    def test_preserves_explicit_zero_seed_and_expands_problems(self) -> None:
+        raw = _make_minimal_config(
+            algo_name="rand1bin_F0.5CR0.5",
+            random_cfg={"classname": "Random", "seed": 0},
+            stat_items=["f"],  # intentionally incomplete
+        )
+        prepared, expected, seeds = vp.prepare_parity_config(
+            raw_config=raw,
+            problems=["Sphere", "Rastrigin"],
+            runs=3,
+            max_generations=200,
+            forced_seed=None,
+            default_seed=42,
+        )
+        self.assertEqual(seeds, [0])
+        exps = prepared["System"]["Experiment"]
+        self.assertEqual(len(exps), 2)
+        self.assertEqual(exps[0]["Random"], {"classname": "Random", "seed": 0})
+        self.assertEqual(exps[0]["number_of_runs"], 3)
+        self.assertEqual(exps[0]["Repository"]["Evolution"]["max_generation"], 200)
+        self.assertEqual(exps[0]["Repository"]["Problem"], {"classname": "Sphere"})
+        self.assertEqual(exps[1]["Repository"]["Problem"], {"classname": "Rastrigin"})
+        for exp in exps:
+            items = exp["Repository"]["Statistics"]["item"]
+            for req in vp.REQUIRED_STATISTICS_ITEMS:
+                self.assertIn(req, items)
+
+        # 2 problems * (1 summary + 3 runs * 5 files) + 4 system summary files = 36
+        self.assertEqual(len(expected), 36)
+        self.assertEqual(expected["experiments_success_performance.csv"], vp.SUMMARY_CATEGORY)
+        self.assertEqual(expected["rand1bin_F0.5CR0.5_Sphere_run2_cr.csv"], "Sphere")
+        self.assertEqual(expected["rand1bin_F0.5CR0.5_Rastrigin.csv"], "Rastrigin")
+
+    def test_replaces_auto_seed_preserving_classname_and_supports_forced_seed(self) -> None:
+        raw = _make_minimal_config(
+            algo_name="jDE",
+            random_cfg={"classname": "Mt19937_64Random", "seed": "auto"},
+        )
+        prepared, _, seeds = vp.prepare_parity_config(
+            raw_config=raw,
+            problems=["Sphere"],
+            runs=2,
+            max_generations=50,
+            forced_seed=None,
+            default_seed=99,
+        )
+        self.assertEqual(seeds, [99])
+        self.assertEqual(
+            prepared["System"]["Experiment"][0]["Random"],
+            {"classname": "Mt19937_64Random", "seed": 99},
+        )
+
+        raw_fixed = _make_minimal_config(
+            algo_name="jDE",
+            random_cfg={"classname": "Random", "seed": 0},
+        )
+        prepared_forced, _, seeds_forced = vp.prepare_parity_config(
+            raw_config=raw_fixed,
+            problems=["Sphere"],
+            runs=2,
+            max_generations=50,
+            forced_seed=777,
+            default_seed=42,
+        )
+        self.assertEqual(seeds_forced, [777])
+        self.assertEqual(
+            prepared_forced["System"]["Experiment"][0]["Random"]["seed"], 777
+        )
+
+    def test_malformed_configs_raise_value_error(self) -> None:
+        with self.assertRaises(ValueError):
+            vp.prepare_parity_config({}, ["Sphere"], 1, 10, None, 42)
+        with self.assertRaises(ValueError):
+            vp.prepare_parity_config({"System": {"name": "s", "Experiment": []}}, ["Sphere"], 1, 10, None, 42)
+
+
+class TestOutputComparisonAndRunner(unittest.TestCase):
+    def test_compare_output_directories_exact_and_diffs(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            b_dir = root / "base"
+            h_dir = root / "head"
+            b_dir.mkdir()
+            h_dir.mkdir()
+
+            (b_dir / "a_Sphere.csv").write_bytes(b"FEs,Error,best_fitness\n100,0,1e-6\n")
+            (h_dir / "a_Sphere.csv").write_bytes(b"FEs,Error,best_fitness\n100,0,1e-6\n")
+            (b_dir / "experiments_FEs.csv").write_bytes(b"Problem/Algorithm,a,\nSphere,100,\n")
+            (h_dir / "experiments_FEs.csv").write_bytes(b"Problem/Algorithm,a,\nSphere,100,\n")
+
+            expected = {
+                "a_Sphere.csv": "Sphere",
+                "experiments_FEs.csv": vp.SUMMARY_CATEGORY,
+            }
+            diffs, counts, total = vp.compare_output_directories(
+                b_dir, h_dir, expected, expected
+            )
+            self.assertEqual(diffs, [])
+            self.assertEqual(total, 2)
+            self.assertEqual(counts["Sphere"], (1, 1))
+            self.assertEqual(counts[vp.SUMMARY_CATEGORY], (1, 1))
+
+            # Introduce numeric difference on line 2 and CRLF vs LF difference
+            (h_dir / "a_Sphere.csv").write_bytes(b"FEs,Error,best_fitness\n150,0,1e-6\n")
+            (h_dir / "experiments_FEs.csv").write_bytes(b"Problem/Algorithm,a,\r\nSphere,100,\r\n")
+            (h_dir / "extra.csv").write_bytes(b"x\n1\n")
+
+            diffs2, counts2, total2 = vp.compare_output_directories(
+                b_dir, h_dir, expected, expected
+            )
+            self.assertEqual(total2, 3)
+            self.assertEqual(len(diffs2), 3)
+            by_name = {d.filename: d for d in diffs2}
+            self.assertEqual(by_name["a_Sphere.csv"].first_diff_line, 2)
+            self.assertEqual(by_name["a_Sphere.csv"].base_preview, "100,0,1e-6")
+            self.assertEqual(by_name["a_Sphere.csv"].head_preview, "150,0,1e-6")
+            self.assertEqual(by_name["experiments_FEs.csv"].first_diff_line, 1)
+            self.assertIn("\\r\\n", by_name["experiments_FEs.csv"].head_preview or "")
+            self.assertIn("only present in HEAD", by_name["extra.csv"].reason)
+            self.assertEqual(counts2["Sphere"], (0, 1))
+            self.assertEqual(counts2[vp.OTHER_CATEGORY], (0, 1))
+
+    def test_first_line_diff_focuses_on_late_column_difference(self) -> None:
+        prefix = ",".join(f"0.{i:04d}" for i in range(40))
+        base_bytes = f"{prefix},0.1111,0.5000\n".encode("utf-8")
+        head_bytes = f"{prefix},0.9999,0.5000\n".encode("utf-8")
+        line_no, base_prev, head_prev = vp.compute_first_line_diff(
+            base_bytes, head_bytes, max_preview=80
+        )
+        self.assertEqual(line_no, 1)
+        self.assertIn("0.1111", base_prev)
+        self.assertIn("0.9999", head_prev)
+        self.assertNotEqual(base_prev, head_prev)
+
+    def test_run_adef_for_config_handles_missing_empty_truncated_and_errors(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            script = root / "fake_adef.py"
+            script.write_text(
+                "import json, pathlib, sys\n"
+                "cfg = json.loads(pathlib.Path(sys.argv[2]).read_text(encoding='utf-8'))\n"
+                "mode = cfg['mode']\n"
+                "if mode == 'fail':\n"
+                "    print('boom')\n"
+                "    sys.exit(3)\n"
+                "elif mode == 'ok':\n"
+                "    pathlib.Path('out.csv').write_text('h\\n1\\n', encoding='utf-8')\n"
+                "elif mode == 'empty':\n"
+                "    pathlib.Path('out.csv').write_text('', encoding='utf-8')\n"
+                "elif mode == 'header_only':\n"
+                "    pathlib.Path('out.csv').write_text('h\\n', encoding='utf-8')\n"
+                "elif mode == 'missing':\n"
+                "    pass\n",
+                encoding="utf-8",
+            )
+            if os.name == "nt":
+                wrapper = root / "fake_adef.cmd"
+                wrapper.write_text(
+                    f'@"{sys.executable}" "{script}" %*\r\n', encoding="utf-8"
+                )
+            else:
+                wrapper = root / "fake_adef.sh"
+                wrapper.write_text(
+                    f'#!/bin/sh\nexec "{sys.executable}" "{script}" "$@"\n',
+                    encoding="utf-8",
+                )
+                wrapper.chmod(wrapper.stat().st_mode | stat.S_IXUSR)
+
+            expected = {"out.csv": "Sphere"}
+            for mode, expect_ok, err_substr in [
+                ("ok", True, ""),
+                ("fail", False, "exited with code 3"),
+                ("missing", False, "missing 1 expected"),
+                ("empty", False, "empty 1 expected"),
+                ("header_only", False, "header-only/truncated"),
+            ]:
+                cfg_path = root / f"cfg_{mode}.json"
+                cfg_path.write_text(json.dumps({"mode": mode}), encoding="utf-8")
+                out_dir = root / f"out_{mode}"
+                outcome = vp.run_adef_for_config(
+                    wrapper, cfg_path, out_dir, expected, [42], timeout_seconds=30
+                )
+                self.assertEqual(outcome.success, expect_ok, f"mode={mode}")
+                if err_substr:
+                    self.assertIn(err_substr, outcome.error_message)
+
+
+class TestVerdictAndReporting(unittest.TestCase):
+    def test_evaluate_verdict_strict_and_advisory(self) -> None:
+        r_exact = vp.ConfigResult("jDE", "example/jDE.json", vp.STATUS_BIT_EXACT, True, "Pass")
+        r_added = vp.ConfigResult("NewAlg", "example/NewAlg.json", vp.STATUS_ADDED, True, "New")
+        r_chg_exp = vp.ConfigResult("SaNSDE", "example/SaNSDE.json", vp.STATUS_CHANGED, True, "Expected")
+        r_chg_unexp = vp.ConfigResult("SDE", "example/SDE.json", vp.STATUS_CHANGED, False, "Unexpected")
+        r_rem_unexp = vp.ConfigResult("DEPD", "example/DEPD.json", vp.STATUS_REMOVED, False, "Unexpected")
+        r_err = vp.ConfigResult("ISADE", "example/ISADE.json", vp.STATUS_ERROR, False, "Error")
+
+        self.assertEqual(vp.evaluate_verdict([r_exact, r_added, r_chg_exp], False), (True, 0))
+        self.assertEqual(vp.evaluate_verdict([r_exact, r_chg_unexp], False), (False, 1))
+        self.assertEqual(vp.evaluate_verdict([r_exact, r_chg_unexp], True), (True, 0))
+        self.assertEqual(vp.evaluate_verdict([r_exact, r_rem_unexp], False), (False, 1))
+        self.assertEqual(vp.evaluate_verdict([r_exact, r_rem_unexp], True), (True, 0))
+        # Errors always fail even in advisory mode
+        self.assertEqual(vp.evaluate_verdict([r_exact, r_err], True), (False, 1))
+
+    def test_markdown_text_and_json_report_rendering(self) -> None:
+        r_exact = vp.ConfigResult(
+            config_id="jDE",
+            rel_path="example/jDE.json",
+            status=vp.STATUS_BIT_EXACT,
+            allowed=True,
+            assessment="Pass",
+            total_files_compared=36,
+            differing_files=0,
+            category_counts={"Sphere": (16, 16), "Rastrigin": (16, 16), "summary": (4, 4)},
+            seeds_used=[42],
+            details="All 36 files identical (seed=42)",
+        )
+        r_chg = vp.ConfigResult(
+            config_id="SaNSDE",
+            rel_path="example/SaNSDE.json",
+            status=vp.STATUS_CHANGED,
+            allowed=False,
+            assessment="Unexpected drift",
+            total_files_compared=36,
+            differing_files=1,
+            category_counts={"Sphere": (15, 16), "Rastrigin": (16, 16), "summary": (4, 4)},
+            diffs=[
+                vp.FileDiff(
+                    filename="SaNSDE_Sphere.csv",
+                    category="Sphere",
+                    reason="byte mismatch (sha256 aaa vs bbb)",
+                    first_diff_line=2,
+                    base_preview="30000,0,1e-6",
+                    head_preview="30500,0,2e-6",
+                )
+            ],
+            seeds_used=[42],
+            details="1/36 files differ; first diff: SaNSDE_Sphere.csv:L2",
+        )
+        report = vp.ParityReport(
+            base_commit="1111111111111111111111111111111111111111",
+            head_commit="2222222222222222222222222222222222222222",
+            base_description="merge-base of develop and HEAD",
+            head_description="HEAD",
+            platform_info="Linux x86_64",
+            compiler_info="GNU 13.3.0",
+            build_type="Release",
+            problems=["Sphere", "Rastrigin"],
+            runs=3,
+            max_generations=1000,
+            forced_seed=None,
+            default_seed=42,
+            allow_all=False,
+            allow_changed=[],
+            unrecognized_allow_changed=["TypoAlgo"],
+            advisory=False,
+            results=[r_exact, r_chg],
+            passed=False,
+            total_duration_seconds=12.34,
+        )
+
+        md = vp.render_markdown_report(report)
+        self.assertIn("`BIT-EXACT`", md)
+        self.assertIn("`CHANGED`", md)
+        self.assertIn("Parity-Allow-Changed: SaNSDE", md)
+        self.assertIn("TypoAlgo", md)
+        self.assertIn("SaNSDE_Sphere.csv", md)
+
+        txt = vp.render_text_report(report)
+        self.assertIn("BIT-EXACT", txt)
+        self.assertIn("CHANGED", txt)
+        self.assertIn("Verdict: FAIL", txt)
+
+        serialized = json.dumps(vp.report_to_dict(report))
+        loaded = json.loads(serialized)
+        self.assertFalse(loaded["passed"])
+        self.assertEqual(len(loaded["results"]), 2)
+
+
+class TestGitHelpers(unittest.TestCase):
+    def _git(self, repo: Path, *args: str) -> str:
+        env = os.environ.copy()
+        env["GIT_CONFIG_NOSYSTEM"] = "1"
+        env["GIT_CONFIG_GLOBAL"] = os.devnull
+        proc = subprocess.run(
+            ["git", "-C", str(repo), *args],
+            check=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            env=env,
+        )
+        return proc.stdout.strip()
+
+    def test_merge_base_resolution_and_extract_does_not_touch_working_tree(self) -> None:
+        root = Path(tempfile.mkdtemp(prefix="adef-parity-test-"))
+        try:
+            repo = root / "repo"
+            repo.mkdir()
+
+            self._git(repo, "init", "-b", "develop")
+            self._git(repo, "config", "user.email", "test@example.com")
+            self._git(repo, "config", "user.name", "Test User")
+
+            (repo / "file.txt").write_text("base-v1\n", encoding="utf-8")
+            self._git(repo, "add", "file.txt")
+            self._git(repo, "commit", "-m", "Initial base commit")
+            mb_sha = self._git(repo, "rev-parse", "HEAD")
+
+            # Create feature branch at mb_sha
+            self._git(repo, "checkout", "-b", "feat/test")
+            (repo / "file.txt").write_text("feature-v2\n", encoding="utf-8")
+            self._git(repo, "add", "file.txt")
+            self._git(repo, "commit", "-m", "Feature commit")
+            feat_sha = self._git(repo, "rev-parse", "HEAD")
+
+            # Advance develop independently to verify true merge-base lookup
+            self._git(repo, "checkout", "develop")
+            (repo / "other.txt").write_text("develop-advance\n", encoding="utf-8")
+            self._git(repo, "add", "other.txt")
+            self._git(repo, "commit", "-m", "Advance develop")
+
+            # Return to feature branch and add an untracked file
+            self._git(repo, "checkout", "feat/test")
+            (repo / "untracked.tmp").write_text("keep-me\n", encoding="utf-8")
+
+            status_before = self._git(repo, "status", "--porcelain")
+            branch_before = self._git(repo, "rev-parse", "--abbrev-ref", "HEAD")
+
+            old_nosys = os.environ.get("GIT_CONFIG_NOSYSTEM")
+            old_glob = os.environ.get("GIT_CONFIG_GLOBAL")
+            os.environ["GIT_CONFIG_NOSYSTEM"] = "1"
+            os.environ["GIT_CONFIG_GLOBAL"] = os.devnull
+            try:
+                base_sha, head_sha, _, _ = vp.resolve_base_and_head(
+                    repo=repo,
+                    base_ref=None,
+                    base_commit=None,
+                    head_ref="HEAD",
+                    working_tree=False,
+                )
+                self.assertEqual(base_sha, mb_sha)
+                self.assertEqual(head_sha, feat_sha)
+
+                b_extract = root / "b_src"
+                h_extract = root / "h_src"
+                vp.extract_git_tree(repo, base_sha, b_extract)
+                vp.extract_git_tree(repo, head_sha, h_extract)
+                self.assertEqual(
+                    (b_extract / "file.txt").read_text(encoding="utf-8"), "base-v1\n"
+                )
+                self.assertEqual(
+                    (h_extract / "file.txt").read_text(encoding="utf-8"), "feature-v2\n"
+                )
+                self.assertFalse((h_extract / "untracked.tmp").exists())
+            finally:
+                if old_nosys is None:
+                    os.environ.pop("GIT_CONFIG_NOSYSTEM", None)
+                else:
+                    os.environ["GIT_CONFIG_NOSYSTEM"] = old_nosys
+                if old_glob is None:
+                    os.environ.pop("GIT_CONFIG_GLOBAL", None)
+                else:
+                    os.environ["GIT_CONFIG_GLOBAL"] = old_glob
+
+            self.assertEqual(self._git(repo, "status", "--porcelain"), status_before)
+            self.assertEqual(
+                self._git(repo, "rev-parse", "--abbrev-ref", "HEAD"), branch_before
+            )
+        finally:
+            vp._rmtree_robust(root)
+
+    def test_working_tree_and_head_ref_cannot_be_combined(self) -> None:
+        parser = vp.build_arg_parser()
+        args = parser.parse_args(["--working-tree", "--head-ref", "HEAD"])
+        with self.assertRaises(RuntimeError):
+            vp.execute_parity_check(args)
+
+
+if __name__ == "__main__":
+    unittest.main()

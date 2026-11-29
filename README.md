@@ -151,6 +151,38 @@ For every single run of DE (e.g. jDE) to solve a certain function (e.g. Sphere),
 - jDE_Sphere_run1_Parents.csv: fitness values of parents (target vectors)
 - jDE_Sphere_run1_Children.csv: fitness values of offspring (trial vectors)
 
+## Parity Verification
+
+To verify bit-for-bit numerical and RNG-consumption parity between your branch's `merge-base` and `HEAD` under the same OS, compiler, and C++ standard library, run:
+
+```sh
+python3 scripts/verify_parity.py
+```
+
+The script extracts `merge-base` and `HEAD` into a temporary directory via read-only `git archive`, builds both revisions out-of-source, executes all built-in algorithm configurations (`config.json` and `example/*.json`, excluding `example/fully_exp.json`) across `Sphere` and `Rastrigin` under deterministic seeds, compares all per-run (`best_fitness`, `f`, `cr`, `parents`, `offspring`) and summary (`Error`, `best_fitness`, `FEs`, `NFE`, `SP`) CSV outputs byte-for-byte, and leaves the repository working tree and checked-out branch untouched.
+
+Common options:
+- Compare uncommitted local edits against `merge-base` without committing:
+  ```sh
+  python3 scripts/verify_parity.py --working-tree
+  ```
+- Specify a custom CMake generator and compiler (for example, Ninja with `clang++`):
+  ```sh
+  python3 scripts/verify_parity.py --generator Ninja --compiler clang++
+  ```
+- Allow intentional behavior changes on specific algorithms while still enforcing bit-exact parity on all others:
+  ```sh
+  python3 scripts/verify_parity.py --allow-changed SaNSDE,SDE
+  ```
+
+Pull requests targeting `develop` run this check automatically in GitHub Actions (`.github/workflows/parity-check.yml`) and publish a per-algorithm `BIT-EXACT` vs. `CHANGED` report in the workflow summary. If a pull request intentionally changes specific algorithms, declare them in the pull request description:
+
+```text
+Parity-Allow-Changed: SaNSDE, SDE
+```
+
+Use `Parity-Allow-Changed: all` for framework-wide intentional changes.
+
 ## Documentation
 
 [The documentation](doc/documentation.md)

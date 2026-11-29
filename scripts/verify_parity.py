@@ -1,0 +1,1794 @@
+#!/usr/bin/env python3
+"""Automate bit-for-bit numerical and RNG parity verification for ADEF.
+
+Builds and executes both a base commit (typically git merge-base) and a head
+revision (typically HEAD or the current working tree) under the exact same OS,
+compiler, and C++ standard library, then compares all per-run and summary CSV
+outputs byte-for-byte across all built-in algorithm configurations.
+"""
+
+from __future__ import annotations
+
+import argparse
+import concurrent.futures
+import copy
+from dataclasses import dataclass, field
+import hashlib
+import json
+import os
+from pathlib import Path
+import platform
+import re
+import shutil
+import stat
+import subprocess
+import sys
+import tarfile
+import tempfile
+import time
+from typing import Any, Dict, Iterable, List, Optional, Sequence, Set, Tuple
+
+
+DEFAULT_PROBLEMS: Tuple[str, ...] = ("Sphere", "Rastrigin")
+DEFAULT_RUNS: int = 3
+DEFAULT_MAX_GENERATIONS: int = 1000
+DEFAULT_SEED: int = 42
+DEFAULT_TIMEOUT_SECONDS: int = 300
+REQUIRED_STATISTICS_ITEMS: Tuple[str, ...] = ("parents", "offspring", "f", "cr")
+EXCLUDED_EXAMPLE_FILES: frozenset[str] = frozenset({"fully_exp.json"})
+MAX_UINT32: int = 0xFFFFFFFF
+
+STATUS_BIT_EXACT = "BIT-EXACT"
+STATUS_CHANGED = "CHANGED"
+STATUS_ADDED = "ADDED"
+STATUS_REMOVED = "REMOVED"
+STATUS_ERROR = "ERROR"
+
+SUMMARY_CATEGORY = "summary"
+OTHER_CATEGORY = "other"
+
+_PR_DIRECTIVE_RE = re.compile(
+    r"^\s*(?:<!--\s*)?(?:[-*]\s+)?(?:\*\*|__)?parity-allow-changed(?:\*\*|__)?\s*:\s*(.+?)\s*(?:-->)?\s*$",
+    re.IGNORECASE,
+)
+_FENCE_RE = re.compile(r"^\s*(`{3,}|~{3,})")
+
+
+@dataclass(frozen=True)
+class ConfigSpec:
+    config_id: str
+    rel_path: str
+
+
+@dataclass(frozen=True)
+class FileDiff:
+    filename: str
+    category: str
+    reason: str
+    first_diff_line: Optional[int] = None
+    base_preview: Optional[str] = None
+    head_preview: Optional[str] = None
+
+
+@dataclass
+class RunOutcome:
+    success: bool
+    return_code: int
+    duration_seconds: float
+    error_message: str = ""
+    expected_files: Dict[str, str] = field(default_factory=dict)
+    produced_files: Set[str] = field(default_factory=set)
+    seeds_used: List[int] = field(default_factory=list)
+
+
+@dataclass
+class ConfigResult:
+    config_id: str
+    rel_path: str
+    status: str
+    allowed: bool
+    assessment: str
+    total_files_compared: int = 0
+    differing_files: int = 0
+    category_counts: Dict[str, Tuple[int, int]] = field(default_factory=dict)
+    diffs: List[FileDiff] = field(default_factory=list)
+    base_duration_seconds: float = 0.0
+    head_duration_seconds: float = 0.0
+    seeds_used: List[int] = field(default_factory=list)
+    details: str = ""
+
+
+@dataclass
+class ParityReport:
+    base_commit: str
+    head_commit: str
+    base_description: str
+    head_description: str
+    platform_info: str
+    compiler_info: str
+    build_type: str
+    problems: List[str]
+    runs: int
+    max_generations: int
+    forced_seed: Optional[int]
+    default_seed: int
+    allow_all: bool
+    allow_changed: List[str]
+    unrecognized_allow_changed: List[str]
+    advisory: bool
+    results: List[ConfigResult]
+    passed: bool
+    total_duration_seconds: float
+    build_error: Optional[str] = None
+
+
+def discover_configs(src_dir: Path) -> Dict[str, ConfigSpec]:
+    """Discover built-in single-algorithm configs in a repository source tree."""
+    discovered: Dict[str, ConfigSpec] = {}
+    root_cfg = src_dir / "config.json"
+    if root_cfg.is_file():
+        discovered["config.json"] = ConfigSpec(
+            config_id="config.json", rel_path="config.json"
+        )
+
+    example_dir = src_dir / "example"
+    if example_dir.is_dir():
+        for path in sorted(example_dir.glob("*.json"), key=lambda p: p.name.lower()):
+            if path.name in EXCLUDED_EXAMPLE_FILES or not path.is_file():
+                continue
+            cfg_id = path.stem
+            discovered[cfg_id] = ConfigSpec(
+                config_id=cfg_id, rel_path=f"example/{path.name}"
+            )
+    return discovered
+
+
+def canonical_config_order(config_ids: Iterable[str]) -> List[str]:
+    """Return a deterministic, human-friendly ordering of config IDs."""
+
+    def sort_key(cid: str) -> Tuple[int, str]:
+        if cid == "config.json":
+            return (0, cid.lower())
+        if cid == "rand1bin_F0.5CR0.5":
+            return (1, cid.lower())
+        return (2, cid.lower())
+
+    return sorted(set(config_ids), key=sort_key)
+
+
+def build_config_alias_map(specs: Dict[str, ConfigSpec]) -> Dict[str, str]:
+    """Map normalized aliases (ID, filename, relative path) to canonical config_id."""
+    aliases: Dict[str, str] = {}
+    for cid, spec in specs.items():
+        rel_norm = spec.rel_path.replace("\\", "/").lower()
+        name_norm = Path(spec.rel_path).name.lower()
+        stem_norm = Path(spec.rel_path).stem.lower()
+        aliases[cid.lower()] = cid
+        aliases[rel_norm] = cid
+        aliases[name_norm] = cid
+        if cid == "config.json":
+            aliases["config"] = cid
+        else:
+            aliases[stem_norm] = cid
+    return aliases
+
+
+def strip_fenced_code_blocks(text: str) -> str:
+    """Remove Markdown fenced code blocks (``` or ~~~) so examples are not parsed."""
+    kept: List[str] = []
+    active_fence_char: Optional[str] = None
+    active_fence_len: int = 0
+
+    for line in text.splitlines():
+        match = _FENCE_RE.match(line)
+        if match:
+            fence = match.group(1)
+            if active_fence_char is None:
+                active_fence_char = fence[0]
+                active_fence_len = len(fence)
+                continue
+            if fence[0] == active_fence_char and len(fence) >= active_fence_len:
+                if line[match.end():].strip() == "":
+                    active_fence_char = None
+                    active_fence_len = 0
+                    continue
+        if active_fence_char is None:
+            kept.append(line)
+    return "\n".join(kept)
+
+
+def _tokenize_allow_value(value: str) -> List[str]:
+    """Split a comma/whitespace-separated allowlist directive into raw tokens."""
+    # Strip trailing inline comments starting with '#'
+    hash_pos = value.find("#")
+    if hash_pos != -1:
+        value = value[:hash_pos]
+
+    tokens: List[str] = []
+    for raw in re.split(r"[\s,;]+", value.strip()):
+        cleaned = raw.strip("`\"'").strip()
+        if not cleaned:
+            continue
+        if cleaned.lower() == "none":
+            continue
+        tokens.append(cleaned)
+    return tokens
+
+
+def parse_allow_changed_from_pr_body(body: str) -> List[str]:
+    """Extract allow-changed tokens from Parity-Allow-Changed directives in PR text."""
+    if not body:
+        return []
+    stripped = strip_fenced_code_blocks(body)
+    tokens: List[str] = []
+    for line in stripped.splitlines():
+        match = _PR_DIRECTIVE_RE.match(line)
+        if not match:
+            continue
+        tokens.extend(_tokenize_allow_value(match.group(1)))
+    return tokens
+
+
+def resolve_allow_changed(
+    raw_tokens: Iterable[str], alias_map: Dict[str, str]
+) -> Tuple[bool, Set[str], List[str]]:
+    """Resolve raw allowlist tokens against known config aliases."""
+    allow_all = False
+    allowed_ids: Set[str] = set()
+    unrecognized: List[str] = []
+
+    for token in raw_tokens:
+        for part in _tokenize_allow_value(token):
+            norm = part.replace("\\", "/").lstrip("./").lower()
+            if norm in ("all", "*"):
+                allow_all = True
+            elif norm in alias_map:
+                allowed_ids.add(alias_map[norm])
+            else:
+                if part not in unrecognized:
+                    unrecognized.append(part)
+
+    return allow_all, allowed_ids, unrecognized
+
+
+def prepare_parity_config(
+    raw_config: Dict[str, Any],
+    problems: Sequence[str],
+    runs: int,
+    max_generations: int,
+    forced_seed: Optional[int],
+    default_seed: int,
+) -> Tuple[Dict[str, Any], Dict[str, str], List[int]]:
+    """Build a deterministic multi-problem parity config and expected file manifest."""
+    if not isinstance(raw_config, dict) or not isinstance(raw_config.get("System"), dict):
+        raise ValueError("Configuration missing top-level 'System' object.")
+
+    prepared = copy.deepcopy(raw_config)
+    system_cfg = prepared["System"]
+    raw_experiments = system_cfg.get("Experiment")
+    if not isinstance(raw_experiments, list) or not raw_experiments:
+        raise ValueError("Configuration 'System.Experiment' must be a non-empty list.")
+
+    sys_name = system_cfg.get("name", "system")
+    if not isinstance(sys_name, str) or not sys_name:
+        raise ValueError("Configuration 'System.name' must be a non-empty string.")
+
+    # Deduplicate template experiments by algorithm_name to avoid output collisions.
+    template_experiments: List[Dict[str, Any]] = []
+    seen_algos: Set[str] = set()
+    for exp in raw_experiments:
+        if not isinstance(exp, dict):
+            raise ValueError("Each Experiment entry must be an object.")
+        repos = exp.get("Repository")
+        if not isinstance(repos, dict):
+            raise ValueError("Experiment missing 'Repository' object.")
+        algo_name = repos.get("algorithm_name")
+        if not isinstance(algo_name, str) or not algo_name:
+            raise ValueError("Repository missing non-empty 'algorithm_name'.")
+        if algo_name not in seen_algos:
+            seen_algos.add(algo_name)
+            template_experiments.append(exp)
+
+    expanded_experiments: List[Dict[str, Any]] = []
+    expected_files: Dict[str, str] = {}
+    seeds_used: List[int] = []
+
+    for template in template_experiments:
+        random_cfg = template.get("Random")
+        random_classname = "Random"
+        existing_seed: Optional[int] = None
+        if isinstance(random_cfg, dict):
+            if isinstance(random_cfg.get("classname"), str) and random_cfg["classname"]:
+                random_classname = random_cfg["classname"]
+            raw_seed = random_cfg.get("seed")
+            if (
+                isinstance(raw_seed, int)
+                and not isinstance(raw_seed, bool)
+                and 0 <= raw_seed <= MAX_UINT32
+            ):
+                existing_seed = raw_seed
+
+        if forced_seed is not None:
+            effective_seed = forced_seed
+        elif existing_seed is not None:
+            effective_seed = existing_seed
+        else:
+            effective_seed = default_seed
+
+        if effective_seed not in seeds_used:
+            seeds_used.append(effective_seed)
+
+        for problem in problems:
+            exp = copy.deepcopy(template)
+            exp["Random"] = {"classname": random_classname, "seed": effective_seed}
+            exp["number_of_runs"] = runs
+
+            repos = exp["Repository"]
+            evolution = repos.get("Evolution")
+            if not isinstance(evolution, dict):
+                raise ValueError("Repository missing 'Evolution' object.")
+            evolution["max_generation"] = max_generations
+
+            repos["Problem"] = {"classname": problem}
+
+            stats = repos.get("Statistics")
+            if not isinstance(stats, dict):
+                raise ValueError("Repository missing 'Statistics' object.")
+            items = stats.get("item")
+            if not isinstance(items, list):
+                items = []
+                stats["item"] = items
+            for required_item in REQUIRED_STATISTICS_ITEMS:
+                if required_item not in items:
+                    items.append(required_item)
+
+            algo_name = repos["algorithm_name"]
+            prefix = f"{algo_name}_{problem}"
+            expected_files[f"{prefix}.csv"] = problem
+            for run_idx in range(1, runs + 1):
+                expected_files[f"{prefix}_run{run_idx}_best_fitness.csv"] = problem
+                for stat_item in REQUIRED_STATISTICS_ITEMS:
+                    expected_files[f"{prefix}_run{run_idx}_{stat_item}.csv"] = problem
+
+            expanded_experiments.append(exp)
+
+    system_cfg["Experiment"] = expanded_experiments
+
+    for suffix in ("FEs", "Error", "Fitness_so_far", "success_performance"):
+        expected_files[f"{sys_name}_{suffix}.csv"] = SUMMARY_CATEGORY
+
+    return prepared, expected_files, seeds_used
+
+
+def _truncate(text: str, limit: int) -> str:
+    if len(text) <= limit:
+        return text
+    return text[: limit - 3] + "..."
+
+
+def _diff_snippet(a: str, b: str, limit: int) -> Tuple[str, str]:
+    """Return truncated previews focused around the first differing character."""
+    if len(a) <= limit and len(b) <= limit:
+        return a, b
+    common = 0
+    min_len = min(len(a), len(b))
+    while common < min_len and a[common] == b[common]:
+        common += 1
+    if common < max(limit - 24, 16):
+        return _truncate(a, limit), _truncate(b, limit)
+    start = max(0, common - 24)
+    window = max(limit - 6, 20)
+
+    def _slice(s: str) -> str:
+        prefix = "..." if start > 0 else ""
+        end = start + window
+        suffix = "..." if end < len(s) else ""
+        return f"{prefix}{s[start:end]}{suffix}"
+
+    return _slice(a), _slice(b)
+
+
+def compute_first_line_diff(
+    base_bytes: bytes, head_bytes: bytes, max_preview: int = 120
+) -> Tuple[int, str, str]:
+    """Return 1-based line number and truncated previews of the first byte difference."""
+    base_lines = base_bytes.splitlines(keepends=True)
+    head_lines = head_bytes.splitlines(keepends=True)
+    max_lines = max(len(base_lines), len(head_lines))
+
+    for idx in range(max_lines):
+        b_line = base_lines[idx] if idx < len(base_lines) else b"<EOF>"
+        h_line = head_lines[idx] if idx < len(head_lines) else b"<EOF>"
+        if b_line != h_line:
+            b_text = b_line.decode("utf-8", errors="replace")
+            h_text = h_line.decode("utf-8", errors="replace")
+            if b_text.rstrip("\r\n") == h_text.rstrip("\r\n"):
+                b_preview, h_preview = _diff_snippet(repr(b_text), repr(h_text), max_preview)
+            else:
+                b_preview, h_preview = _diff_snippet(
+                    b_text.rstrip("\r\n"), h_text.rstrip("\r\n"), max_preview
+                )
+            return idx + 1, b_preview, h_preview
+
+    return 1, "<identical lines, byte mismatch>", "<identical lines, byte mismatch>"
+
+
+def compare_output_directories(
+    base_dir: Path,
+    head_dir: Path,
+    base_expected: Dict[str, str],
+    head_expected: Dict[str, str],
+) -> Tuple[List[FileDiff], Dict[str, Tuple[int, int]], int]:
+    """Compare all files produced in base_dir and head_dir byte-for-byte."""
+    base_files = {p.name for p in base_dir.iterdir() if p.is_file()}
+    head_files = {p.name for p in head_dir.iterdir() if p.is_file()}
+    all_files = sorted(base_files | head_files)
+
+    category_lookup: Dict[str, str] = {}
+    category_lookup.update(base_expected)
+    category_lookup.update(head_expected)
+
+    diffs: List[FileDiff] = []
+    exact_counts: Dict[str, int] = {}
+    total_counts: Dict[str, int] = {}
+
+    for filename in all_files:
+        category = category_lookup.get(filename, OTHER_CATEGORY)
+        total_counts[category] = total_counts.get(category, 0) + 1
+        exact_counts.setdefault(category, 0)
+
+        in_base = filename in base_files
+        in_head = filename in head_files
+        if not in_base:
+            diffs.append(
+                FileDiff(
+                    filename=filename,
+                    category=category,
+                    reason="only present in HEAD output",
+                )
+            )
+            continue
+        if not in_head:
+            diffs.append(
+                FileDiff(
+                    filename=filename,
+                    category=category,
+                    reason="missing from HEAD output (present in base)",
+                )
+            )
+            continue
+
+        base_bytes = (base_dir / filename).read_bytes()
+        head_bytes = (head_dir / filename).read_bytes()
+        if base_bytes == head_bytes:
+            exact_counts[category] += 1
+        else:
+            line_no, base_prev, head_prev = compute_first_line_diff(
+                base_bytes, head_bytes
+            )
+            b_hash = hashlib.sha256(base_bytes).hexdigest()[:12]
+            h_hash = hashlib.sha256(head_bytes).hexdigest()[:12]
+            diffs.append(
+                FileDiff(
+                    filename=filename,
+                    category=category,
+                    reason=f"byte mismatch (sha256 {b_hash} vs {h_hash})",
+                    first_diff_line=line_no,
+                    base_preview=base_prev,
+                    head_preview=head_prev,
+                )
+            )
+
+    category_counts = {
+        cat: (exact_counts.get(cat, 0), total_counts[cat])
+        for cat in total_counts
+    }
+    return diffs, category_counts, len(all_files)
+
+
+def evaluate_verdict(
+    results: Sequence[ConfigResult], advisory: bool
+) -> Tuple[bool, int]:
+    """Determine overall pass/fail and exit code from per-config results."""
+    has_error = any(r.status == STATUS_ERROR for r in results)
+    has_unexpected = any(
+        r.status in (STATUS_CHANGED, STATUS_REMOVED) and not r.allowed
+        for r in results
+    )
+    if has_error:
+        return False, 1
+    if has_unexpected and not advisory:
+        return False, 1
+    return True, 0
+
+
+def _fmt_category_cell(
+    result: ConfigResult, category: str
+) -> str:
+    if result.status == STATUS_ADDED:
+        counts = result.category_counts.get(category)
+        return f"{counts[1]} files (HEAD)" if counts else "-"
+    if result.status in (STATUS_REMOVED, STATUS_ERROR):
+        return "-"
+    counts = result.category_counts.get(category)
+    if not counts:
+        return "-"
+    exact, total = counts
+    return f"{exact}/{total} exact"
+
+
+def _summarize_counts(results: Sequence[ConfigResult]) -> str:
+    n_exact = sum(1 for r in results if r.status == STATUS_BIT_EXACT)
+    n_chg_exp = sum(1 for r in results if r.status == STATUS_CHANGED and r.allowed)
+    n_chg_unexp = sum(
+        1 for r in results if r.status == STATUS_CHANGED and not r.allowed
+    )
+    n_added = sum(1 for r in results if r.status == STATUS_ADDED)
+    n_removed = sum(1 for r in results if r.status == STATUS_REMOVED)
+    n_error = sum(1 for r in results if r.status == STATUS_ERROR)
+
+    parts = [f"{n_exact} `{STATUS_BIT_EXACT}`"]
+    if n_chg_exp:
+        parts.append(f"{n_chg_exp} `{STATUS_CHANGED}` (expected)")
+    parts.append(f"{n_chg_unexp} `{STATUS_CHANGED}` (unexpected)")
+    if n_added:
+        parts.append(f"{n_added} `{STATUS_ADDED}`")
+    if n_removed:
+        parts.append(f"{n_removed} `{STATUS_REMOVED}`")
+    if n_error:
+        parts.append(f"{n_error} `{STATUS_ERROR}`")
+    return ", ".join(parts)
+
+
+def render_markdown_report(report: ParityReport) -> str:
+    """Render a clear GitHub-Flavored Markdown summary report."""
+    lines: List[str] = []
+    lines.append("## Numerical & RNG Parity Report")
+    lines.append("")
+
+    verdict_label = "PASS" if report.passed else "FAIL"
+    if report.advisory and any(
+        r.status in (STATUS_CHANGED, STATUS_REMOVED) and not r.allowed
+        for r in report.results
+    ):
+        verdict_label = "PASS (advisory)"
+
+    seed_desc = (
+        f"`{report.forced_seed}` (forced for all configs)"
+        if report.forced_seed is not None
+        else f"`{report.default_seed}` (explicit integer seeds preserved)"
+    )
+    if report.allow_all:
+        allow_desc = "`all`"
+    elif report.allow_changed:
+        allow_desc = ", ".join(f"`{c}`" for c in report.allow_changed)
+    else:
+        allow_desc = "_none_"
+
+    lines.append("| Setting | Value |")
+    lines.append("| --- | --- |")
+    lines.append(f"| Base commit | `{report.base_commit[:12]}` ({report.base_description}) |")
+    lines.append(f"| Head revision | `{report.head_commit[:12]}` ({report.head_description}) |")
+    lines.append(f"| Platform / Compiler | `{report.platform_info}` / `{report.compiler_info}` (`{report.build_type}`) |")
+    lines.append(f"| Benchmark problems | {', '.join(f'`{p}`' for p in report.problems)} |")
+    lines.append(f"| Runs x Max generations | `{report.runs}` runs x `{report.max_generations}` generations |")
+    lines.append(f"| Deterministic seed | {seed_desc} |")
+    lines.append(f"| Allow-changed | {allow_desc} |")
+    lines.append(f"| Elapsed time | `{report.total_duration_seconds:.2f}s` |")
+    if report.build_error:
+        lines.append(f"| Overall verdict | **{verdict_label}** (build error) |")
+    else:
+        lines.append(
+            f"| Overall verdict | **{verdict_label}** ({_summarize_counts(report.results)}) |"
+        )
+    lines.append("")
+
+    if report.unrecognized_allow_changed:
+        unknown_list = ", ".join(f"`{u}`" for u in report.unrecognized_allow_changed)
+        lines.append(
+            f"> **Warning:** Unrecognized `Parity-Allow-Changed` entries ignored: {unknown_list}"
+        )
+        lines.append("")
+
+    if report.build_error:
+        lines.append("### Build Error")
+        lines.append("")
+        lines.append("```text")
+        lines.append(report.build_error.strip())
+        lines.append("```")
+        lines.append("")
+        return "\n".join(lines)
+
+    lines.append("### Per-Algorithm Status")
+    lines.append("")
+
+    header_cols = ["Config", "Status", "Assessment"] + list(report.problems) + ["Summary CSVs", "Details"]
+    lines.append("| " + " | ".join(header_cols) + " |")
+    lines.append("| " + " | ".join("---" for _ in header_cols) + " |")
+
+    for r in report.results:
+        row = [
+            f"`{r.config_id}`",
+            f"`{r.status}`",
+            r.assessment,
+        ]
+        for prob in report.problems:
+            row.append(_fmt_category_cell(r, prob))
+        row.append(_fmt_category_cell(r, SUMMARY_CATEGORY))
+        row.append(r.details.replace("|", "\\|"))
+        lines.append("| " + " | ".join(row) + " |")
+    lines.append("")
+
+    unexpected_ids = [
+        r.config_id
+        for r in report.results
+        if r.status in (STATUS_CHANGED, STATUS_REMOVED) and not r.allowed
+    ]
+    if unexpected_ids:
+        id_csv = ", ".join(unexpected_ids)
+        lines.append(
+            f"> **Action required:** Unexpected parity drift detected in: "
+            f"{', '.join(f'`{cid}`' for cid in unexpected_ids)}."
+        )
+        lines.append("> - If unintentional, investigate the differing outputs below.")
+        lines.append(
+            "> - If intentional, add the following line to the pull request description and re-run:"
+        )
+        lines.append(">   ```text")
+        lines.append(f">   Parity-Allow-Changed: {id_csv}")
+        lines.append(">   ```")
+        lines.append("")
+
+    changed_or_error = [
+        r for r in report.results if r.diffs or r.status == STATUS_ERROR
+    ]
+    if changed_or_error:
+        lines.append("<details>")
+        lines.append("<summary>Diagnostic diff details</summary>")
+        lines.append("")
+        for r in changed_or_error:
+            lines.append(f"#### `{r.config_id}` (`{r.status}` — {r.assessment})")
+            lines.append("")
+            if r.status == STATUS_ERROR:
+                lines.append("```text")
+                lines.append(r.details)
+                lines.append("```")
+                lines.append("")
+                continue
+            shown = r.diffs[:10]
+            for d in shown:
+                if d.first_diff_line is not None:
+                    lines.append(
+                        f"- `{d.filename}` (line {d.first_diff_line}, {d.reason}):"
+                    )
+                    lines.append(f"  - base: `{d.base_preview}`")
+                    lines.append(f"  - head: `{d.head_preview}`")
+                else:
+                    lines.append(f"- `{d.filename}`: {d.reason}")
+            remaining = len(r.diffs) - len(shown)
+            if remaining > 0:
+                lines.append(f"- _... and {remaining} more differing file(s)_")
+            lines.append("")
+        lines.append("</details>")
+        lines.append("")
+
+    return "\n".join(lines)
+
+
+def render_text_report(report: ParityReport) -> str:
+    """Render a compact plain-text table for terminal output."""
+    lines: List[str] = []
+    lines.append("=== ADEF Numerical & RNG Parity Verification ===")
+    lines.append(f"Base:       {report.base_commit[:12]} ({report.base_description})")
+    lines.append(f"Head:       {report.head_commit[:12]} ({report.head_description})")
+    lines.append(f"Toolchain:  {report.platform_info} | {report.compiler_info} ({report.build_type})")
+    lines.append(
+        f"Benchmark:  problems={','.join(report.problems)} runs={report.runs} "
+        f"max_generations={report.max_generations}"
+    )
+    if report.allow_all:
+        lines.append("Allowlist:  all")
+    elif report.allow_changed:
+        lines.append(f"Allowlist:  {', '.join(report.allow_changed)}")
+    else:
+        lines.append("Allowlist:  none")
+    if report.unrecognized_allow_changed:
+        lines.append(
+            f"WARNING:    Unrecognized allow-changed entries: "
+            f"{', '.join(report.unrecognized_allow_changed)}"
+        )
+
+    if report.build_error:
+        lines.append("")
+        lines.append("BUILD ERROR:")
+        lines.append(report.build_error.strip())
+        lines.append("")
+        lines.append(f"Verdict: FAIL ({report.total_duration_seconds:.2f}s)")
+        return "\n".join(lines)
+
+    lines.append("")
+    col_w = max((len(r.config_id) for r in report.results), default=10)
+    col_w = max(col_w, len("Config"))
+    assess_w = max((len(r.assessment) for r in report.results), default=10)
+    assess_w = max(assess_w, len("Assessment"))
+    header = f"{'Config':<{col_w}}  {'Status':<9}  {'Assessment':<{assess_w}}  Details"
+    lines.append(header)
+    lines.append("-" * len(header))
+    for r in report.results:
+        lines.append(
+            f"{r.config_id:<{col_w}}  {r.status:<9}  {r.assessment:<{assess_w}}  {r.details}"
+        )
+
+    lines.append("")
+    verdict = "PASS" if report.passed else "FAIL"
+    if report.advisory and any(
+        r.status in (STATUS_CHANGED, STATUS_REMOVED) and not r.allowed
+        for r in report.results
+    ):
+        verdict = "PASS (advisory)"
+    lines.append(
+        f"Verdict: {verdict} ({_summarize_counts(report.results).replace('`', '')}) "
+        f"in {report.total_duration_seconds:.2f}s"
+    )
+    return "\n".join(lines)
+
+
+def report_to_dict(report: ParityReport) -> Dict[str, Any]:
+    """Serialize a ParityReport into a JSON-compatible dictionary."""
+    return {
+        "base_commit": report.base_commit,
+        "head_commit": report.head_commit,
+        "base_description": report.base_description,
+        "head_description": report.head_description,
+        "platform_info": report.platform_info,
+        "compiler_info": report.compiler_info,
+        "build_type": report.build_type,
+        "problems": list(report.problems),
+        "runs": report.runs,
+        "max_generations": report.max_generations,
+        "forced_seed": report.forced_seed,
+        "default_seed": report.default_seed,
+        "allow_all": report.allow_all,
+        "allow_changed": list(report.allow_changed),
+        "unrecognized_allow_changed": list(report.unrecognized_allow_changed),
+        "advisory": report.advisory,
+        "passed": report.passed,
+        "total_duration_seconds": round(report.total_duration_seconds, 3),
+        "build_error": report.build_error,
+        "results": [
+            {
+                "config_id": r.config_id,
+                "rel_path": r.rel_path,
+                "status": r.status,
+                "allowed": r.allowed,
+                "assessment": r.assessment,
+                "total_files_compared": r.total_files_compared,
+                "differing_files": r.differing_files,
+                "category_counts": {
+                    cat: {"exact": exact, "total": total}
+                    for cat, (exact, total) in r.category_counts.items()
+                },
+                "base_duration_seconds": round(r.base_duration_seconds, 3),
+                "head_duration_seconds": round(r.head_duration_seconds, 3),
+                "seeds_used": list(r.seeds_used),
+                "details": r.details,
+                "diffs": [
+                    {
+                        "filename": d.filename,
+                        "category": d.category,
+                        "reason": d.reason,
+                        "first_diff_line": d.first_diff_line,
+                        "base_preview": d.base_preview,
+                        "head_preview": d.head_preview,
+                    }
+                    for d in r.diffs
+                ],
+            }
+            for r in report.results
+        ],
+    }
+
+
+def run_git(
+    repo: Path, args: Sequence[str], *, check: bool = True, binary: bool = False
+) -> subprocess.CompletedProcess[Any]:
+    """Execute a read-only git command inside repo."""
+    cmd = ["git", "-C", str(repo), *args]
+    return subprocess.run(
+        cmd,
+        check=check,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=not binary,
+    )
+
+
+def _git_ref_exists(repo: Path, ref: str) -> bool:
+    proc = run_git(repo, ["rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"], check=False)
+    return proc.returncode == 0
+
+
+def _git_is_ancestor(repo: Path, ancestor: str, descendant: str) -> bool:
+    proc = run_git(repo, ["merge-base", "--is-ancestor", ancestor, descendant], check=False)
+    return proc.returncode == 0
+
+
+def _detect_default_base_ref(repo: Path, head_commit: str) -> Tuple[str, str]:
+    """Auto-detect the best default base ref and compute its merge-base with head_commit."""
+    candidates = ("develop", "origin/develop", "main", "origin/main", "master", "origin/master")
+    found: List[Tuple[str, str]] = []
+    for ref in candidates:
+        if not _git_ref_exists(repo, ref):
+            continue
+        mb = run_git(repo, ["merge-base", ref, head_commit], check=False)
+        if mb.returncode == 0:
+            found.append((ref, mb.stdout.strip()))
+        # Prefer develop / origin/develop pair over main/master if available
+        if ref == "origin/develop" and found:
+            break
+
+    if not found:
+        raise RuntimeError(
+            "Unable to auto-detect a base branch (checked develop, origin/develop, "
+            "main, origin/main, master, origin/master). Specify --base-ref or --base-commit."
+        )
+
+    best_ref, best_mb = found[0]
+    for ref, mb in found[1:]:
+        if mb != best_mb and _git_is_ancestor(repo, best_mb, mb):
+            best_ref, best_mb = ref, mb
+    return best_ref, best_mb
+
+
+def resolve_base_and_head(
+    repo: Path,
+    base_ref: Optional[str],
+    base_commit: Optional[str],
+    head_ref: str,
+    working_tree: bool,
+) -> Tuple[str, str, str, str]:
+    """Resolve base commit SHA, head SHA/label, and human descriptions."""
+    head_rev_for_mb = "HEAD" if working_tree else head_ref
+    head_proc = run_git(repo, ["rev-parse", "--verify", f"{head_rev_for_mb}^{{commit}}"], check=False)
+    if head_proc.returncode != 0:
+        raise RuntimeError(
+            f"Failed to resolve head ref '{head_rev_for_mb}': {head_proc.stderr.strip()}"
+        )
+    head_sha = head_proc.stdout.strip()
+
+    if working_tree:
+        head_label = f"{head_sha[:12]}-worktree"
+        head_desc = f"working tree based on {head_sha[:12]}"
+    else:
+        head_label = head_sha
+        head_desc = head_ref
+
+    if base_commit:
+        base_proc = run_git(repo, ["rev-parse", "--verify", f"{base_commit}^{{commit}}"], check=False)
+        if base_proc.returncode != 0:
+            raise RuntimeError(
+                f"Failed to resolve --base-commit '{base_commit}': {base_proc.stderr.strip()}"
+            )
+        resolved_base = base_proc.stdout.strip()
+        base_desc = f"explicit base {base_commit}"
+    elif base_ref:
+        mb_proc = run_git(repo, ["merge-base", base_ref, head_sha], check=False)
+        if mb_proc.returncode != 0:
+            raise RuntimeError(
+                f"Failed to compute git merge-base of '{base_ref}' and '{head_rev_for_mb}': "
+                f"{mb_proc.stderr.strip()}"
+            )
+        resolved_base = mb_proc.stdout.strip()
+        base_desc = f"merge-base of {base_ref} and {head_rev_for_mb}"
+    else:
+        detected_ref, resolved_base = _detect_default_base_ref(repo, head_sha)
+        base_desc = f"merge-base of {detected_ref} and {head_rev_for_mb}"
+
+    return resolved_base, head_label, base_desc, head_desc
+
+
+def extract_git_tree(repo: Path, rev: str, dest: Path) -> None:
+    """Extract a git commit tree into dest using read-only git archive."""
+    dest.mkdir(parents=True, exist_ok=True)
+    tar_path = dest.parent / f"{dest.name}.tar"
+    proc = run_git(repo, ["archive", "--format=tar", "-o", str(tar_path), rev], check=False)
+    if proc.returncode != 0:
+        raise RuntimeError(
+            f"git archive failed for '{rev}': {proc.stderr.strip()}"
+        )
+    try:
+        with tarfile.open(tar_path, "r") as tf:
+            if hasattr(tarfile, "data_filter"):
+                tf.extractall(dest, filter="data")
+            else:
+                tf.extractall(dest)
+    finally:
+        if tar_path.exists():
+            tar_path.unlink()
+
+
+def find_adef_executable(build_dir: Path, build_type: str) -> Path:
+    """Locate the built adef executable for single- or multi-config generators."""
+    exe_names = ("adef.exe", "adef") if os.name == "nt" else ("adef", "adef.exe")
+    candidates: List[Path] = []
+    for name in exe_names:
+        candidates.append(build_dir / name)
+        candidates.append(build_dir / build_type / name)
+
+    for candidate in candidates:
+        if candidate.is_file():
+            return candidate
+
+    checked = ", ".join(str(c) for c in candidates)
+    raise RuntimeError(f"Could not locate built adef executable. Checked: {checked}")
+
+
+def _extract_compiler_info(cmake_stdout: str, fallback: Optional[str]) -> str:
+    match = re.search(r"The CXX compiler identification is\s+(.+)", cmake_stdout)
+    if match:
+        return match.group(1).strip()
+    return fallback or "default C++ compiler"
+
+
+def build_adef(
+    src_dir: Path,
+    build_dir: Path,
+    build_type: str,
+    generator: Optional[str],
+    compiler: Optional[str],
+    cmake_args: Sequence[str],
+    build_jobs: Optional[int],
+    verbose: bool,
+) -> Tuple[Path, str]:
+    """Configure and build only the adef executable target out-of-source."""
+    cfg_cmd: List[str] = [
+        "cmake",
+        "-S",
+        str(src_dir),
+        "-B",
+        str(build_dir),
+        f"-DCMAKE_BUILD_TYPE={build_type}",
+        "-DBUILD_TESTING=OFF",
+        "-DGENERATE_EXECUTABLE=ON",
+    ]
+    if generator:
+        cfg_cmd.extend(["-G", generator])
+    if compiler:
+        cfg_cmd.append(f"-DCMAKE_CXX_COMPILER={compiler}")
+    cfg_cmd.extend(cmake_args)
+
+    cfg_proc = subprocess.run(
+        cfg_cmd,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        check=False,
+    )
+    if verbose and cfg_proc.stdout:
+        sys.stdout.write(cfg_proc.stdout)
+    if cfg_proc.returncode != 0:
+        raise RuntimeError(
+            f"CMake configure failed (exit {cfg_proc.returncode}) for {src_dir}:\n"
+            f"{cfg_proc.stdout}"
+        )
+
+    compiler_info = _extract_compiler_info(cfg_proc.stdout, compiler)
+
+    bld_cmd: List[str] = [
+        "cmake",
+        "--build",
+        str(build_dir),
+        "--target",
+        "adef",
+        "--config",
+        build_type,
+        "--parallel",
+    ]
+    if build_jobs is not None and build_jobs > 0:
+        bld_cmd.append(str(build_jobs))
+
+    bld_proc = subprocess.run(
+        bld_cmd,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        check=False,
+    )
+    if verbose and bld_proc.stdout:
+        sys.stdout.write(bld_proc.stdout)
+    if bld_proc.returncode != 0:
+        raise RuntimeError(
+            f"CMake build failed (exit {bld_proc.returncode}) for {src_dir}:\n"
+            f"{bld_proc.stdout}"
+        )
+
+    exe_path = find_adef_executable(build_dir, build_type)
+    return exe_path, compiler_info
+
+
+def run_adef_for_config(
+    exe_path: Path,
+    config_json_path: Path,
+    out_dir: Path,
+    expected_files: Dict[str, str],
+    seeds_used: List[int],
+    timeout_seconds: int,
+) -> RunOutcome:
+    """Execute adef on a prepared config inside an isolated output directory."""
+    out_dir.mkdir(parents=True, exist_ok=True)
+    t0 = time.perf_counter()
+    try:
+        proc = subprocess.run(
+            [str(exe_path), "-file", str(config_json_path)],
+            cwd=str(out_dir),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            timeout=timeout_seconds,
+            check=False,
+        )
+    except subprocess.TimeoutExpired:
+        return RunOutcome(
+            success=False,
+            return_code=-1,
+            duration_seconds=time.perf_counter() - t0,
+            error_message=f"Timed out after {timeout_seconds}s",
+            expected_files=expected_files,
+            seeds_used=seeds_used,
+        )
+    except OSError as exc:
+        return RunOutcome(
+            success=False,
+            return_code=-1,
+            duration_seconds=time.perf_counter() - t0,
+            error_message=f"Failed to launch executable: {exc}",
+            expected_files=expected_files,
+            seeds_used=seeds_used,
+        )
+
+    elapsed = time.perf_counter() - t0
+    if proc.returncode != 0:
+        output_tail = _truncate((proc.stdout or "").strip(), 400)
+        msg = f"Executable exited with code {proc.returncode}"
+        if output_tail:
+            msg += f": {output_tail}"
+        return RunOutcome(
+            success=False,
+            return_code=proc.returncode,
+            duration_seconds=elapsed,
+            error_message=msg,
+            expected_files=expected_files,
+            seeds_used=seeds_used,
+        )
+
+    produced = {p.name for p in out_dir.iterdir() if p.is_file()}
+    missing = [f for f in sorted(expected_files) if f not in produced]
+    empty = []
+    truncated = []
+    for f in sorted(expected_files):
+        if f not in produced:
+            continue
+        fpath = out_dir / f
+        if fpath.stat().st_size == 0:
+            empty.append(f)
+            continue
+        non_empty_lines = [
+            ln for ln in fpath.read_bytes().splitlines() if ln.strip()
+        ]
+        if len(non_empty_lines) < 2:
+            truncated.append(f)
+    if missing or empty or truncated:
+        parts: List[str] = []
+        if missing:
+            parts.append(f"missing {len(missing)} expected file(s): {', '.join(missing[:5])}")
+        if empty:
+            parts.append(f"empty {len(empty)} expected file(s): {', '.join(empty[:5])}")
+        if truncated:
+            parts.append(
+                f"header-only/truncated {len(truncated)} expected file(s): {', '.join(truncated[:5])}"
+            )
+        return RunOutcome(
+            success=False,
+            return_code=proc.returncode,
+            duration_seconds=elapsed,
+            error_message="; ".join(parts),
+            expected_files=expected_files,
+            produced_files=produced,
+            seeds_used=seeds_used,
+        )
+
+    return RunOutcome(
+        success=True,
+        return_code=0,
+        duration_seconds=elapsed,
+        expected_files=expected_files,
+        produced_files=produced,
+        seeds_used=seeds_used,
+    )
+
+
+def _safe_dir_name(config_id: str) -> str:
+    return re.sub(r"[^A-Za-z0-9_.-]+", "_", config_id)
+
+
+def _rmtree_robust(path: Path) -> None:
+    """Remove a temporary directory reliably on both POSIX and Windows."""
+    if not path.exists():
+        return
+
+    def _on_exc(func: Any, p: str, _exc_info: Any) -> None:
+        try:
+            os.chmod(p, stat.S_IWRITE | stat.S_IREAD)
+            func(p)
+        except OSError:
+            pass
+
+    for attempt in range(3):
+        try:
+            if sys.version_info >= (3, 12):
+                shutil.rmtree(path, onexc=_on_exc)
+            else:
+                shutil.rmtree(path, onerror=_on_exc)
+            return
+        except OSError:
+            if attempt < 2:
+                time.sleep(0.1)
+
+
+def _detect_repo_root(explicit_repo: Optional[str]) -> Path:
+    if explicit_repo:
+        candidate = Path(explicit_repo).resolve()
+    else:
+        script_parent = Path(__file__).resolve().parent.parent
+        if (script_parent / ".git").exists():
+            candidate = script_parent
+        else:
+            candidate = Path.cwd().resolve()
+
+    proc = run_git(candidate, ["rev-parse", "--show-toplevel"], check=False)
+    if proc.returncode != 0:
+        raise RuntimeError(
+            f"'{candidate}' is not inside a git repository: {proc.stderr.strip()}"
+        )
+    return Path(proc.stdout.strip()).resolve()
+
+
+def _format_seeds(seeds: Sequence[int]) -> str:
+    if not seeds:
+        return ""
+    if len(seeds) == 1:
+        return f"seed={seeds[0]}"
+    return "seeds=" + ",".join(str(s) for s in seeds)
+
+
+def execute_parity_check(args: argparse.Namespace) -> ParityReport:
+    """Orchestrate git extraction, builds, executions, and byte-level comparisons."""
+    t_start = time.perf_counter()
+    if args.working_tree and args.head_ref is not None:
+        raise RuntimeError("--working-tree cannot be combined with --head-ref.")
+
+    head_ref = args.head_ref if args.head_ref is not None else "HEAD"
+
+    # Deduplicate benchmark problems while preserving user-specified order.
+    deduped_problems: List[str] = []
+    for prob in args.problems:
+        if prob not in deduped_problems:
+            deduped_problems.append(prob)
+    if not deduped_problems:
+        raise RuntimeError("At least one benchmark problem must be specified via --problems.")
+
+    repo = _detect_repo_root(args.repo)
+
+    base_sha, head_label, base_desc, head_desc = resolve_base_and_head(
+        repo=repo,
+        base_ref=args.base_ref,
+        base_commit=args.base_commit,
+        head_ref=head_ref,
+        working_tree=args.working_tree,
+    )
+
+    platform_info = f"{platform.system()} {platform.machine()}"
+
+    created_temp = False
+    if args.work_dir:
+        work_root = Path(args.work_dir).resolve()
+        work_root.mkdir(parents=True, exist_ok=True)
+        # Ensure clean subdirectories when an explicit --work-dir is reused.
+        for sub in ("b_src", "h_src", "b_bld", "h_bld", "cfg", "runs"):
+            _rmtree_robust(work_root / sub)
+    else:
+        work_root = Path(tempfile.mkdtemp(prefix="adef-parity-")).resolve()
+        created_temp = True
+
+    try:
+        base_src = work_root / "b_src"
+        extract_git_tree(repo, base_sha, base_src)
+
+        if args.working_tree:
+            head_src = repo
+        else:
+            head_src = work_root / "h_src"
+            extract_git_tree(repo, head_label, head_src)
+
+        base_configs = discover_configs(base_src)
+        head_configs = discover_configs(head_src)
+        all_specs: Dict[str, ConfigSpec] = {}
+        all_specs.update(base_configs)
+        all_specs.update(head_configs)
+
+        if not all_specs:
+            raise RuntimeError(
+                "No built-in algorithm configs discovered (expected config.json or example/*.json)."
+            )
+
+        alias_map = build_config_alias_map(all_specs)
+
+        # Resolve optional --configs filter
+        if args.configs:
+            selected_ids: List[str] = []
+            unknown_selected: List[str] = []
+            for raw_item in args.configs:
+                for token in _tokenize_allow_value(raw_item):
+                    norm = token.replace("\\", "/").lstrip("./").lower()
+                    if norm in alias_map:
+                        cid = alias_map[norm]
+                        if cid not in selected_ids:
+                            selected_ids.append(cid)
+                    else:
+                        unknown_selected.append(token)
+            if unknown_selected:
+                raise RuntimeError(
+                    f"Unknown --configs value(s): {', '.join(unknown_selected)}. "
+                    f"Available: {', '.join(canonical_config_order(all_specs))}"
+                )
+            config_ids = canonical_config_order(selected_ids)
+        else:
+            config_ids = canonical_config_order(all_specs)
+
+        # Combine CLI --allow-changed and optional PR body directives
+        raw_allow_tokens: List[str] = list(args.allow_changed or [])
+        if args.pr_body_env:
+            pr_body = os.environ.get(args.pr_body_env, "")
+            raw_allow_tokens.extend(parse_allow_changed_from_pr_body(pr_body))
+
+        allow_all, allowed_ids, unrecognized_allow = resolve_allow_changed(
+            raw_allow_tokens, alias_map
+        )
+
+        # Build base and head under identical toolchain
+        base_build = work_root / "b_bld"
+        head_build = work_root / "h_bld"
+        try:
+            base_exe, base_compiler = build_adef(
+                src_dir=base_src,
+                build_dir=base_build,
+                build_type=args.build_type,
+                generator=args.generator,
+                compiler=args.compiler,
+                cmake_args=args.cmake_arg or [],
+                build_jobs=args.build_jobs,
+                verbose=args.verbose,
+            )
+            head_exe, head_compiler = build_adef(
+                src_dir=head_src,
+                build_dir=head_build,
+                build_type=args.build_type,
+                generator=args.generator,
+                compiler=args.compiler,
+                cmake_args=args.cmake_arg or [],
+                build_jobs=args.build_jobs,
+                verbose=args.verbose,
+            )
+        except RuntimeError as exc:
+            return ParityReport(
+                base_commit=base_sha,
+                head_commit=head_label,
+                base_description=base_desc,
+                head_description=head_desc,
+                platform_info=platform_info,
+                compiler_info=args.compiler or "default C++ compiler",
+                build_type=args.build_type,
+                problems=deduped_problems,
+                runs=args.runs,
+                max_generations=args.max_generations,
+                forced_seed=args.seed,
+                default_seed=args.default_seed,
+                allow_all=allow_all,
+                allow_changed=canonical_config_order(allowed_ids),
+                unrecognized_allow_changed=unrecognized_allow,
+                advisory=args.advisory,
+                results=[],
+                passed=False,
+                total_duration_seconds=time.perf_counter() - t_start,
+                build_error=str(exc),
+            )
+
+        compiler_info = (
+            head_compiler
+            if head_compiler == base_compiler
+            else f"{base_compiler} / {head_compiler}"
+        )
+
+        # Prepare configs and schedule executions
+        prep_dir = work_root / "cfg"
+        runs_dir = work_root / "runs"
+        prep_dir.mkdir(parents=True, exist_ok=True)
+        runs_dir.mkdir(parents=True, exist_ok=True)
+
+        # Map (side, config_id) -> (config_path, out_dir, expected_files, seeds)
+        run_tasks: Dict[Tuple[str, str], Tuple[Path, Path, Dict[str, str], List[int]]] = {}
+        prep_errors: Dict[Tuple[str, str], str] = {}
+
+        for cid in config_ids:
+            safe_id = _safe_dir_name(cid)
+            if cid in base_configs and cid in head_configs:
+                sides: Sequence[Tuple[str, Path, ConfigSpec]] = (
+                    ("base", base_src, base_configs[cid]),
+                    ("head", head_src, head_configs[cid]),
+                )
+            elif cid in head_configs:
+                sides = (("head", head_src, head_configs[cid]),)
+            else:
+                sides = ()
+
+            for side, src_root, spec in sides:
+                try:
+                    raw_text = (src_root / spec.rel_path).read_text(encoding="utf-8")
+                    raw_data = json.loads(raw_text)
+                    prepared, expected_files, seeds_used = prepare_parity_config(
+                        raw_config=raw_data,
+                        problems=deduped_problems,
+                        runs=args.runs,
+                        max_generations=args.max_generations,
+                        forced_seed=args.seed,
+                        default_seed=args.default_seed,
+                    )
+                    cfg_out = prep_dir / f"{side}_{safe_id}.json"
+                    cfg_out.write_text(json.dumps(prepared, indent=2), encoding="utf-8")
+                    out_dir = runs_dir / side / safe_id
+                    run_tasks[(side, cid)] = (cfg_out, out_dir, expected_files, seeds_used)
+                except (OSError, ValueError, json.JSONDecodeError) as exc:
+                    prep_errors[(side, cid)] = f"Invalid {side} config '{spec.rel_path}': {exc}"
+
+        max_workers = args.jobs if args.jobs and args.jobs > 0 else min(
+            max(len(run_tasks), 1), os.cpu_count() or 2
+        )
+        outcomes: Dict[Tuple[str, str], RunOutcome] = {}
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as pool:
+            future_map: Dict[concurrent.futures.Future[RunOutcome], Tuple[str, str]] = {}
+            for key, (cfg_path, out_dir, expected_files, seeds_used) in run_tasks.items():
+                side, _cid = key
+                exe = base_exe if side == "base" else head_exe
+                fut = pool.submit(
+                    run_adef_for_config,
+                    exe,
+                    cfg_path,
+                    out_dir,
+                    expected_files,
+                    seeds_used,
+                    args.timeout,
+                )
+                future_map[fut] = key
+
+            for fut in concurrent.futures.as_completed(future_map):
+                key = future_map[fut]
+                outcomes[key] = fut.result()
+
+        # Collate per-config results in canonical order
+        results: List[ConfigResult] = []
+        for cid in config_ids:
+            spec = all_specs[cid]
+            is_allowed = allow_all or (cid in allowed_ids)
+            in_base = cid in base_configs
+            in_head = cid in head_configs
+
+            if not in_base and in_head:
+                if ("head", cid) in prep_errors:
+                    results.append(
+                        ConfigResult(
+                            config_id=cid,
+                            rel_path=spec.rel_path,
+                            status=STATUS_ERROR,
+                            allowed=False,
+                            assessment="Execution error",
+                            details=prep_errors[("head", cid)],
+                        )
+                    )
+                    continue
+                head_out = outcomes[("head", cid)]
+                if not head_out.success:
+                    results.append(
+                        ConfigResult(
+                            config_id=cid,
+                            rel_path=spec.rel_path,
+                            status=STATUS_ERROR,
+                            allowed=False,
+                            assessment="Execution error",
+                            head_duration_seconds=head_out.duration_seconds,
+                            seeds_used=head_out.seeds_used,
+                            details=f"HEAD failed: {head_out.error_message}",
+                        )
+                    )
+                else:
+                    cat_counts: Dict[str, Tuple[int, int]] = {}
+                    for cat in head_out.expected_files.values():
+                        exact, total = cat_counts.get(cat, (0, 0))
+                        cat_counts[cat] = (exact + 1, total + 1)
+                    seed_note = _format_seeds(head_out.seeds_used)
+                    results.append(
+                        ConfigResult(
+                            config_id=cid,
+                            rel_path=spec.rel_path,
+                            status=STATUS_ADDED,
+                            allowed=True,
+                            assessment="New config (HEAD verified)",
+                            total_files_compared=len(head_out.produced_files),
+                            category_counts=cat_counts,
+                            head_duration_seconds=head_out.duration_seconds,
+                            seeds_used=head_out.seeds_used,
+                            details=f"{len(head_out.produced_files)} files verified on HEAD ({seed_note})",
+                        )
+                    )
+                continue
+
+            if in_base and not in_head:
+                results.append(
+                    ConfigResult(
+                        config_id=cid,
+                        rel_path=spec.rel_path,
+                        status=STATUS_REMOVED,
+                        allowed=is_allowed,
+                        assessment="Expected removal" if is_allowed else "Unexpected removal",
+                        details=f"Removed in HEAD (existed in base at {spec.rel_path})",
+                    )
+                )
+                continue
+
+            # Present in both base and head
+            if ("base", cid) in prep_errors or ("head", cid) in prep_errors:
+                errs = [
+                    prep_errors[k]
+                    for k in (("base", cid), ("head", cid))
+                    if k in prep_errors
+                ]
+                results.append(
+                    ConfigResult(
+                        config_id=cid,
+                        rel_path=spec.rel_path,
+                        status=STATUS_ERROR,
+                        allowed=False,
+                        assessment="Execution error",
+                        details="; ".join(errs),
+                    )
+                )
+                continue
+
+            base_out = outcomes[("base", cid)]
+            head_out = outcomes[("head", cid)]
+            if not base_out.success or not head_out.success:
+                errs = []
+                if not base_out.success:
+                    errs.append(f"base failed: {base_out.error_message}")
+                if not head_out.success:
+                    errs.append(f"HEAD failed: {head_out.error_message}")
+                results.append(
+                    ConfigResult(
+                        config_id=cid,
+                        rel_path=spec.rel_path,
+                        status=STATUS_ERROR,
+                        allowed=False,
+                        assessment="Execution error",
+                        base_duration_seconds=base_out.duration_seconds,
+                        head_duration_seconds=head_out.duration_seconds,
+                        seeds_used=head_out.seeds_used or base_out.seeds_used,
+                        details="; ".join(errs),
+                    )
+                )
+                continue
+
+            base_dir = run_tasks[("base", cid)][1]
+            head_dir = run_tasks[("head", cid)][1]
+            diffs, cat_counts, total_compared = compare_output_directories(
+                base_dir=base_dir,
+                head_dir=head_dir,
+                base_expected=base_out.expected_files,
+                head_expected=head_out.expected_files,
+            )
+
+            seeds = head_out.seeds_used or base_out.seeds_used
+            seed_note = _format_seeds(seeds)
+
+            if not diffs:
+                assessment = (
+                    "Pass (allowlisted, unchanged)" if cid in allowed_ids else "Pass"
+                )
+                results.append(
+                    ConfigResult(
+                        config_id=cid,
+                        rel_path=spec.rel_path,
+                        status=STATUS_BIT_EXACT,
+                        allowed=True,
+                        assessment=assessment,
+                        total_files_compared=total_compared,
+                        differing_files=0,
+                        category_counts=cat_counts,
+                        base_duration_seconds=base_out.duration_seconds,
+                        head_duration_seconds=head_out.duration_seconds,
+                        seeds_used=seeds,
+                        details=f"All {total_compared} files identical ({seed_note})",
+                    )
+                )
+            else:
+                first = diffs[0]
+                loc = (
+                    f"{first.filename}:L{first.first_diff_line}"
+                    if first.first_diff_line is not None
+                    else f"{first.filename} ({first.reason})"
+                )
+                results.append(
+                    ConfigResult(
+                        config_id=cid,
+                        rel_path=spec.rel_path,
+                        status=STATUS_CHANGED,
+                        allowed=is_allowed,
+                        assessment=(
+                            "Expected (allowlisted)" if is_allowed else "Unexpected drift"
+                        ),
+                        total_files_compared=total_compared,
+                        differing_files=len(diffs),
+                        category_counts=cat_counts,
+                        diffs=diffs,
+                        base_duration_seconds=base_out.duration_seconds,
+                        head_duration_seconds=head_out.duration_seconds,
+                        seeds_used=seeds,
+                        details=f"{len(diffs)}/{total_compared} files differ; first diff: {loc}",
+                    )
+                )
+
+        passed, _ = evaluate_verdict(results, advisory=args.advisory)
+        return ParityReport(
+            base_commit=base_sha,
+            head_commit=head_label,
+            base_description=base_desc,
+            head_description=head_desc,
+            platform_info=platform_info,
+            compiler_info=compiler_info,
+            build_type=args.build_type,
+            problems=deduped_problems,
+            runs=args.runs,
+            max_generations=args.max_generations,
+            forced_seed=args.seed,
+            default_seed=args.default_seed,
+            allow_all=allow_all,
+            allow_changed=canonical_config_order(allowed_ids),
+            unrecognized_allow_changed=unrecognized_allow,
+            advisory=args.advisory,
+            results=results,
+            passed=passed,
+            total_duration_seconds=time.perf_counter() - t_start,
+        )
+    finally:
+        if created_temp and not args.keep_work_dir:
+            _rmtree_robust(work_root)
+
+
+def _positive_int(raw: str) -> int:
+    value = int(raw)
+    if value <= 0:
+        raise argparse.ArgumentTypeError("must be a positive integer")
+    return value
+
+
+def _uint32_seed(raw: str) -> int:
+    value = int(raw)
+    if value < 0 or value > MAX_UINT32:
+        raise argparse.ArgumentTypeError(f"must be an integer in [0, {MAX_UINT32}]")
+    return value
+
+
+def build_arg_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        description=(
+            "Verify bit-for-bit numerical and RNG parity of ADEF between merge-base "
+            "and HEAD under a matched compiler and standard library."
+        )
+    )
+
+    git_grp = parser.add_argument_group("Git revision options")
+    git_grp.add_argument(
+        "--repo",
+        help="Path to the ADEF git repository (default: auto-detected).",
+    )
+    base_mutex = git_grp.add_mutually_exclusive_group()
+    base_mutex.add_argument(
+        "--base-ref",
+        help=(
+            "Base git ref used to compute merge-base with HEAD "
+            "(default: auto-detect develop / origin/develop)."
+        ),
+    )
+    base_mutex.add_argument(
+        "--base-commit",
+        help="Explicit base commit/ref to compare directly (skips merge-base lookup).",
+    )
+    git_grp.add_argument(
+        "--head-ref",
+        default=None,
+        help="Head git ref to compare against base (default: HEAD).",
+    )
+    git_grp.add_argument(
+        "--working-tree",
+        action="store_true",
+        help=(
+            "Compare base against the current repository working tree instead of git HEAD "
+            "(builds out-of-source in a temporary directory without modifying repo files)."
+        ),
+    )
+
+    build_grp = parser.add_argument_group("Build options")
+    build_grp.add_argument(
+        "--generator",
+        help='CMake generator (e.g. Ninja, "Unix Makefiles").',
+    )
+    build_grp.add_argument(
+        "--compiler",
+        help="C++ compiler passed via -DCMAKE_CXX_COMPILER=...",
+    )
+    build_grp.add_argument(
+        "--build-type",
+        default="Release",
+        help="CMake build type (default: Release).",
+    )
+    build_grp.add_argument(
+        "--cmake-arg",
+        action="append",
+        default=[],
+        help="Additional CMake configure argument (repeatable).",
+    )
+    build_grp.add_argument(
+        "--build-jobs",
+        type=_positive_int,
+        help="Parallel compiler jobs passed to cmake --build --parallel.",
+    )
+
+    bench_grp = parser.add_argument_group("Benchmark options")
+    bench_grp.add_argument(
+        "--configs",
+        nargs="+",
+        help=(
+            "Subset of config IDs to verify (default: config.json and all "
+            "example/*.json excluding fully_exp.json)."
+        ),
+    )
+    bench_grp.add_argument(
+        "--problems",
+        nargs="+",
+        default=list(DEFAULT_PROBLEMS),
+        help=(
+            "Benchmark problem classnames to run per config "
+            f"(default: {' '.join(DEFAULT_PROBLEMS)})."
+        ),
+    )
+    bench_grp.add_argument(
+        "--runs",
+        type=_positive_int,
+        default=DEFAULT_RUNS,
+        help=f"Number of runs per experiment (default: {DEFAULT_RUNS}).",
+    )
+    bench_grp.add_argument(
+        "--max-generations",
+        type=_positive_int,
+        default=DEFAULT_MAX_GENERATIONS,
+        help=f"Maximum generations per run (default: {DEFAULT_MAX_GENERATIONS}).",
+    )
+    bench_grp.add_argument(
+        "--seed",
+        type=_uint32_seed,
+        default=None,
+        help=(
+            "Force this deterministic uint32 seed across ALL configs (if omitted, "
+            "preserves explicit integer seeds such as config.json's seed=0 and falls "
+            f"back to --default-seed={DEFAULT_SEED})."
+        ),
+    )
+    bench_grp.add_argument(
+        "--default-seed",
+        type=_uint32_seed,
+        default=DEFAULT_SEED,
+        help=f"Fallback deterministic seed when a config omits an integer seed (default: {DEFAULT_SEED}).",
+    )
+    bench_grp.add_argument(
+        "--jobs",
+        type=_positive_int,
+        help="Max concurrent adef executions (default: CPU count).",
+    )
+    bench_grp.add_argument(
+        "--timeout",
+        type=_positive_int,
+        default=DEFAULT_TIMEOUT_SECONDS,
+        help=f"Per-config execution timeout in seconds (default: {DEFAULT_TIMEOUT_SECONDS}).",
+    )
+
+    report_grp = parser.add_argument_group("Intentional-change & reporting options")
+    report_grp.add_argument(
+        "--allow-changed",
+        action="append",
+        default=[],
+        help=(
+            "Comma-separated or repeatable config IDs allowed to report CHANGED/REMOVED "
+            '(e.g. --allow-changed SaNSDE,SDE or --allow-changed all).'
+        ),
+    )
+    report_grp.add_argument(
+        "--pr-body-env",
+        help=(
+            "Environment variable containing a pull request body to scan for "
+            '"Parity-Allow-Changed: ..." directives.'
+        ),
+    )
+    report_grp.add_argument(
+        "--advisory",
+        action="store_true",
+        help=(
+            "Exit 0 even if unexpected CHANGED/REMOVED algorithms are detected "
+            "(still exits non-zero on build or execution errors)."
+        ),
+    )
+    report_grp.add_argument(
+        "--markdown-out",
+        help="Write a Markdown parity report to this file path (e.g. $GITHUB_STEP_SUMMARY).",
+    )
+    report_grp.add_argument(
+        "--json-out",
+        help="Write a structured JSON parity report to this file path.",
+    )
+    report_grp.add_argument(
+        "--work-dir",
+        help="Use a specific scratch directory instead of an auto-cleaned temporary directory.",
+    )
+    report_grp.add_argument(
+        "--keep-work-dir",
+        action="store_true",
+        help="Keep the auto-created temporary directory on exit for debugging.",
+    )
+    report_grp.add_argument(
+        "--verbose",
+        action="store_true",
+        help="Print full CMake configure and build output.",
+    )
+    return parser
+
+
+def main(argv: Optional[Sequence[str]] = None) -> int:
+    parser = build_arg_parser()
+    args = parser.parse_args(argv)
+
+    try:
+        report = execute_parity_check(args)
+    except RuntimeError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 2
+
+    print(render_text_report(report))
+
+    if args.markdown_out:
+        md_path = Path(args.markdown_out)
+        md_path.parent.mkdir(parents=True, exist_ok=True)
+        md_path.write_text(render_markdown_report(report), encoding="utf-8")
+
+    if args.json_out:
+        json_path = Path(args.json_out)
+        json_path.parent.mkdir(parents=True, exist_ok=True)
+        json_path.write_text(
+            json.dumps(report_to_dict(report), indent=2) + "\n", encoding="utf-8"
+        )
+
+    if report.build_error:
+        return 1
+    _, exit_code = evaluate_verdict(report.results, advisory=args.advisory)
+    return exit_code
+
+
+if __name__ == "__main__":
+    sys.exit(main())
