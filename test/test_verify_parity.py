@@ -1100,6 +1100,34 @@ class TestGitHelpers(unittest.TestCase):
                 with self.assertRaises(RuntimeError):
                     vp.execute_parity_check(args)
 
+    def test_dash_prefixed_or_empty_git_refs_are_rejected(self) -> None:
+        with _isolated_git_env():
+            for bad_ref in ("--independent", "--all", "-a", ""):
+                with self.assertRaises(RuntimeError):
+                    vp.resolve_base_and_head(
+                        repo=REPO_ROOT,
+                        base_ref=bad_ref,
+                        base_commit=None,
+                        head_ref="HEAD",
+                        working_tree=False,
+                    )
+                with self.assertRaises(RuntimeError):
+                    vp.resolve_base_and_head(
+                        repo=REPO_ROOT,
+                        base_ref=None,
+                        base_commit=bad_ref,
+                        head_ref="HEAD",
+                        working_tree=False,
+                    )
+                with self.assertRaises(RuntimeError):
+                    vp.resolve_base_and_head(
+                        repo=REPO_ROOT,
+                        base_ref=None,
+                        base_commit=None,
+                        head_ref=bad_ref,
+                        working_tree=False,
+                    )
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1218,6 +1218,18 @@ def _detect_default_base_ref(repo: Path, head_commit: str) -> Tuple[str, str]:
     return best_ref, best_mb
 
 
+def _resolve_commit_ref(repo: Path, ref: str, label: str) -> str:
+    """Resolve a non-flag git ref to a full commit SHA."""
+    if not ref or ref.startswith("-"):
+        raise RuntimeError(
+            f"Invalid {label} '{ref}': git ref must be non-empty and not start with '-'."
+        )
+    proc = run_git(repo, ["rev-parse", "--verify", f"{ref}^{{commit}}"], check=False)
+    if proc.returncode != 0:
+        raise RuntimeError(f"Failed to resolve {label} '{ref}': {proc.stderr.strip()}")
+    return proc.stdout.strip()
+
+
 def resolve_base_and_head(
     repo: Path,
     base_ref: Optional[str],
@@ -1227,14 +1239,7 @@ def resolve_base_and_head(
 ) -> Tuple[str, str, str, str]:
     """Resolve base commit SHA, head SHA/label, and human descriptions."""
     head_rev_for_mb = "HEAD" if working_tree else head_ref
-    head_proc = run_git(
-        repo, ["rev-parse", "--verify", f"{head_rev_for_mb}^{{commit}}"], check=False
-    )
-    if head_proc.returncode != 0:
-        raise RuntimeError(
-            f"Failed to resolve head ref '{head_rev_for_mb}': {head_proc.stderr.strip()}"
-        )
-    head_sha = head_proc.stdout.strip()
+    head_sha = _resolve_commit_ref(repo, head_rev_for_mb, "head ref")
 
     if working_tree:
         head_label = f"{head_sha[:12]}-worktree"
@@ -1243,18 +1248,12 @@ def resolve_base_and_head(
         head_label = head_sha
         head_desc = head_ref
 
-    if base_commit:
-        base_proc = run_git(
-            repo, ["rev-parse", "--verify", f"{base_commit}^{{commit}}"], check=False
-        )
-        if base_proc.returncode != 0:
-            raise RuntimeError(
-                f"Failed to resolve --base-commit '{base_commit}': {base_proc.stderr.strip()}"
-            )
-        resolved_base = base_proc.stdout.strip()
+    if base_commit is not None:
+        resolved_base = _resolve_commit_ref(repo, base_commit, "--base-commit")
         base_desc = f"explicit base {base_commit}"
-    elif base_ref:
-        mb_proc = run_git(repo, ["merge-base", base_ref, head_sha], check=False)
+    elif base_ref is not None:
+        base_ref_sha = _resolve_commit_ref(repo, base_ref, "--base-ref")
+        mb_proc = run_git(repo, ["merge-base", base_ref_sha, head_sha], check=False)
         if mb_proc.returncode != 0:
             raise RuntimeError(
                 f"Failed to compute git merge-base of '{base_ref}' and '{head_rev_for_mb}': "
