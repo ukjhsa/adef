@@ -851,11 +851,11 @@ class TestOutputComparisonAndRunner(unittest.TestCase):
             real_unlink = os.unlink
             attempts = {"rmtree": 0, "unlink": 0}
 
-            def flaky_unlink(p: str) -> None:
+            def flaky_unlink(*args: object, **kwargs: object) -> None:
                 attempts["unlink"] += 1
                 if attempts["unlink"] == 1:
                     raise PermissionError("temporarily locked")
-                real_unlink(p)
+                real_unlink(*args, **kwargs)
 
             def flaky_rmtree(p: object, **kwargs: object) -> None:
                 attempts["rmtree"] += 1
