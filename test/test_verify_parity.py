@@ -6,6 +6,7 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import shutil
 import stat
 import subprocess
 import sys
@@ -13,6 +14,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from typing import Iterator
+from unittest import mock
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT / "scripts"))
@@ -145,6 +147,33 @@ class TestConfigDiscoveryAndAliases(unittest.TestCase):
 
         allow_all3, _, _ = vp.resolve_allow_changed(["*"], aliases)
         self.assertTrue(allow_all3)
+
+    def test_select_config_ids_resolves_aliases_and_rejects_none_or_empty(self) -> None:
+        specs = {
+            "config.json": vp.ConfigSpec("config.json", "config.json"),
+            "SaNSDE": vp.ConfigSpec("SaNSDE", "example/SaNSDE.json"),
+            "jDE": vp.ConfigSpec("jDE", "example/jDE.json"),
+        }
+        aliases = vp.build_config_alias_map(specs)
+        parser = vp.build_arg_parser()
+
+        self.assertEqual(
+            vp._select_config_ids(None, specs, aliases),
+            ["config.json", "jDE", "SaNSDE"],
+        )
+        args_valid = parser.parse_args(["--configs", "example/SaNSDE.json,config"])
+        self.assertEqual(
+            vp._select_config_ids(args_valid.configs, specs, aliases),
+            ["config.json", "SaNSDE"],
+        )
+
+        args_none = parser.parse_args(["--configs", "none"])
+        with self.assertRaisesRegex(RuntimeError, r"Unknown --configs value\(s\): none"):
+            vp._select_config_ids(args_none.configs, specs, aliases)
+
+        args_empty = parser.parse_args(["--configs", ","])
+        with self.assertRaisesRegex(RuntimeError, r"No valid configs selected via --configs"):
+            vp._select_config_ids(args_empty.configs, specs, aliases)
 
 
 class TestPrBodyParsing(unittest.TestCase):
@@ -795,6 +824,89 @@ class TestOutputComparisonAndRunner(unittest.TestCase):
             self.assertIn("jDE_Bent Cigar.csv", diff_names)
             self.assertIn("jDE_BentCigar.csv", diff_names)
 
+    def test_rmtree_robust_handles_readonly_retries_and_strict_mode(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+
+            # Read-only files (and read-only directory on POSIX) are removed cleanly.
+            ro_tree = root / "ro_tree"
+            ro_sub = ro_tree / "sub"
+            ro_sub.mkdir(parents=True)
+            ro_file = ro_sub / "data.csv"
+            ro_file.write_text("a,b\n1,2\n", encoding="utf-8")
+            os.chmod(ro_file, stat.S_IREAD)
+            if os.name != "nt":
+                os.chmod(ro_sub, stat.S_IRUSR | stat.S_IXUSR)
+
+            vp._rmtree_robust(ro_tree, strict=True)
+            self.assertFalse(ro_tree.exists())
+
+            # Transient failure inside _on_exc propagates so the retry loop runs.
+            retry_tree = root / "retry_tree"
+            retry_tree.mkdir()
+            locked_file = retry_tree / "locked.csv"
+            locked_file.write_text("x\n1\n", encoding="utf-8")
+
+            real_rmtree = shutil.rmtree
+            real_unlink = os.unlink
+            attempts = {"rmtree": 0, "unlink": 0}
+
+            def flaky_unlink(p: str) -> None:
+                attempts["unlink"] += 1
+                if attempts["unlink"] == 1:
+                    raise PermissionError("temporarily locked")
+                real_unlink(p)
+
+            def flaky_rmtree(p: object, **kwargs: object) -> None:
+                attempts["rmtree"] += 1
+                if attempts["rmtree"] == 1:
+                    cb = kwargs.get("onexc") or kwargs.get("onerror")
+                    assert callable(cb)
+                    exc = PermissionError("temporarily locked")
+                    exc_arg = exc if "onexc" in kwargs else (PermissionError, exc, None)
+                    cb(os.unlink, str(locked_file), exc_arg)
+                    return
+                real_rmtree(p, **kwargs)
+
+            with mock.patch.object(os, "unlink", side_effect=flaky_unlink), mock.patch.object(
+                vp.shutil, "rmtree", side_effect=flaky_rmtree
+            ), mock.patch.object(vp.time, "sleep") as sleep_mock:
+                vp._rmtree_robust(retry_tree, strict=True)
+
+            self.assertEqual(attempts["rmtree"], 2)
+            self.assertEqual(sleep_mock.call_count, 1)
+            self.assertFalse(retry_tree.exists())
+
+            # Persistent failure respects strict=False vs strict=True after 3 attempts.
+            stuck_tree = root / "stuck_tree"
+            stuck_tree.mkdir()
+            stuck_file = stuck_tree / "stuck.csv"
+            stuck_file.write_text("x\n1\n", encoding="utf-8")
+
+            def always_locked_rmtree(_p: object, **kwargs: object) -> None:
+                cb = kwargs.get("onexc") or kwargs.get("onerror")
+                assert callable(cb)
+                exc = PermissionError("permanently locked")
+                exc_arg = exc if "onexc" in kwargs else (PermissionError, exc, None)
+                cb(os.unlink, str(stuck_file), exc_arg)
+
+            with mock.patch.object(
+                os, "unlink", side_effect=PermissionError("permanently locked")
+            ), mock.patch.object(
+                vp.shutil, "rmtree", side_effect=always_locked_rmtree
+            ) as rmtree_mock, mock.patch.object(vp.time, "sleep") as sleep_mock:
+                vp._rmtree_robust(stuck_tree, strict=False)
+                self.assertEqual(rmtree_mock.call_count, 3)
+                self.assertEqual(sleep_mock.call_count, 2)
+                self.assertTrue(stuck_tree.exists())
+
+                rmtree_mock.reset_mock()
+                sleep_mock.reset_mock()
+                with self.assertRaisesRegex(RuntimeError, "Failed to remove directory"):
+                    vp._rmtree_robust(stuck_tree, strict=True)
+                self.assertEqual(rmtree_mock.call_count, 3)
+                self.assertEqual(sleep_mock.call_count, 2)
+
 
 class TestVerdictAndReporting(unittest.TestCase):
     def test_evaluate_verdict_strict_and_advisory(self) -> None:
@@ -824,6 +936,60 @@ class TestVerdictAndReporting(unittest.TestCase):
         self.assertEqual(vp.evaluate_verdict([r_exact, r_rem_unexp], True), (True, 0))
         # Errors always fail even in advisory mode
         self.assertEqual(vp.evaluate_verdict([r_exact, r_err], True), (False, 1))
+        self.assertEqual(vp.evaluate_verdict([r_chg_unexp, r_err], True), (False, 1))
+
+    def test_advisory_verdict_label_fails_when_error_and_unexpected_change_coexist(
+        self,
+    ) -> None:
+        r_exact = vp.ConfigResult(
+            "jDE", "example/jDE.json", vp.STATUS_BIT_EXACT, True, "Pass"
+        )
+        r_chg_unexp = vp.ConfigResult(
+            "SaNSDE", "example/SaNSDE.json", vp.STATUS_CHANGED, False, "Unexpected drift"
+        )
+        r_err = vp.ConfigResult(
+            "ISADE", "example/ISADE.json", vp.STATUS_ERROR, False, "Execution error"
+        )
+
+        def _make_report(results: list[vp.ConfigResult]) -> vp.ParityReport:
+            passed, _ = vp.evaluate_verdict(results, advisory=True)
+            return vp.ParityReport(
+                base_commit="1111111111111111111111111111111111111111",
+                head_commit="2222222222222222222222222222222222222222",
+                base_description="develop",
+                head_description="HEAD",
+                platform_info="Linux x86_64",
+                compiler_info="GNU 13.3.0",
+                build_type="Release",
+                problems=["Sphere"],
+                runs=1,
+                max_generations=10,
+                forced_seed=None,
+                default_seed=42,
+                allow_all=False,
+                allow_changed=[],
+                unrecognized_allow_changed=[],
+                advisory=True,
+                results=results,
+                passed=passed,
+                total_duration_seconds=1.0,
+            )
+
+        err_report = _make_report([r_chg_unexp, r_err])
+        self.assertFalse(err_report.passed)
+        self.assertEqual(vp._verdict_label(err_report), "FAIL")
+        err_md = vp.render_markdown_report(err_report)
+        self.assertIn("**FAIL**", err_md)
+        self.assertNotIn("PASS (advisory)", err_md)
+        err_txt = vp.render_text_report(err_report)
+        self.assertIn("Verdict: FAIL", err_txt)
+        self.assertNotIn("PASS (advisory)", err_txt)
+
+        adv_report = _make_report([r_exact, r_chg_unexp])
+        self.assertTrue(adv_report.passed)
+        self.assertEqual(vp._verdict_label(adv_report), "PASS (advisory)")
+        self.assertIn("**PASS (advisory)**", vp.render_markdown_report(adv_report))
+        self.assertIn("Verdict: PASS (advisory)", vp.render_text_report(adv_report))
 
     def test_markdown_text_and_json_report_rendering(self) -> None:
         r_exact = vp.ConfigResult(
@@ -1089,16 +1255,6 @@ class TestGitHelpers(unittest.TestCase):
             self.assertEqual(mb, dev_sha)
         finally:
             vp._rmtree_robust(root)
-
-    def test_configs_none_or_empty_is_rejected(self) -> None:
-        parser = vp.build_arg_parser()
-        with _isolated_git_env():
-            for bad_val in ("none", ","):
-                args = parser.parse_args(
-                    ["--repo", str(REPO_ROOT), "--configs", bad_val]
-                )
-                with self.assertRaises(RuntimeError):
-                    vp.execute_parity_check(args)
 
     def test_dash_prefixed_or_empty_git_refs_are_rejected(self) -> None:
         with _isolated_git_env():

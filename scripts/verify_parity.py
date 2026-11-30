@@ -887,12 +887,14 @@ def _md_fenced_block(content: str, lang: str = "text") -> List[str]:
 
 
 def _verdict_label(report: ParityReport) -> str:
+    if not report.passed:
+        return "FAIL"
     if report.advisory and any(
         r.status in (STATUS_CHANGED, STATUS_REMOVED) and not r.allowed
         for r in report.results
     ):
         return "PASS (advisory)"
-    return "PASS" if report.passed else "FAIL"
+    return "PASS"
 
 
 def _render_markdown_diff_details(results: Sequence[ConfigResult]) -> List[str]:
@@ -1533,28 +1535,81 @@ def _safe_dir_name(config_id: str) -> str:
     return re.sub(r"[^A-Za-z0-9_.-]+", "_", config_id)
 
 
-def _rmtree_robust(path: Path) -> None:
+def _rmtree_robust(path: Path, *, strict: bool = False) -> None:
     """Remove a temporary directory reliably on both POSIX and Windows."""
-    if not path.exists():
+    if not path.exists() and not path.is_symlink():
         return
 
-    def _on_exc(func: Any, p: str, _exc_info: Any) -> None:
-        try:
-            os.chmod(p, stat.S_IWRITE | stat.S_IREAD)
-            func(p)
-        except OSError:
-            pass
+    root_abs = os.path.normcase(os.path.abspath(os.fspath(path)))
 
+    def _make_writable(target: Path, *, dir_only: bool = False) -> None:
+        try:
+            st = os.lstat(target)
+        except OSError:
+            return
+        if stat.S_ISLNK(st.st_mode):
+            return
+        if stat.S_ISDIR(st.st_mode):
+            new_mode = st.st_mode | stat.S_IRWXU
+        elif dir_only:
+            return
+        else:
+            new_mode = st.st_mode | stat.S_IWRITE | stat.S_IREAD
+        if new_mode != st.st_mode:
+            try:
+                os.chmod(target, new_mode)
+            except OSError:
+                pass
+
+    def _on_exc(func: Any, p: str, exc_or_info: Any) -> None:
+        _make_writable(Path(p))
+        parent_str = os.path.dirname(p)
+        if parent_str:
+            parent_abs = os.path.normcase(os.path.abspath(parent_str))
+            try:
+                if os.path.commonpath([root_abs, parent_abs]) == root_abs:
+                    _make_writable(Path(parent_str), dir_only=True)
+            except ValueError:
+                pass
+
+        if func in (os.unlink, os.remove, os.rmdir):
+            try:
+                func(p)
+            except FileNotFoundError:
+                return
+            return
+
+        if isinstance(exc_or_info, BaseException):
+            raise exc_or_info
+        if (
+            isinstance(exc_or_info, tuple)
+            and len(exc_or_info) >= 2
+            and isinstance(exc_or_info[1], BaseException)
+        ):
+            raise exc_or_info[1]
+        raise OSError(f"Failed to remove '{p}' via {func}")
+
+    last_exc: Optional[OSError] = None
     for attempt in range(3):
+        if not path.exists() and not path.is_symlink():
+            return
         try:
             if sys.version_info >= (3, 12):
                 shutil.rmtree(path, onexc=_on_exc)
             else:
                 shutil.rmtree(path, onerror=_on_exc)
             return
-        except OSError:
+        except OSError as exc:
+            if not path.exists() and not path.is_symlink():
+                return
+            last_exc = exc
             if attempt < 2:
                 time.sleep(0.1)
+
+    if strict and (path.exists() or path.is_symlink()):
+        raise RuntimeError(
+            f"Failed to remove directory '{path}': {last_exc}"
+        ) from last_exc
 
 
 def _detect_repo_root(explicit_repo: Optional[str]) -> Path:
@@ -1590,7 +1645,7 @@ def _prepare_work_root(explicit_work_dir: Optional[str]) -> Tuple[Path, bool]:
         work_root.mkdir(parents=True, exist_ok=True)
         # Ensure clean subdirectories when an explicit --work-dir is reused.
         for sub in ("b_src", "h_src", "b_bld", "h_bld", "cfg", "runs"):
-            _rmtree_robust(work_root / sub)
+            _rmtree_robust(work_root / sub, strict=True)
         return work_root, False
 
     return Path(tempfile.mkdtemp(prefix="adef-parity-")).resolve(), True
