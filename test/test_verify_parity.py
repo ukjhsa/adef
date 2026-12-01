@@ -231,6 +231,31 @@ class TestPrBodyParsing(unittest.TestCase):
         tokens = vp.parse_allow_changed_from_pr_body(body)
         self.assertEqual(tokens, ["SaNSDE", "SDE", "jDE", "DEPD", "ISADE"])
 
+    def test_pr_template_defaults_cleanly_and_supports_allowlist_edit(self) -> None:
+        template_path = REPO_ROOT / ".github" / "PULL_REQUEST_TEMPLATE.md"
+        self.assertTrue(template_path.is_file(), f"Missing {template_path}")
+        template_text = template_path.read_text(encoding="utf-8")
+
+        aliases = vp.build_config_alias_map(vp.discover_configs(REPO_ROOT))
+
+        default_tokens = vp.parse_allow_changed_from_pr_body(template_text)
+        self.assertEqual(default_tokens, [])
+        allow_all, allowed_ids, unknown = vp.resolve_allow_changed(default_tokens, aliases)
+        self.assertFalse(allow_all)
+        self.assertEqual(allowed_ids, set())
+        self.assertEqual(unknown, [])
+
+        edited_text = template_text.replace(
+            "Parity-Allow-Changed: none", "Parity-Allow-Changed: SaNSDE, SDE", 1
+        )
+        self.assertNotEqual(edited_text, template_text)
+        edited_tokens = vp.parse_allow_changed_from_pr_body(edited_text)
+        self.assertEqual(edited_tokens, ["SaNSDE", "SDE"])
+        allow_all2, allowed_ids2, unknown2 = vp.resolve_allow_changed(edited_tokens, aliases)
+        self.assertFalse(allow_all2)
+        self.assertEqual(allowed_ids2, {"SaNSDE", "SDE"})
+        self.assertEqual(unknown2, [])
+
 
 class TestPrepareParityConfig(unittest.TestCase):
     def test_preserves_explicit_zero_seed_and_expands_problems(self) -> None:
