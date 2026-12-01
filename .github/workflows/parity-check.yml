@@ -1,0 +1,99 @@
+name: Numerical & RNG Parity Verification
+
+on:
+  pull_request:
+    branches: [ "develop" ]
+    types: [ opened, synchronize, reopened, edited ]
+  workflow_dispatch:
+    inputs:
+      base_ref:
+        description: "Base git ref for merge-base comparison"
+        required: false
+        default: "origin/develop"
+      allow_changed:
+        description: "Comma-separated algorithm configs allowed to change (e.g. SaNSDE,SDE or all)"
+        required: false
+        default: ""
+      advisory:
+        description: "Report parity without failing on unexpected algorithm changes"
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  parity:
+    name: Parity Check (merge-base vs HEAD)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+    - uses: actions/checkout@v7
+      with:
+        fetch-depth: 0
+
+    - name: Verify parity script unit tests
+      run: python3 -m unittest discover -s test -p "test_verify_parity.py" -v
+
+    - name: Run numerical & RNG parity verification
+      shell: bash
+      env:
+        PR_BODY: ${{ github.event.pull_request.body }}
+        PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        INPUT_BASE_REF: ${{ inputs.base_ref }}
+        INPUT_ALLOW_CHANGED: ${{ inputs.allow_changed }}
+        INPUT_ADVISORY: ${{ inputs.advisory }}
+      run: |
+        args=(
+          --compiler g++
+          --build-type Release
+          --markdown-out "${RUNNER_TEMP}/parity-report.md"
+          --json-out "${RUNNER_TEMP}/parity-report.json"
+        )
+
+        if [ "${GITHUB_EVENT_NAME:-}" = "pull_request" ]; then
+          args+=(--pr-body-env PR_BODY)
+          head_sha="$(git rev-parse --verify --quiet HEAD 2>/dev/null || true)"
+          head_parent2="$(git rev-parse --verify --quiet HEAD^2 2>/dev/null || true)"
+          if [[ "${GITHUB_REF:-}" =~ ^refs/pull/[0-9]+/merge$ ]] \
+             && [ -n "${GITHUB_SHA:-}" ] && [ "${head_sha}" = "${GITHUB_SHA}" ] \
+             && [ -n "${PR_HEAD_SHA:-}" ] && [ "${head_parent2}" = "${PR_HEAD_SHA}" ]; then
+            args+=(--base-commit HEAD^1 --head-ref HEAD)
+          else
+            args+=("--base-ref=origin/${GITHUB_BASE_REF:-develop}" --head-ref HEAD)
+          fi
+        else
+          args+=("--base-ref=${INPUT_BASE_REF:-origin/develop}" --head-ref HEAD)
+          if [ -n "${INPUT_ALLOW_CHANGED:-}" ]; then
+            args+=("--allow-changed=${INPUT_ALLOW_CHANGED}")
+          fi
+          if [ "${INPUT_ADVISORY:-}" = "true" ]; then
+            args+=(--advisory)
+          fi
+        fi
+
+        python3 scripts/verify_parity.py "${args[@]}"
+
+    - name: Publish parity summary
+      if: always()
+      shell: bash
+      run: |
+        if [ -f "${RUNNER_TEMP}/parity-report.md" ]; then
+          cat "${RUNNER_TEMP}/parity-report.md" >> "${GITHUB_STEP_SUMMARY}"
+        fi
+
+    - name: Upload parity report artifacts
+      if: always()
+      uses: actions/upload-artifact@v4
+      with:
+        name: parity-report
+        path: |
+          ${{ runner.temp }}/parity-report.md
+          ${{ runner.temp }}/parity-report.json
+        if-no-files-found: ignore
