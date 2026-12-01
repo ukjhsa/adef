@@ -18,9 +18,10 @@ gathering informations to storage.
 @tparam T The type of the object.
 
 GatherInfoFunction has the following feature:
-- generate(): return the object changed in update().
+- generate(): return the object updated in consolidate().
 - record(): record parameters into storage.
-- update(): update the object by given method of handling informations.
+- prepare(): no-op.
+- consolidate(): consolidate gathered information from storage.
 
 @par The configuration
 GatherInfoFunction has extra configurations:

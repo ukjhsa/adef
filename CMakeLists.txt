@@ -188,4 +188,15 @@ if(BUILD_TESTING)
              COMMAND test_parameter_repair_policy
              WORKING_DIRECTORY $<TARGET_FILE_DIR:test_parameter_repair_policy>)
     set_tests_properties(test_parameter_repair_policy PROPERTIES TIMEOUT 120)
+
+    add_executable(test_two_phase_update_lifecycle
+                   test/test_two_phase_update_lifecycle.cpp)
+    target_link_libraries(test_two_phase_update_lifecycle PRIVATE adef::adef)
+    set_target_properties(test_two_phase_update_lifecycle PROPERTIES
+                          RUNTIME_OUTPUT_DIRECTORY ${PROJECT_BINARY_DIR}
+                          CXX_EXTENSIONS OFF)
+    add_test(NAME test_two_phase_update_lifecycle
+             COMMAND test_two_phase_update_lifecycle
+             WORKING_DIRECTORY $<TARGET_FILE_DIR:test_two_phase_update_lifecycle>)
+    set_tests_properties(test_two_phase_update_lifecycle PROPERTIES TIMEOUT 120)
 endif()

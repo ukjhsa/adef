@@ -55,6 +55,11 @@ its configuration should be
 */
     void setup(const Configuration& config, const PrototypeManager& pm) override;
 
+    UpdatePhase update_phase() const override
+    {
+        return UpdatePhase::PostSelection;
+    }
+
     UpdateScope update_scope() const override
     {
         return UpdateScope::Generation;

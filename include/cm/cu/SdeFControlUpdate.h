@@ -49,6 +49,11 @@ its configuration should be
 */
     void setup(const Configuration& config, const PrototypeManager& pm) override;
 
+    UpdatePhase update_phase() const override
+    {
+        return UpdatePhase::PreReproduction;
+    }
+
     UpdateScope update_scope() const override
     {
         return UpdateScope::Individual;

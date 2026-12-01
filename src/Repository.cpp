@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <cstddef>
 #include <memory>
 #include <optional>
@@ -21,6 +22,7 @@
 #include "Crossover.h"
 #include "Repair.h"
 #include "Random.h"
+#include "cm/BaseControlMechanism.h"
 
 namespace adef {
 
@@ -118,6 +120,7 @@ void Repository::setup(const Configuration& config, const PrototypeManager& pm)
 void Repository::init(std::shared_ptr<Random> random)
 {
     population_fitness_summary_.reset();
+    control_mechanisms_.clear();
     random_ = random;
 
     evolution_->init(shared_from_this());
@@ -198,6 +201,37 @@ PopulationFitnessSummary Repository::compute_population_fitness_summary() const
     summary.max = max_val;
     summary.average = sum / static_cast<double>(pop_size);
     return summary;
+}
+
+void Repository::register_control_mechanism(
+    std::shared_ptr<BaseControlMechanism> mechanism)
+{
+    if (!mechanism) {
+        return;
+    }
+    if (std::find(control_mechanisms_.begin(),
+                  control_mechanisms_.end(),
+                  mechanism) == control_mechanisms_.end()) {
+        control_mechanisms_.push_back(std::move(mechanism));
+    }
+}
+
+void Repository::consolidate_control_mechanisms()
+{
+    auto self = weak_from_this().lock();
+    if (!self) {
+        throw std::logic_error(
+            "Repository::consolidate_control_mechanisms() requires Repository "
+            "to be managed by std::shared_ptr.");
+    }
+
+    auto scope = enter_read_only_population_scope();
+    const auto mechanisms = control_mechanisms_;
+    for (const auto& mechanism : mechanisms) {
+        if (mechanism) {
+            mechanism->consolidate(self);
+        }
+    }
 }
 
 }

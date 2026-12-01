@@ -53,6 +53,11 @@ void Evolution::evolve(std::shared_ptr<Repository> repos) const
         // environmental selection
         repos->environmental_selection()->select(repos);
 
+        // post-selection parameter-control feedback consolidation
+        if (repos->population()->population_size() > 0) {
+            repos->consolidate_control_mechanisms();
+        }
+
         repos->statistics()->take_statistics(repos);
         // increase generation
         ++gen;

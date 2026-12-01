@@ -25,7 +25,8 @@ from gathering informations.
 MedianFunction has the following feature:
 - generate(): return the median value.
 - record(): record parameters into the storage.
-- update(): update the median value from storage.
+- prepare(): do nothing.
+- consolidate(): update the median value from storage after a completed generation/period.
 
 ADEF supports many kinds of MedianFunction:
 - IntegerMedianFunction.
@@ -165,7 +166,7 @@ its configuration should be
             windowed_storage_.end());
     }
 
-    void update() override
+    void consolidate() override
     {
         if (generation_window_mode_) {
             std::size_t total_size = 0;

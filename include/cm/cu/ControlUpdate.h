@@ -13,7 +13,18 @@ class BaseControlParameter;
 class BaseFunction;
 
 /**
-@brief Declares the update granularity of a ControlUpdate.
+@brief Declares which lifecycle phase a ControlUpdate executes in.
+*/
+enum class UpdatePhase
+{
+/// Pre-reproduction preparation phase (before parameter generation in generation G).
+    PreReproduction,
+/// Post-selection feedback consolidation phase (after all select() calls for generation G finish).
+    PostSelection
+};
+
+/**
+@brief Declares the update granularity of a ControlUpdate during pre-reproduction preparation.
 */
 enum class UpdateScope
 {
@@ -27,7 +38,10 @@ enum class UpdateScope
 @brief ControlUpdate is the abstract base class of
 how to update internal states by the current state.
 
-It is called by ControlMechanism::update().
+Pre-reproduction ControlUpdate instances are invoked by
+ControlMechanism::prepare_generation(), ControlMechanism::prepare_individual(),
+and ControlMechanism::prepare(). Post-selection ControlUpdate instances are
+invoked by ControlMechanism::consolidate().
 
 @par The configuration
 ControlUpdate has no extra configurations.@n
@@ -65,10 +79,22 @@ its configuration should be
     virtual void setup(const Configuration& config,
                        const PrototypeManager& pm) override = 0;
 /**
+@brief Return the lifecycle phase of this ControlUpdate.
+
+Defaults to UpdatePhase::PreReproduction so custom subclasses that read
+parent-population state before reproduction retain pre-reproduction semantics
+by default.
+*/
+    virtual UpdatePhase update_phase() const
+    {
+        return UpdatePhase::PreReproduction;
+    }
+/**
 @brief Return the update granularity scope of this ControlUpdate.
 
-Defaults to UpdateScope::Individual so custom or unknown subclasses retain
-per-individual update semantics safely.
+Applies to UpdatePhase::PreReproduction updates. Defaults to
+UpdateScope::Individual so custom or unknown subclasses retain per-individual
+preparation semantics safely.
 */
     virtual UpdateScope update_scope() const
     {

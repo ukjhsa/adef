@@ -25,12 +25,12 @@ public:
 
     double generate() override
     {
-        return static_cast<double>(update_count_);
+        return static_cast<double>(consolidate_count_);
     }
 
-    void update() override
+    void consolidate() override
     {
-        ++update_count_;
+        ++consolidate_count_;
     }
 
     unsigned int number_of_parameters() const override
@@ -39,7 +39,7 @@ public:
     }
 
 private:
-    int update_count_ = 0;
+    int consolidate_count_ = 0;
 
     std::shared_ptr<adef::Prototype> clone_impl() const override
     {
@@ -102,46 +102,66 @@ int main()
     adef::GenerationControlUpdate updater;
 
     // 1. Normal unsigned int generation recorded into LearningPeriodFunction (period = 3)
-    //    With 1-indexed generations, fixed-period updates trigger at G = LP + 1, 2*LP + 1, ... (4, 7, ...)
+    //    With post-selection consolidation on 1-indexed completed generations,
+    //    fixed-period updates trigger naturally at G = LP, 2*LP, ... (3, 6, ...),
+    //    and pre-reproduction prepare() never triggers consolidation.
     auto lpf = make_learning_period_function(3, "test_lpf_period3.json", pm);
     for (unsigned int gen = 1; gen <= 8; ++gen) {
+        lpf->prepare();
+        const double expected_before = static_cast<double>((gen - 1) / 3);
+        if (!require(lpf->generate() == expected_before,
+                     "Expected pre-reproduction count " + std::to_string(expected_before) +
+                     " at generation " + std::to_string(gen) +
+                     ", got " + std::to_string(lpf->generate()))) {
+            return 1;
+        }
+
         repos->parameters()->store("generation", gen);
         updater.update(repos, nullptr, lpf);
-        lpf->update();
+        lpf->consolidate();
 
-        const double expected_updates = static_cast<double>((gen - 1) / 3);
-        if (!require(lpf->generate() == expected_updates,
-                     "Expected update count " + std::to_string(expected_updates) +
-                     " at generation " + std::to_string(gen) +
+        const double expected_after = static_cast<double>(gen / 3);
+        if (!require(lpf->generate() == expected_after,
+                     "Expected post-selection consolidation count " + std::to_string(expected_after) +
+                     " after completed generation " + std::to_string(gen) +
                      ", got " + std::to_string(lpf->generate()))) {
             return 1;
         }
     }
 
-    // 1b. learning_period == 1 must NEVER trigger at gen == 1 (before any selection has occurred),
-    //     and must trigger at gen == 2, 3, 4, ...
+    // 1b. learning_period == 1 never triggers during pre-reproduction prepare() at gen == 1,
+    //     and triggers after each completed generation G = 1, 2, 3, 4.
     auto lpf_one = make_learning_period_function(1, "test_lpf_period1.json", pm);
     for (unsigned int gen = 1; gen <= 4; ++gen) {
+        lpf_one->prepare();
+        const double expected_before = static_cast<double>(gen - 1);
+        if (!require(lpf_one->generate() == expected_before,
+                     "Expected LP=1 pre-reproduction count " + std::to_string(expected_before) +
+                     " at generation " + std::to_string(gen) +
+                     ", got " + std::to_string(lpf_one->generate()))) {
+            return 1;
+        }
+
         repos->parameters()->store("generation", gen);
         updater.update(repos, nullptr, lpf_one);
-        lpf_one->update();
+        lpf_one->consolidate();
 
-        const double expected_updates = static_cast<double>(gen - 1);
-        if (!require(lpf_one->generate() == expected_updates,
-                     "Expected LP=1 update count " + std::to_string(expected_updates) +
-                     " at generation " + std::to_string(gen) +
+        const double expected_after = static_cast<double>(gen);
+        if (!require(lpf_one->generate() == expected_after,
+                     "Expected LP=1 post-selection count " + std::to_string(expected_after) +
+                     " after completed generation " + std::to_string(gen) +
                      ", got " + std::to_string(lpf_one->generate()))) {
             return 1;
         }
     }
 
-    // 1c. generation == 0 should not trigger LearningPeriodFunction update
+    // 1c. generation == 0 should not trigger LearningPeriodFunction consolidation
     auto lpf_gen0 = make_learning_period_function(1, "test_lpf_gen0.json", pm);
     repos->parameters()->store("generation", 0u);
     updater.update(repos, nullptr, lpf_gen0);
-    lpf_gen0->update();
+    lpf_gen0->consolidate();
     if (!require(lpf_gen0->generate() == 0.0,
-                 "Expected 0 updates when generation == 0")) {
+                 "Expected 0 consolidations when generation == 0")) {
         return 1;
     }
 
@@ -160,62 +180,62 @@ int main()
         return 1;
     }
 
-    // 3. learning_period == 0 should safely skip updates without dividing by zero
+    // 3. learning_period == 0 should safely skip consolidation without dividing by zero
     auto lpf_zero = make_learning_period_function(0, "test_lpf_period0.json", pm);
     repos->parameters()->store("generation", 2u);
     updater.update(repos, nullptr, lpf_zero);
-    lpf_zero->update();
+    lpf_zero->consolidate();
     if (!require(lpf_zero->generate() == 0.0,
-                 "Expected 0 updates when learning_period == 0")) {
+                 "Expected 0 consolidations when learning_period == 0")) {
         return 1;
     }
 
-    // 4. Negative generation should not trigger LearningPeriodFunction update
+    // 4. Negative generation should not trigger LearningPeriodFunction consolidation
     auto lpf_neg = make_learning_period_function(3, "test_lpf_neg.json", pm);
-    lpf_neg->record({ -2 }, "generation");
-    lpf_neg->update();
+    lpf_neg->record({ -3 }, "generation");
+    lpf_neg->consolidate();
     if (!require(lpf_neg->generate() == 0.0,
-                 "Expected 0 updates when generation < 0")) {
+                 "Expected 0 consolidations when generation < 0")) {
         return 1;
     }
 
-    // 5. Same-generation repeated update() calls trigger inner object->update() only once
+    // 5. Same-generation repeated consolidate() calls trigger inner object->consolidate() only once
     auto lpf_dedup = make_learning_period_function(3, "test_lpf_dedup.json", pm);
-    repos->parameters()->store("generation", 4u);
+    repos->parameters()->store("generation", 3u);
     for (int repeat = 0; repeat < 5; ++repeat) {
         updater.update(repos, nullptr, lpf_dedup);
-        lpf_dedup->update();
+        lpf_dedup->consolidate();
     }
     if (!require(lpf_dedup->generate() == 1.0,
-                 "Expected repeated LearningPeriodFunction::update() in gen=4 to trigger inner update only once")) {
+                 "Expected repeated LearningPeriodFunction::consolidate() in gen=3 to trigger inner consolidate only once")) {
         return 1;
     }
 
-    // Subsequent learning period generation (gen = 7) triggers once again
-    repos->parameters()->store("generation", 7u);
+    // Subsequent learning period generation (gen = 6) triggers once again
+    repos->parameters()->store("generation", 6u);
     for (int repeat = 0; repeat < 4; ++repeat) {
         updater.update(repos, nullptr, lpf_dedup);
-        lpf_dedup->update();
+        lpf_dedup->consolidate();
     }
     if (!require(lpf_dedup->generate() == 2.0,
-                 "Expected repeated LearningPeriodFunction::update() in gen=7 to trigger inner update once more")) {
+                 "Expected repeated LearningPeriodFunction::consolidate() in gen=6 to trigger inner consolidate once more")) {
         return 1;
     }
 
     // 6. clone() and init() reset last_updated_generation_ so new runs are not blocked
     auto lpf_cloned = lpf_dedup->clone();
-    repos->parameters()->store("generation", 7u);
+    repos->parameters()->store("generation", 6u);
     updater.update(repos, nullptr, lpf_cloned);
-    lpf_cloned->update();
+    lpf_cloned->consolidate();
     if (!require(lpf_cloned->generate() == 3.0,
                  "Expected cloned LearningPeriodFunction to reset last_updated_generation_")) {
         return 1;
     }
 
     lpf_dedup->init(repos);
-    repos->parameters()->store("generation", 7u);
+    repos->parameters()->store("generation", 6u);
     updater.update(repos, nullptr, lpf_dedup);
-    lpf_dedup->update();
+    lpf_dedup->consolidate();
     if (!require(lpf_dedup->generate() == 3.0,
                  "Expected LearningPeriodFunction::init() to reset last_updated_generation_")) {
         return 1;

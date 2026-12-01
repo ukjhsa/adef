@@ -17,7 +17,8 @@ all class that contains score and its scoring function.
 ScoredFunction has the following feature:
 - generate(): undefined.
 - record(): undefined.
-- update(): undefined.
+- prepare(): no-op by default.
+- consolidate(): defined by subclasses.
 
 @par The configuration
 ScoredFunction has extra configurations:

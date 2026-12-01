@@ -15,12 +15,13 @@ the procedure of the Cr value in the SaDE algorithm.
 
 The difference between this and ControlMechanism:
 - select(): the function to record is inside function "mean".
-- update(): the function to record is inside function "mean".
+- resolve_update_target(): routes both pre-reproduction and post-selection
+  ControlUpdates to the sub-function "mean".
 
 @par Requirement
 Take out parameters from Parameters:
 - type @c std::size_t and name "target_index" in
-generate(), select(), and update().
+generate(), select(), prepare(), and prepare_individual().
 .
 
 @par The configuration
@@ -45,8 +46,6 @@ public:
     }
 
     void select(std::shared_ptr<Repository> repos) override;
-
-    void update(std::shared_ptr<Repository> repos) override;
 
 protected:
 

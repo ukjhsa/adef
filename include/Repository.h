@@ -5,6 +5,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <vector>
 #include "Prototype.h"
 
 namespace adef {
@@ -35,6 +36,7 @@ class Mutation;
 class Crossover;
 class Repair;
 class Random;
+class BaseControlMechanism;
 
 /**
 @brief Repository contains informations of the algorithm.
@@ -259,6 +261,31 @@ scope, computes directly on demand without caching.
 */
     PopulationFitnessSummary population_fitness_summary() const;
 
+/**
+@brief Register a ControlMechanism for post-selection feedback consolidation.
+
+Null pointers and already-registered instances are ignored so each active
+ControlMechanism is consolidated at most once per completed generation.
+Registration is cleared on Repository::init() and is not copied by
+Repository::clone().
+*/
+    void register_control_mechanism(std::shared_ptr<BaseControlMechanism> mechanism);
+/**
+@brief Return the ordered list of registered ControlMechanism instances.
+*/
+    const std::vector<std::shared_ptr<BaseControlMechanism>>&
+        control_mechanisms() const noexcept
+    {
+        return control_mechanisms_;
+    }
+/**
+@brief Perform post-selection feedback consolidation across all registered
+ControlMechanism instances inside a read-only population scope.
+
+Requires this Repository to be managed by std::shared_ptr.
+*/
+    void consolidate_control_mechanisms();
+
 protected:
 
 /// The name of the algorithm.
@@ -307,6 +334,7 @@ private:
 
     std::size_t read_only_population_scope_depth_;
     mutable std::optional<PopulationFitnessSummary> population_fitness_summary_;
+    std::vector<std::shared_ptr<BaseControlMechanism>> control_mechanisms_;
 
     virtual std::shared_ptr<Prototype> clone_impl() const override
     {

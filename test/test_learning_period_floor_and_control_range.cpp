@@ -148,7 +148,7 @@ public:
         return static_cast<double>(update_count_);
     }
 
-    void update() override
+    void consolidate() override
     {
         ++update_count_;
     }
@@ -216,19 +216,24 @@ bool test_learning_period_mode_parsing_and_schedule()
             return false;
         }
 
-        // Schedule check for LP = 3 across gens 1..8:
-        // fixed_period updates at gens 4, 7 => counts [0, 0, 0, 1, 1, 1, 2, 2]
-        // sliding_window updates at gens 4, 5, 6, 7, 8 => counts [0, 0, 0, 1, 2, 3, 4, 5]
+        // Schedule check for LP = 3 across completed gens 1..8 (natural G without G-1 offset):
+        // prepare() never triggers consolidation.
+        // fixed_period consolidates at gens 3, 6 => counts [0, 0, 1, 1, 1, 2, 2, 2]
+        // sliding_window consolidates at gens 3, 4, 5, 6, 7, 8 => counts [0, 0, 1, 2, 3, 4, 5, 6]
         for (int gen = 1; gen <= 8; ++gen) {
-            lpf_default->record({ gen }, "generation");
-            lpf_default->update();
-            lpf_fixed->record({ gen }, "generation");
-            lpf_fixed->update();
-            lpf_sliding->record({ gen }, "generation");
-            lpf_sliding->update();
+            lpf_default->prepare();
+            lpf_fixed->prepare();
+            lpf_sliding->prepare();
 
-            const double expected_fixed = static_cast<double>((gen - 1) / 3);
-            const double expected_sliding = (gen > 3) ? static_cast<double>(gen - 3) : 0.0;
+            lpf_default->record({ gen }, "generation");
+            lpf_default->consolidate();
+            lpf_fixed->record({ gen }, "generation");
+            lpf_fixed->consolidate();
+            lpf_sliding->record({ gen }, "generation");
+            lpf_sliding->consolidate();
+
+            const double expected_fixed = static_cast<double>(gen / 3);
+            const double expected_sliding = (gen >= 3) ? static_cast<double>(gen - 2) : 0.0;
             if (!require(approx_equal(lpf_default->generate(), expected_fixed) &&
                              approx_equal(lpf_fixed->generate(), expected_fixed) &&
                              approx_equal(lpf_sliding->generate(), expected_sliding),
@@ -240,10 +245,10 @@ bool test_learning_period_mode_parsing_and_schedule()
         // Same-generation deduplication in sliding_window mode
         for (int repeat = 0; repeat < 4; ++repeat) {
             lpf_sliding->record({ 8 }, "generation");
-            lpf_sliding->update();
+            lpf_sliding->consolidate();
         }
-        if (!require(approx_equal(lpf_sliding->generate(), 5.0),
-                     "Repeated sliding_window update() at same generation must deduplicate")) {
+        if (!require(approx_equal(lpf_sliding->generate(), 6.0),
+                     "Repeated sliding_window consolidate() at same generation must deduplicate")) {
             return false;
         }
 
@@ -256,9 +261,19 @@ bool test_learning_period_mode_parsing_and_schedule()
         })", "test_i34_lp_zero.json");
         auto lpf_zero = adef::make_and_setup_type<adef::RealLearningPeriodFunction>(cfg_zero, pm);
         lpf_zero->record({ 5 }, "generation");
-        lpf_zero->update();
+        lpf_zero->consolidate();
         if (!require(approx_equal(lpf_zero->generate(), 0.0),
-                     "sliding_window with learning_period=0 must never trigger update")) {
+                     "sliding_window with learning_period=0 must never trigger consolidate")) {
+            return false;
+        }
+
+        auto lpf_nonpos = adef::make_and_setup_type<adef::RealLearningPeriodFunction>(cfg_sliding, pm);
+        lpf_nonpos->record({ 0 }, "generation");
+        lpf_nonpos->consolidate();
+        lpf_nonpos->record({ -2 }, "generation");
+        lpf_nonpos->consolidate();
+        if (!require(approx_equal(lpf_nonpos->generate(), 0.0),
+                     "sliding_window with gen <= 0 must never trigger consolidate")) {
             return false;
         }
     }
@@ -311,54 +326,59 @@ bool test_sliding_window_median_function(const adef::PrototypeManager& pm)
         lpf->init(make_repos(101u));
 
         // Gen 1: warm-up (stays 0.5). Record 3 entries {0.1, 0.1, 0.1} (> storage_size=2 to prove
-        // eviction is by generation age, not scalar entry count).
-        lpf->record({ 1 }, "generation");
-        lpf->update();
+        // eviction is by generation age, not scalar entry count), then consolidate end of gen 1.
+        lpf->prepare();
         if (!require(approx_equal(lpf->generate(), 0.5), "Median SW gen 1 must stay at initial_value 0.5")) {
             return false;
         }
         lpf->record({ 0.1 }, "object");
         lpf->record({ 0.1 }, "object");
         lpf->record({ 0.1 }, "object");
+        lpf->record({ 1 }, "generation");
+        lpf->consolidate();
 
         // Gen 2: warm-up (stays 0.5). Empty generation (0 records).
-        lpf->record({ 2 }, "generation");
-        lpf->update();
+        lpf->prepare();
         if (!require(approx_equal(lpf->generate(), 0.5), "Median SW gen 2 must stay at initial_value 0.5")) {
             return false;
         }
+        lpf->record({ 2 }, "generation");
+        lpf->consolidate();
 
-        // Gen 3: warm-up (stays 0.5). Record 2 entries {0.9, 0.9}.
-        lpf->record({ 3 }, "generation");
-        lpf->update();
+        // Gen 3: warm-up (stays 0.5). Record 2 entries {0.9, 0.9}, then consolidate end of gen 3 (G = LP = 3).
+        lpf->prepare();
         if (!require(approx_equal(lpf->generate(), 0.5), "Median SW gen 3 must stay at initial_value 0.5")) {
             return false;
         }
         lpf->record({ 0.9 }, "object");
         lpf->record({ 0.9 }, "object");
+        lpf->record({ 3 }, "generation");
+        lpf->consolidate();
 
-        // Gen 4 (G = LP + 1 = 4): trailing window [1, 3] = {0.1, 0.1, 0.1, 0.9, 0.9} -> median 0.1.
-        // Empty generation 4 (0 records).
-        lpf->record({ 4 }, "generation");
-        lpf->update();
+        // Gen 4 (uses consolidated trailing window [1, 3] = {0.1, 0.1, 0.1, 0.9, 0.9} -> median 0.1).
+        lpf->prepare();
         if (!require(approx_equal(lpf->generate(), 0.1),
                      "Median SW gen 4 window [1,3] expected 0.1, got " + std::to_string(lpf->generate()))) {
             return false;
         }
 
-        // Clone mid-run after gen 4 to verify deep-copy isolation of generation-tagged buckets.
+        // Clone mid-run at gen 4 (active_generation = 4) to verify deep-copy isolation of generation-tagged buckets.
         auto lpf_clone = lpf->clone();
-        // Original records 0.3 in gen 4; clone leaves gen 4 empty.
+        // Original records {0.3, 0.3} in gen 4; clone leaves gen 4 empty.
+        lpf->record({ 0.3 }, "object");
         lpf->record({ 0.3 }, "object");
 
-        // Gen 5:
-        // - Clone window [2, 4] has gen 1 evicted across empty gens 2 & 4 -> {0.9, 0.9} -> median 0.9!
-        // - Original window [2, 4] has {0.9, 0.9, 0.3} -> median 0.9; wait: add another 0.3 to distinguish -> {0.3, 0.3, 0.9, 0.9} -> 0.6!
-        lpf->record({ 0.3 }, "object");
-        lpf->record({ 5 }, "generation");
-        lpf->update();
-        lpf_clone->record({ 5 }, "generation");
-        lpf_clone->update();
+        // End of Gen 4 consolidation (window [2, 4]):
+        // - Clone has gen 1 evicted across empty gens 2 & 4 -> {0.9, 0.9} -> median 0.9!
+        // - Original has {0.9, 0.9, 0.3, 0.3} -> median 0.6!
+        lpf->record({ 4 }, "generation");
+        lpf->consolidate();
+        lpf_clone->record({ 4 }, "generation");
+        lpf_clone->consolidate();
+
+        // Gen 5 pre-reproduction sees consolidated window [2, 4]
+        lpf->prepare();
+        lpf_clone->prepare();
         if (!require(approx_equal(lpf->generate(), 0.6) &&
                          approx_equal(lpf_clone->generate(), 0.9),
                      "Median SW gen 5 clone isolation or empty-gen eviction failed: orig=" +
@@ -367,26 +387,29 @@ bool test_sliding_window_median_function(const adef::PrototypeManager& pm)
             return false;
         }
 
-        // Gen 6 on clone (window [3, 5], gens 4 & 5 empty): gen 3 still alive -> 0.9
-        lpf_clone->record({ 6 }, "generation");
-        lpf_clone->update();
+        // Empty gen 5 on clone -> end of gen 5 consolidation (window [3, 5]): gen 3 still alive -> 0.9
+        lpf_clone->record({ 5 }, "generation");
+        lpf_clone->consolidate();
+        lpf_clone->prepare();
         if (!require(approx_equal(lpf_clone->generate(), 0.9),
                      "Median SW gen 6 clone window [3,5] expected 0.9")) {
             return false;
         }
 
-        // Gen 7 on clone (window [4, 6], gens 4, 5, 6 all empty): gen 3 evicted -> empty window preserves 0.9
-        lpf_clone->record({ 7 }, "generation");
-        lpf_clone->update();
+        // Empty gen 6 on clone -> end of gen 6 consolidation (window [4, 6]): gen 3 evicted -> empty window preserves 0.9
+        lpf_clone->record({ 6 }, "generation");
+        lpf_clone->consolidate();
+        lpf_clone->prepare();
         if (!require(approx_equal(lpf_clone->generate(), 0.9),
                      "Median SW gen 7 empty window [4,6] must preserve prior median 0.9")) {
             return false;
         }
 
-        // Record 0.25 in gen 7 -> Gen 8 (window [5, 7]): only 0.25 present (proves gen 1 & gen 3 truly evicted)
+        // Record 0.25 in gen 7 -> end of gen 7 consolidation (window [5, 7]): only 0.25 present (proves gen 1 & gen 3 truly evicted)
         lpf_clone->record({ 0.25 }, "object");
-        lpf_clone->record({ 8 }, "generation");
-        lpf_clone->update();
+        lpf_clone->record({ 7 }, "generation");
+        lpf_clone->consolidate();
+        lpf_clone->prepare();
         if (!require(approx_equal(lpf_clone->generate(), 0.25),
                      "Median SW gen 8 window [5,7] expected 0.25 after full prior eviction")) {
             return false;
@@ -406,26 +429,28 @@ bool test_sliding_window_median_function(const adef::PrototypeManager& pm)
             }
         })", "test_i34_sw_int_median.json");
         auto lpf = adef::make_and_setup_type<adef::IntegerLearningPeriodFunction>(cfg_int, pm);
-        lpf->record({ 1 }, "generation");
-        lpf->update();
+        lpf->prepare();
         if (!require(lpf->generate() == 5, "IntegerMedian SW LP=1 gen 1 must stay 5")) {
             return false;
         }
         lpf->record({ 20 }, "object");
-        lpf->record({ 2 }, "generation");
-        lpf->update();
+        lpf->record({ 1 }, "generation");
+        lpf->consolidate();
+        lpf->prepare();
         if (!require(lpf->generate() == 20, "IntegerMedian SW LP=1 gen 2 expected 20")) {
             return false;
         }
-        // Empty gen 2 -> gen 3 evicts gen 1, preserves 20
-        lpf->record({ 3 }, "generation");
-        lpf->update();
+        // Empty gen 2 -> end of gen 2 evicts gen 1, preserves 20 for gen 3
+        lpf->record({ 2 }, "generation");
+        lpf->consolidate();
+        lpf->prepare();
         if (!require(lpf->generate() == 20, "IntegerMedian SW LP=1 empty gen 3 must preserve 20")) {
             return false;
         }
         lpf->record({ 8 }, "object");
-        lpf->record({ 4 }, "generation");
-        lpf->update();
+        lpf->record({ 3 }, "generation");
+        lpf->consolidate();
+        lpf->prepare();
         if (!require(lpf->generate() == 8, "IntegerMedian SW LP=1 gen 4 expected 8")) {
             return false;
         }
@@ -441,11 +466,11 @@ bool test_sliding_window_median_function(const adef::PrototypeManager& pm)
             }
         })", "test_i34_sw_median_zero.json");
         auto lpf_zero = adef::make_and_setup_type<adef::RealLearningPeriodFunction>(cfg_zero, pm);
-        lpf_zero->record({ 1 }, "generation");
-        lpf_zero->update();
+        lpf_zero->prepare();
         lpf_zero->record({ 0.99 }, "object");
-        lpf_zero->record({ 2 }, "generation");
-        lpf_zero->update();
+        lpf_zero->record({ 1 }, "generation");
+        lpf_zero->consolidate();
+        lpf_zero->prepare();
         if (!require(approx_equal(lpf_zero->generate(), 0.42),
                      "Median SW storage_size=0 must safely preserve initial_value")) {
             return false;
@@ -472,52 +497,54 @@ bool test_sliding_window_weighted_average_function(const adef::PrototypeManager&
     lpf->init(make_repos(202u));
 
     // Gen 1: warm-up (stays 0.5). Record huge delta-f = 100.0 with CR = 0.1.
-    lpf->record({ 1 }, "generation");
-    lpf->update();
+    lpf->prepare();
     if (!require(approx_equal(lpf->generate(), 0.5), "WAF SW gen 1 must stay 0.5")) {
         return false;
     }
     lpf->record({ 0.1 }, make_individual(100.0), make_individual(0.0), "object");
+    lpf->record({ 1 }, "generation");
+    lpf->consolidate();
 
     // Gen 2: warm-up (stays 0.5). Empty generation.
-    lpf->record({ 2 }, "generation");
-    lpf->update();
+    lpf->prepare();
     if (!require(approx_equal(lpf->generate(), 0.5), "WAF SW gen 2 must stay 0.5")) {
         return false;
     }
+    lpf->record({ 2 }, "generation");
+    lpf->consolidate();
 
-    // Gen 3: warm-up (stays 0.5). Record delta-f = 100.0 with CR = 0.9.
-    lpf->record({ 3 }, "generation");
-    lpf->update();
+    // Gen 3: warm-up (stays 0.5). Record (0.9, df=100) and (0.9, df=300).
+    lpf->prepare();
     if (!require(approx_equal(lpf->generate(), 0.5), "WAF SW gen 3 must stay 0.5")) {
         return false;
     }
     lpf->record({ 0.9 }, make_individual(100.0), make_individual(0.0), "object");
-
-    // Gen 4: window [1, 3] = (0.1*100 + 0.9*100)/200 = 0.5 (actually use 0.2 in gen 1? Wait: test unequal weights!)
-    // Add one more record in gen 3 BEFORE gen 4? Already past gen 3; verify gen 4 = 0.5 first, then check gen 5!
-    // Better yet: add 0.9 with df=300 in gen 3 before gen 4 so gen 4 != 0.5!
     lpf->record({ 0.9 }, make_individual(300.0), make_individual(0.0), "object");
-    // Now gen 1 has (0.1, df=100), gen 3 has (0.9, df=100) and (0.9, df=300) => (10 + 360)/500 = 0.74!
-    lpf->record({ 4 }, "generation");
-    lpf->update();
+    // End of Gen 3 (G = LP = 3): window [1, 3] has (0.1, df=100), (0.9, df=100), (0.9, df=300) => (10 + 360)/500 = 0.74!
+    lpf->record({ 3 }, "generation");
+    lpf->consolidate();
+
+    // Gen 4 pre-reproduction observes consolidated window [1, 3] -> 0.74
+    lpf->prepare();
     if (!require(approx_equal(lpf->generate(), 0.74),
                  "WAF SW gen 4 window [1,3] expected 0.74, got " + std::to_string(lpf->generate()))) {
         return false;
     }
 
-    // Clone mid-window at gen 4
+    // Clone mid-window at gen 4 (active_generation = 4)
     auto lpf_clone = lpf->clone();
     // Original records (0.3, df=400) in gen 4; clone leaves gen 4 empty!
     lpf->record({ 0.3 }, make_individual(400.0), make_individual(0.0), "object");
 
-    // Gen 5 (window [2, 4]): gen 1 (0.1, df=100) is evicted across empty gen 2!
+    // End of Gen 4 consolidation (window [2, 4]): gen 1 (0.1, df=100) is evicted across empty gen 2!
     // - Clone has only gen 3 (0.9, df=400) => 0.9!
     // - Original has gen 3 (0.9, df=400) + gen 4 (0.3, df=400) => 0.6!
-    lpf->record({ 5 }, "generation");
-    lpf->update();
-    lpf_clone->record({ 5 }, "generation");
-    lpf_clone->update();
+    lpf->record({ 4 }, "generation");
+    lpf->consolidate();
+    lpf_clone->record({ 4 }, "generation");
+    lpf_clone->consolidate();
+    lpf->prepare();
+    lpf_clone->prepare();
     if (!require(approx_equal(lpf->generate(), 0.6) &&
                      approx_equal(lpf_clone->generate(), 0.9),
                  "WAF SW gen 5 eviction / clone isolation failed: orig=" +
@@ -526,29 +553,32 @@ bool test_sliding_window_weighted_average_function(const adef::PrototypeManager&
         return false;
     }
 
-    // Empty gens 5 & 6 on clone -> gen 7 window [4, 6] is empty => must preserve 0.9 (never collapse to 0.0)
+    // Empty gens 5 & 6 on clone -> end of gen 6 window [4, 6] is empty => must preserve 0.9 (never collapse to 0.0)
+    lpf_clone->record({ 5 }, "generation");
+    lpf_clone->consolidate();
     lpf_clone->record({ 6 }, "generation");
-    lpf_clone->update();
-    lpf_clone->record({ 7 }, "generation");
-    lpf_clone->update();
+    lpf_clone->consolidate();
+    lpf_clone->prepare();
     if (!require(approx_equal(lpf_clone->generate(), 0.9),
                  "WAF SW gen 7 empty window must preserve prior value 0.9")) {
         return false;
     }
 
-    // All-tie records in gen 7 (df = 0.0) -> gen 8 window [5, 7] still preserves 0.9
+    // All-tie records in gen 7 (df = 0.0) -> end of gen 7 window [5, 7] still preserves 0.9
     lpf_clone->record({ 0.1 }, make_individual(5.0), make_individual(5.0), "object");
-    lpf_clone->record({ 8 }, "generation");
-    lpf_clone->update();
+    lpf_clone->record({ 7 }, "generation");
+    lpf_clone->consolidate();
+    lpf_clone->prepare();
     if (!require(approx_equal(lpf_clone->generate(), 0.9),
                  "WAF SW gen 8 all-tie window must preserve prior value 0.9")) {
         return false;
     }
 
-    // Positive record (0.2, df=1.0) in gen 8 -> gen 9 window [6, 8] updates cleanly to 0.2
+    // Positive record (0.2, df=1.0) in gen 8 -> end of gen 8 window [6, 8] updates cleanly to 0.2
     lpf_clone->record({ 0.2 }, make_individual(1.0), make_individual(0.0), "object");
-    lpf_clone->record({ 9 }, "generation");
-    lpf_clone->update();
+    lpf_clone->record({ 8 }, "generation");
+    lpf_clone->consolidate();
+    lpf_clone->prepare();
     if (!require(approx_equal(lpf_clone->generate(), 0.2),
                  "WAF SW gen 9 expected 0.2 after full prior eviction")) {
         return false;
@@ -588,22 +618,22 @@ bool test_sliding_window_roulette_wheel_selection(const adef::PrototypeManager& 
     lpf_floor->init(make_repos(302u));
 
     // Gen 1 (warm-up): cand 0 wins 5/5, cand 1 loses 0/5
-    lpf_strict->record({ 1 }, "generation");
-    lpf_strict->update();
-    lpf_floor->record({ 1 }, "generation");
-    lpf_floor->update();
+    lpf_strict->prepare();
+    lpf_floor->prepare();
     for (int i = 0; i < 5; ++i) {
         lpf_strict->record({ 0 }, parent, win, "object");
         lpf_strict->record({ 1 }, parent, loss, "object");
         lpf_floor->record({ 0 }, parent, win, "object");
         lpf_floor->record({ 1 }, parent, loss, "object");
     }
+    lpf_strict->record({ 1 }, "generation");
+    lpf_strict->consolidate();
+    lpf_floor->record({ 1 }, "generation");
+    lpf_floor->consolidate();
 
     // Gen 2 (warm-up): empty generation (0 records) -> still uniform during warm-up!
-    lpf_strict->record({ 2 }, "generation");
-    lpf_strict->update();
-    lpf_floor->record({ 2 }, "generation");
-    lpf_floor->update();
+    lpf_strict->prepare();
+    lpf_floor->prepare();
     {
         int c0 = 0;
         for (int i = 0; i < 1000; ++i) {
@@ -616,24 +646,28 @@ bool test_sliding_window_roulette_wheel_selection(const adef::PrototypeManager& 
             return false;
         }
     }
+    lpf_strict->record({ 2 }, "generation");
+    lpf_strict->consolidate();
+    lpf_floor->record({ 2 }, "generation");
+    lpf_floor->consolidate();
 
-    // Gen 3 (warm-up): cand 0 loses 0/5, cand 1 wins 5/5
-    lpf_strict->record({ 3 }, "generation");
-    lpf_strict->update();
-    lpf_floor->record({ 3 }, "generation");
-    lpf_floor->update();
+    // Gen 3 (warm-up): cand 0 loses 0/5, cand 1 wins 5/5, then end of gen 3 consolidates window [1, 3]
+    lpf_strict->prepare();
+    lpf_floor->prepare();
     for (int i = 0; i < 5; ++i) {
         lpf_strict->record({ 0 }, parent, loss, "object");
         lpf_strict->record({ 1 }, parent, win, "object");
         lpf_floor->record({ 0 }, parent, loss, "object");
         lpf_floor->record({ 1 }, parent, win, "object");
     }
+    lpf_strict->record({ 3 }, "generation");
+    lpf_strict->consolidate();
+    lpf_floor->record({ 3 }, "generation");
+    lpf_floor->consolidate();
 
-    // Gen 4 (window [1, 3]): both candidates are 5/10 = 0.5 => ~50/50!
-    lpf_strict->record({ 4 }, "generation");
-    lpf_strict->update();
-    lpf_floor->record({ 4 }, "generation");
-    lpf_floor->update();
+    // Gen 4 (uses consolidated window [1, 3]): both candidates are 5/10 = 0.5 => ~50/50!
+    lpf_strict->prepare();
+    lpf_floor->prepare();
     {
         int c0 = 0;
         for (int i = 0; i < 2000; ++i) {
@@ -647,9 +681,9 @@ bool test_sliding_window_roulette_wheel_selection(const adef::PrototypeManager& 
         }
     }
 
-    // Mid-run clone isolation at gen 4:
+    // Mid-run clone isolation at gen 4 (active_generation = 4):
     // Clone lpf_strict mid-window, bind independent RNG via init(), record cand 0 wins in gen 4 on clone
-    // while leaving gen 4 empty on lpf_strict. At gen 5 (window [2, 4]):
+    // while leaving gen 4 empty on lpf_strict. At end of gen 4 (window [2, 4]):
     // - lpf_strict has only gen 3 (cand 0: 0/5, cand 1: 5/5) -> always selects 1
     // - lpf_mid_clone has gen 3 + gen 4 (cand 0: 5/10 = 0.5, cand 1: 5/5 = 1.0) -> P(0) = 1/3!
     auto lpf_mid_clone = lpf_strict->clone();
@@ -658,16 +692,19 @@ bool test_sliding_window_roulette_wheel_selection(const adef::PrototypeManager& 
         lpf_mid_clone->record({ 0 }, parent, win, "object");
     }
 
-    // Gen 4 empty on lpf_strict & lpf_floor -> Gen 5 (window [2, 4]): gen 1 evicted across empty gens 2 & 4!
+    // End of Gen 4 consolidation (window [2, 4]): gen 1 evicted across empty gens 2 & 4!
     // Remaining records (only gen 3): cand 0 = 0/5 = 0.0, cand 1 = 5/5 = 1.0.
     // - lpf_strict (eps=0.0): cand 0 must get 0/500 draws.
     // - lpf_floor (eps=0.1): P(0) = 0.1 / (0.1 + 1.1) = 1/12 ~= 8.33% (~333/4000).
-    lpf_strict->record({ 5 }, "generation");
-    lpf_strict->update();
-    lpf_mid_clone->record({ 5 }, "generation");
-    lpf_mid_clone->update();
-    lpf_floor->record({ 5 }, "generation");
-    lpf_floor->update();
+    lpf_strict->record({ 4 }, "generation");
+    lpf_strict->consolidate();
+    lpf_mid_clone->record({ 4 }, "generation");
+    lpf_mid_clone->consolidate();
+    lpf_floor->record({ 4 }, "generation");
+    lpf_floor->consolidate();
+    lpf_strict->prepare();
+    lpf_mid_clone->prepare();
+    lpf_floor->prepare();
     {
         for (int i = 0; i < 500; ++i) {
             if (!require(lpf_strict->generate() == 1,
@@ -702,15 +739,17 @@ bool test_sliding_window_roulette_wheel_selection(const adef::PrototypeManager& 
         }
     }
 
-    // Empty gens 5 & 6 -> Gen 7 (window [4, 6]): gen 3 evicted -> both candidates have 0 trials -> uniform ~50/50 (no NaN)
+    // Empty gens 5 & 6 -> end of gen 6 window [4, 6]: gen 3 evicted -> both candidates have 0 trials -> uniform ~50/50 (no NaN)
+    lpf_strict->record({ 5 }, "generation");
+    lpf_strict->consolidate();
     lpf_strict->record({ 6 }, "generation");
-    lpf_strict->update();
-    lpf_strict->record({ 7 }, "generation");
-    lpf_strict->update();
+    lpf_strict->consolidate();
+    lpf_floor->record({ 5 }, "generation");
+    lpf_floor->consolidate();
     lpf_floor->record({ 6 }, "generation");
-    lpf_floor->update();
-    lpf_floor->record({ 7 }, "generation");
-    lpf_floor->update();
+    lpf_floor->consolidate();
+    lpf_strict->prepare();
+    lpf_floor->prepare();
     {
         int strict_c0 = 0;
         int floor_c0 = 0;
@@ -738,18 +777,20 @@ bool test_sliding_window_roulette_wheel_selection(const adef::PrototypeManager& 
         run_a->init(make_repos(311u));
         run_b->init(make_repos(312u));
 
-        for (int gen = 1; gen <= 4; ++gen) {
+        for (int gen = 1; gen <= 3; ++gen) {
+            run_a->prepare();
+            run_b->prepare();
+            run_a->record({ 0 }, parent, win, "object");
+            run_a->record({ 1 }, parent, loss, "object");
+            run_b->record({ 0 }, parent, loss, "object");
+            run_b->record({ 1 }, parent, win, "object");
             run_a->record({ gen }, "generation");
-            run_a->update();
+            run_a->consolidate();
             run_b->record({ gen }, "generation");
-            run_b->update();
-            if (gen <= 3) {
-                run_a->record({ 0 }, parent, win, "object");
-                run_a->record({ 1 }, parent, loss, "object");
-                run_b->record({ 0 }, parent, loss, "object");
-                run_b->record({ 1 }, parent, win, "object");
-            }
+            run_b->consolidate();
         }
+        run_a->prepare();
+        run_b->prepare();
         for (int i = 0; i < 200; ++i) {
             if (!require(run_a->generate() == 0 && run_b->generate() == 1,
                          "RWS SW prototype clones must maintain fully isolated sliding-window state")) {
@@ -810,18 +851,20 @@ bool test_sade_2005_vs_sade_2009_update_cadence(const adef::PrototypeManager& pm
     cm_2009->init(repos_09);
 
     // With identical RNG seed (404u) and LP = 3:
-    // - Gens 1..3 (warm-up) and Gen 4 (first update over [1, 3]) must match bit-for-bit.
-    // - Gen 5: SaDE_2005 keeps gen 4's CRm while SaDE_2009 updates over [2, 4] => must diverge!
+    // - Gens 1..3 (warm-up) and Gen 4 (first consolidation at end of gen 3 over [1, 3]) must match bit-for-bit.
+    // - Gen 5: SaDE_2005 keeps gen 4's CRm while SaDE_2009 consolidated [2, 4] at end of gen 4 => must diverge!
     bool diverged_at_gen5 = false;
     for (unsigned int gen = 1; gen <= 5; ++gen) {
         repos_05->parameters()->store("generation", gen);
         repos_09->parameters()->store("generation", gen);
-        cm_2005->update_generation(repos_05);
-        cm_2009->update_generation(repos_09);
+        cm_2005->prepare_generation(repos_05);
+        cm_2009->prepare_generation(repos_09);
 
         for (std::size_t idx = 0; idx < 4; ++idx) {
             repos_05->parameters()->store("target_index", idx);
             repos_09->parameters()->store("target_index", idx);
+            cm_2005->prepare_individual(repos_05);
+            cm_2009->prepare_individual(repos_09);
             const double cr_05 = cm_2005->generate(repos_05);
             const double cr_09 = cm_2009->generate(repos_09);
             if (gen <= 4) {
@@ -836,6 +879,9 @@ bool test_sade_2005_vs_sade_2009_update_cadence(const adef::PrototypeManager& pm
             cm_2005->select(repos_05);
             cm_2009->select(repos_09);
         }
+
+        cm_2005->consolidate(repos_05);
+        cm_2009->consolidate(repos_09);
     }
 
     if (!require(diverged_at_gen5,
@@ -878,7 +924,7 @@ bool test_roulette_wheel_probability_floor(const adef::PrototypeManager& pm)
             fn->record({ 0 }, parent, loss);
             fn->record({ 1 }, parent, win);
         }
-        fn->update();
+        fn->consolidate();
 
         for (int i = 0; i < 1000; ++i) {
             if (!require(fn->generate() == 1,
@@ -909,7 +955,7 @@ bool test_roulette_wheel_probability_floor(const adef::PrototypeManager& pm)
             fn->record({ 0 }, parent, loss); // 0.0
             fn->record({ 1 }, parent, win);  // 1.0
         }
-        fn->update();
+        fn->consolidate();
 
         // P(0) = 0.01 / (0.01 + 1.01) = 1/102 ~= 0.009804; N=10000 => mean=98.04, stddev~=9.85; [40, 165] is >5.9 sigma
         constexpr int kDraws = 10000;
@@ -942,7 +988,7 @@ bool test_roulette_wheel_probability_floor(const adef::PrototypeManager& pm)
         // Candidate 1 has 1 win / 1 trial -> raw rate 1.0 -> pre-norm weight 1.25
         // Expected P(0) = 0.25 / 1.50 = 1/6; N=6000 => mean=1000, stddev~=28.87; [810, 1190] is +/-6.58 sigma
         fn->record({ 1 }, parent, win);
-        fn->update();
+        fn->consolidate();
 
         constexpr int kDraws = 6000;
         int count0 = 0;
@@ -962,7 +1008,7 @@ bool test_roulette_wheel_probability_floor(const adef::PrototypeManager& pm)
         }
 
         // All candidates have 0 trials after second update() -> both get 0.0 + 0.25 => uniform 50/50
-        fn->update();
+        fn->consolidate();
         int uniform_c0 = 0;
         for (int i = 0; i < 2000; ++i) {
             if (fn->generate() == 0) {
@@ -990,7 +1036,7 @@ bool test_roulette_wheel_probability_floor(const adef::PrototypeManager& pm)
 
         fn->record({ 0 }, make_individual(0.0), make_individual(5.0)); // -5.0 -> clamped to 0.0 + 0.5 = 0.5
         fn->record({ 1 }, make_individual(1.0), make_individual(0.0)); // +1.0 -> 1.0 + 0.5 = 1.5
-        fn->update();
+        fn->consolidate();
 
         // P(0) = 0.5 / 2.0 = 0.25; N=4000 => mean=1000, stddev~=27.39; [820, 1180] is +/-6.57 sigma
         int count0 = 0;
@@ -1031,7 +1077,7 @@ bool test_roulette_wheel_probability_floor(const adef::PrototypeManager& pm)
         fn->set_probability_floor(1e308);
         fn->record({ 0 }, make_individual(1e308), make_individual(0.0));
         fn->record({ 1 }, make_individual(0.0), make_individual(0.0));
-        fn->update();
+        fn->consolidate();
         // weights: (1 + 1) = 2 vs (0 + 1) = 1 => P(0) = 2/3, N=3000 => mean=2000, stddev~=25.8
         int huge_c0 = 0;
         for (int i = 0; i < 3000; ++i) {
@@ -1437,7 +1483,7 @@ bool test_flexible_control_range(const adef::PrototypeManager& pm)
         bool saw_above_one = false;
         for (int step = 0; step < 300; ++step) {
             repos->parameters()->store("target_index", std::size_t{ 0 });
-            cm->update_generation(repos);
+            cm->prepare_generation(repos);
             const double val = cm->generate(repos);
             if (!require(std::isfinite(val), "Unbounded Cauchy ControlMechanism produced non-finite value")) {
                 return false;
@@ -1481,7 +1527,7 @@ bool test_flexible_control_range(const adef::PrototypeManager& pm)
         bool saw_gt_one = false;
         for (int step = 0; step < 400; ++step) {
             repos2->parameters()->store("target_index", std::size_t{ 0 });
-            sade_cm->update_generation(repos2);
+            sade_cm->prepare_generation(repos2);
             const double val = sade_cm->generate(repos2);
             if (!require(std::isfinite(val) && val > 0.0 && val <= 2.0,
                          "SaDE (0.0, 2.0] ControlMechanism produced out-of-range value: " +

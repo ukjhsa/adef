@@ -19,7 +19,8 @@ class Individual;
 WeightedAverageFunction has the following feature:
 - generate(): return the weighted average.
 - record(): record values into the memory.
-- update(): update the weighted average value.
+- prepare(): do nothing.
+- consolidate(): update the weighted average value after a completed generation/period.
 
 ADEF supports many kinds of WeightedAverageFunction:
 - WeightedAverageFunction.
@@ -96,7 +97,7 @@ its configuration should be
 
     void evict_before_generation(int min_generation) override;
 
-    void update() override;
+    void consolidate() override;
 
     unsigned int number_of_parameters() const override;
 

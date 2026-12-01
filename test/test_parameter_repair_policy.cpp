@@ -101,10 +101,6 @@ public:
         return val;
     }
 
-    void update() override
-    {
-    }
-
     unsigned int number_of_parameters() const override
     {
         return 0;
@@ -750,7 +746,7 @@ bool test_repair_policy_generate_and_init_unified()
             return false;
         }
 
-        cm->update(repos);
+        cm->prepare(repos);
         const std::vector<double> expected_init{0.0, 0.25, 1.0, 0.0, 1.0};
         if (!require(captured_real->size() == expected_init.size() &&
                          captured_flags->size() == expected_init.size(),
@@ -767,7 +763,7 @@ bool test_repair_policy_generate_and_init_unified()
         const std::vector<double> expected_gen{0.0, 0.6, 1.0};
         for (std::size_t i = 0; i < expected_gen.size(); ++i) {
             if (i > 0) {
-                cm->update(repos);
+                cm->prepare(repos);
             }
             const double val = cm->generate(repos);
             if (!require(approx_equal(val, expected_gen[i]),
@@ -792,7 +788,7 @@ bool test_repair_policy_generate_and_init_unified()
         cm->init(repos);
         const std::vector<double> expected{0.0, 0.0, 42.5};
         for (std::size_t i = 0; i < expected.size(); ++i) {
-            cm->update(repos);
+            cm->prepare(repos);
             if (!require(approx_equal(cm->generate(repos), expected[i]),
                          "One-sided lower clamp mismatch at step " + std::to_string(i))) {
                 return false;
@@ -812,7 +808,7 @@ bool test_repair_policy_generate_and_init_unified()
         icm->init(repos);
         const std::vector<int> expected_int{-100, 5, 5};
         for (std::size_t i = 0; i < expected_int.size(); ++i) {
-            icm->update(repos);
+            icm->prepare(repos);
             if (!require(icm->generate(repos) == expected_int[i],
                          "One-sided upper int clamp mismatch at step " + std::to_string(i))) {
                 return false;
@@ -835,7 +831,7 @@ bool test_repair_policy_generate_and_init_unified()
             "test_i6_frac_plain.json");
         auto cm = adef::make_and_setup_type<adef::RealControlMechanism>(cfg, pm);
         cm->init(repos);
-        cm->update(repos);
+        cm->prepare(repos);
         if (!require(captured_real->size() == 3 &&
                          approx_equal((*captured_real)[0], 0.35) &&
                          approx_equal((*captured_real)[1], 0.25) &&
@@ -846,7 +842,7 @@ bool test_repair_policy_generate_and_init_unified()
         const std::vector<double> expected_gen{0.35, 0.25, 0.0, 0.65, 1.0};
         for (std::size_t i = 0; i < expected_gen.size(); ++i) {
             if (i > 0) {
-                cm->update(repos);
+                cm->prepare(repos);
             }
             if (!require(approx_equal(cm->generate(repos), expected_gen[i]),
                          "Declarative fractional repair mismatch in RealControlMechanism::generate() at step " +
@@ -869,7 +865,7 @@ bool test_repair_policy_generate_and_init_unified()
         ho_cm->init(repos);
         const std::vector<double> expected_ho{0.0, 0.75, 0.25};
         for (std::size_t i = 0; i < expected_ho.size(); ++i) {
-            ho_cm->update(repos);
+            ho_cm->prepare(repos);
             const double val = ho_cm->generate(repos);
             if (!require(approx_equal(val, expected_ho[i]) && val >= 0.0 && val < 1.0,
                          "Fractional repair on [0.0, 1.0) mismatch at step " + std::to_string(i))) {
@@ -891,9 +887,9 @@ bool test_repair_policy_generate_and_init_unified()
             "test_i6_sde_override.json");
         auto sde_clamp = adef::make_and_setup_type<adef::SdeFControlMechanism>(sde_clamp_cfg, pm);
         sde_clamp->init(repos);
-        sde_clamp->update(repos);
+        sde_clamp->prepare(repos);
         const double sde_v1 = sde_clamp->generate(repos);
-        sde_clamp->update(repos);
+        sde_clamp->prepare(repos);
         const double sde_v2 = sde_clamp->generate(repos);
         if (!require(approx_equal(sde_v1, 1.0) && approx_equal(sde_v2, 0.0) &&
                          sde_clamp->repair_policy() == adef::ParameterRepairPolicy::clamp(),
@@ -927,7 +923,7 @@ bool test_repair_policy_generate_and_init_unified()
             "test_i6_reflect_real.json");
         auto cm = adef::make_and_setup_type<adef::RealControlMechanism>(cfg, pm);
         cm->init(repos);
-        cm->update(repos);
+        cm->prepare(repos);
         if (!require(captured_real->size() == 3 &&
                          approx_equal((*captured_real)[0], 0.75) &&
                          approx_equal((*captured_real)[1], 0.25) &&
@@ -939,7 +935,7 @@ bool test_repair_policy_generate_and_init_unified()
         const std::vector<double> expected_exact{0.75, 0.25, 0.75, 0.25, 0.0, 1.0, 1.0, 0.5};
         for (std::size_t i = 0; i < expected_exact.size(); ++i) {
             if (i > 0) {
-                cm->update(repos);
+                cm->prepare(repos);
             }
             const double v = cm->generate(repos);
             if (!require(approx_equal(v, expected_exact[i]),
@@ -949,7 +945,7 @@ bool test_repair_policy_generate_and_init_unified()
         }
         // Extreme values 1e100, -1e100 must terminate in O(1) and stay strictly in [0, 1]
         for (int k = 0; k < 2; ++k) {
-            cm->update(repos);
+            cm->prepare(repos);
             const double v = cm->generate(repos);
             if (!require(std::isfinite(v) && v >= 0.0 && v <= 1.0,
                          "Reflect on extreme double value must stay finite and in [0, 1]")) {
@@ -1031,7 +1027,7 @@ bool test_repair_policy_generate_and_init_unified()
             icm->init(repos);
             const std::vector<int> expected_ints{2, 5, 4, 1, 2, 4, 1, 2, 5, 3};
             for (std::size_t i = 0; i < expected_ints.size(); ++i) {
-                icm->update(repos);
+                icm->prepare(repos);
                 const int got = icm->generate(repos);
                 if (!require(got == expected_ints[i],
                              "Integer reflect mismatch at step " + std::to_string(i) + ": got " + std::to_string(got))) {
@@ -1079,7 +1075,7 @@ bool test_repair_policy_generate_and_init_unified()
             "test_i6_jade_cm.json");
         auto cm = adef::make_and_setup_type<adef::RealControlMechanism>(cfg, pm);
         cm->init(repos);
-        cm->update(repos);
+        cm->prepare(repos);
         if (!require(captured_real->size() == 2 &&
                          approx_equal((*captured_real)[0], 1.0) &&
                          approx_equal((*captured_real)[1], 0.45),
@@ -1089,7 +1085,7 @@ bool test_repair_policy_generate_and_init_unified()
         const std::vector<double> expected_jade{1.0, 0.35, 1.0};
         for (std::size_t i = 0; i < expected_jade.size(); ++i) {
             if (i > 0) {
-                cm->update(repos);
+                cm->prepare(repos);
             }
             const double val = cm->generate(repos);
             if (!require(approx_equal(val, expected_jade[i]) && val > 0.0 && val <= 1.0,
@@ -1109,7 +1105,7 @@ bool test_repair_policy_generate_and_init_unified()
             "test_i6_jade_ind.json");
         auto ind_cm = adef::make_and_setup_type<adef::RealIndirectControlMechanism>(ind_cfg, pm);
         ind_cm->init(repos);
-        ind_cm->update(repos);
+        ind_cm->prepare(repos);
         if (!require(captured_real->size() == 2 &&
                          approx_equal((*captured_real)[0], 1.0) &&
                          approx_equal((*captured_real)[1], 0.45),
@@ -1118,7 +1114,7 @@ bool test_repair_policy_generate_and_init_unified()
         }
         for (std::size_t i = 0; i < expected_jade.size(); ++i) {
             if (i > 0) {
-                ind_cm->update(repos);
+                ind_cm->prepare(repos);
             }
             const double val = ind_cm->generate(repos);
             if (!require(approx_equal(val, expected_jade[i]),
@@ -1147,7 +1143,7 @@ bool test_repair_policy_generate_and_init_unified()
         bool saw_clamped_one = false;
         bool saw_interior = false;
         for (int i = 0; i < 300; ++i) {
-            stoch_cm->update_generation(stoch_repos);
+            stoch_cm->prepare_generation(stoch_repos);
             const double f = stoch_cm->generate(stoch_repos);
             if (!require(std::isfinite(f) && f > 0.0 && f <= 1.0,
                          "Stochastic JADE Cauchy value violated (0.0, 1.0]: " + std::to_string(f))) {
@@ -1177,7 +1173,7 @@ bool test_repair_policy_generate_and_init_unified()
             "test_i6_cap_gen.json");
         auto bad_cm = adef::make_and_setup_type<adef::RealControlMechanism>(always_bad_cfg, pm);
         bad_cm->init(repos);
-        bad_cm->update(repos);
+        bad_cm->prepare(repos);
         if (!expect_throws<std::runtime_error>(
                 [&]() { (void)bad_cm->generate(repos); },
                 "ControlMechanism::generate() must throw std::runtime_error instead of looping infinitely")) {
@@ -1193,7 +1189,7 @@ bool test_repair_policy_generate_and_init_unified()
             "test_i6_cap_ind_gen.json");
         auto bad_ind = adef::make_and_setup_type<adef::RealIndirectControlMechanism>(always_bad_ind_cfg, pm);
         bad_ind->init(repos);
-        bad_ind->update(repos);
+        bad_ind->prepare(repos);
         if (!expect_throws<std::runtime_error>(
                 [&]() { (void)bad_ind->generate(repos); },
                 "IndirectControlMechanism::generate() must throw std::runtime_error instead of looping infinitely")) {
@@ -1210,7 +1206,7 @@ bool test_repair_policy_generate_and_init_unified()
             "test_i6_cap_asym.json");
         auto bad_asym = adef::make_and_setup_type<adef::RealControlMechanism>(always_low_cfg, pm);
         bad_asym->init(repos);
-        bad_asym->update(repos);
+        bad_asym->prepare(repos);
         if (!expect_throws<std::runtime_error>(
                 [&]() { (void)bad_asym->generate(repos); },
                 "Asymmetric resample side must throw std::runtime_error on retry cap exhaustion")) {
@@ -1256,7 +1252,7 @@ bool test_non_finite_handling()
             "test_i6_nan_resample_ok.json");
         auto cm = adef::make_and_setup_type<adef::RealControlMechanism>(cfg, pm);
         cm->init(repos);
-        cm->update(repos);
+        cm->prepare(repos);
         if (!require(approx_equal(cm->generate(repos), 0.42),
                      "Resample policy must reject NaN/+Inf/-Inf and return subsequent finite valid 0.42")) {
             return false;
@@ -1272,7 +1268,7 @@ bool test_non_finite_handling()
             "test_i6_nan_resample_cap.json");
         auto bad_cm = adef::make_and_setup_type<adef::RealControlMechanism>(bad_cfg, pm);
         bad_cm->init(repos);
-        bad_cm->update(repos);
+        bad_cm->prepare(repos);
         if (!expect_throws<std::runtime_error>(
                 [&]() { (void)bad_cm->generate(repos); },
                 "Always-NaN generator under unbounded resample must throw std::runtime_error")) {
@@ -1306,7 +1302,7 @@ bool test_non_finite_handling()
                 "test_i6_nf_gen_" + std::to_string(pi) + "_" + fn_name + ".json");
             auto gen_cm = adef::make_and_setup_type<adef::RealControlMechanism>(gen_cfg, pm);
             gen_cm->init(repos);
-            gen_cm->update(repos);
+            gen_cm->prepare(repos);
             if (!expect_throws<std::runtime_error>(
                     [&]() { (void)gen_cm->generate(repos); },
                     "Non-finite " + fn_name + " in generate() must fail fast for " + pol_entry.first)) {
@@ -1391,7 +1387,7 @@ bool test_determinism_clone_isolation_and_sde_example()
         std::vector<double> seq_a;
         std::vector<double> seq_b;
         for (int gen = 0; gen < 5; ++gen) {
-            clone_a->update_generation(repos_a);
+            clone_a->prepare_generation(repos_a);
             for (std::size_t idx = 0; idx < 4; ++idx) {
                 repos_a->parameters()->store("target_index", idx);
                 const double val = clone_a->generate(repos_a);
@@ -1403,7 +1399,7 @@ bool test_determinism_clone_isolation_and_sde_example()
             }
         }
         for (int gen = 0; gen < 5; ++gen) {
-            clone_b->update_generation(repos_b);
+            clone_b->prepare_generation(repos_b);
             for (std::size_t idx = 0; idx < 4; ++idx) {
                 repos_b->parameters()->store("target_index", idx);
                 seq_b.push_back(clone_b->generate(repos_b));

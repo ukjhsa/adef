@@ -37,14 +37,14 @@ JdeCrFunction::Object JdeCrFunction::generate()
     }
 }
 
-void JdeCrFunction::update()
+void JdeCrFunction::prepare()
 {
     auto object = get_function("object");
-    object->update();
+    object->prepare();
     object_ = object->generate();
 
     auto tau = get_function("tau");
-    tau->update();
+    tau->prepare();
     tau_ = tau->generate();
 }
 

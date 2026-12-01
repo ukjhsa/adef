@@ -21,7 +21,8 @@ that can be changed by recording another object.
 VariableFunction has the following feature:
 - generate(): return the object.
 - record(): replace the object.
-- update(): do nothing.
+- prepare(): do nothing.
+- consolidate(): do nothing.
 
 Now ADEF support many kinds of VariableFunction:
 - ::IntegerVariableFunction.
@@ -142,8 +143,17 @@ its configuration should be
         return record(params, name);
     }
 
-    void update() override
+    void for_each_controlled_function(
+        const std::function<void(BaseFunction::BaseFunctionPtr)>& func) const override
     {
+        BaseFunction::for_each_controlled_function(func);
+        if constexpr (is_shared_ptr<Object>::value) {
+            if constexpr (std::is_convertible_v<typename Object::element_type*, BaseFunction*>) {
+                if (object_.object) {
+                    func(object_.object);
+                }
+            }
+        }
     }
 
     unsigned int number_of_parameters() const override

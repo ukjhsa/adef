@@ -3,6 +3,7 @@
 
 #include <cstddef>
 #include <stdexcept>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 #include "ControlMechanism.h"
@@ -29,13 +30,17 @@ The difference between this and ControlMechanism:
 - generate(): the function is obtained by contained ControlMechanism.
 - select(): in addition to function,
             it calls select() of contained ControlMechanism.
-- update(): in addition to function,
-            it calls update() of contained ControlMechanism.
+- prepare() / prepare_generation() / prepare_individual(): coordinates
+            pre-reproduction preparation with the contained ControlMechanism
+            and prepares the selected leaf function.
+- consolidate(): consolidates all managed/active leaf functions with any outer
+            post-selection ControlUpdates and then consolidates the contained
+            ControlMechanism.
 
 @par Requirement
 Take out parameters from Parameters:
 - type @c std::size_t and name "target_index" in
-generate(), and update().
+generate(), select(), prepare(), and prepare_individual().
 .
 
 Now ADEF support many kinds of IndirectControlMechanism:
@@ -223,66 +228,102 @@ its configuration should be
         cm_->select(repos);
     }
 
-    void update(std::shared_ptr<Repository> repos) override
+    void prepare(std::shared_ptr<Repository> repos) override
     {
         if (!cm_) {
             return;
         }
-        cm_->update(repos);
+        cm_->prepare(repos);
 
         auto index = repos->parameters()->take_out<std::size_t>("target_index");
-        auto leaf = cm_->generate(repos);
-        if (leaf) {
-            for (auto& update : updates_) {
-                if (update) {
-                    update->update(repos, parameter_, leaf);
-                }
-            }
-
-            leaf->update();
-        }
+        this->prepare_function(repos, cm_->generate(repos));
         if (parameter_) {
             parameter_->reset_already_generated(index);
         }
     }
 
-    void update_generation(std::shared_ptr<Repository> repos) override
+    void prepare_generation(std::shared_ptr<Repository> repos) override
     {
         if (cm_) {
-            cm_->update_generation(repos);
+            cm_->prepare_generation(repos);
         }
-        if (parameter_ && !this->has_individual_updates()) {
+        if (parameter_ && !this->has_pre_reproduction_individual_updates()) {
             parameter_->reset_all_already_generated();
         }
     }
 
-    void update_individual(std::shared_ptr<Repository> repos) override
+    void prepare_individual(std::shared_ptr<Repository> repos) override
     {
         if (!cm_) {
             return;
         }
 
         auto index = repos->parameters()->take_out<std::size_t>("target_index");
-        const bool outer_has_individual = this->has_individual_updates();
+        const bool outer_has_individual = this->has_pre_reproduction_individual_updates();
         if (!outer_has_individual && parameter_ && parameter_->is_already_generated(index)) {
             return;
         }
 
-        cm_->update_individual(repos);
+        cm_->prepare_individual(repos);
 
-        auto leaf = cm_->generate(repos);
-        if (leaf) {
-            for (auto& update : updates_) {
-                if (update) {
-                    update->update(repos, parameter_, leaf);
-                }
-            }
-
-            leaf->update();
-        }
+        this->prepare_function(repos, cm_->generate(repos));
         if (outer_has_individual && parameter_) {
             parameter_->reset_already_generated(index);
         }
+    }
+
+    void consolidate(std::shared_ptr<Repository> repos) override
+    {
+        if (!cm_) {
+            return;
+        }
+
+        std::vector<std::shared_ptr<BaseFunction>> unique_leaves;
+        std::unordered_set<const BaseFunction*> seen_leaves;
+        constexpr std::size_t kHashThreshold = 16;
+        auto add_unique_leaf = [&](const auto& leaf) {
+            if (!leaf) {
+                return;
+            }
+            const BaseFunction* raw = leaf.get();
+            if (!seen_leaves.empty()) {
+                if (!seen_leaves.insert(raw).second) {
+                    return;
+                }
+            }
+            else {
+                for (const auto& existing : unique_leaves) {
+                    if (existing.get() == raw) {
+                        return;
+                    }
+                }
+                if (unique_leaves.size() >= kHashThreshold) {
+                    seen_leaves.reserve(unique_leaves.size() * 2);
+                    for (const auto& existing : unique_leaves) {
+                        seen_leaves.insert(existing.get());
+                    }
+                    seen_leaves.insert(raw);
+                }
+            }
+            unique_leaves.push_back(leaf);
+        };
+
+        cm_->for_each_controlled_function(
+            [&](std::shared_ptr<BaseFunction> leaf) {
+                add_unique_leaf(leaf);
+            });
+        cm_->for_each_generated_object(
+            [&](const std::shared_ptr<Function<Object>>& leaf) {
+                add_unique_leaf(leaf);
+            });
+
+        const bool has_post = this->has_post_selection_updates();
+        auto update_param = has_post ? this->resolve_consolidate_parameter() : nullptr;
+        for (const auto& leaf : unique_leaves) {
+            this->consolidate_function(repos, leaf, has_post, update_param);
+        }
+
+        cm_->consolidate(repos);
     }
 
 private:

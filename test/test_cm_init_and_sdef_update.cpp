@@ -130,10 +130,6 @@ public:
         return record(params, name);
     }
 
-    void update() override
-    {
-    }
-
     unsigned int number_of_parameters() const override
     {
         return num_params_;
@@ -314,7 +310,7 @@ bool test_init_propagation(const adef::PrototypeManager& pm)
     if (!require(f_cm != nullptr, "Expected F ControlMechanism in Parameters")) {
         return false;
     }
-    f_cm->update(repos);
+    f_cm->prepare(repos);
     const double f_val = f_cm->generate(repos);
     if (!require(std::isfinite(f_val) && f_val >= 0.0 && f_val <= 1.0,
                  "Expected finite F in [0, 1] after IndirectControlMechanism init")) {
@@ -350,7 +346,7 @@ bool test_init_propagation(const adef::PrototypeManager& pm)
     if (!require(cr_cm != nullptr, "Expected CR ControlMechanism in Parameters")) {
         return false;
     }
-    cr_cm->update(repos);
+    cr_cm->prepare(repos);
     const double cr_val = cr_cm->generate(repos);
     if (!require(std::isfinite(cr_val) && cr_val >= 0.0 && cr_val <= 1.0,
                  "Expected finite CR in [0, 1] after DECrossover init")) {
@@ -369,7 +365,7 @@ bool test_init_propagation(const adef::PrototypeManager& pm)
     auto const_ctrl = adef::make_and_setup_type<adef::RealControlConstantFunction>(const_ctrl_cfg, pm);
     const_ctrl->init(repos);
     auto inner_from_const = const_ctrl->generate();
-    inner_from_const->update();
+    inner_from_const->prepare();
     if (!require(std::isfinite(inner_from_const->generate()),
                  "Expected RealControlConstantFunction child to receive Random via init")) {
         return false;
@@ -386,7 +382,7 @@ bool test_init_propagation(const adef::PrototypeManager& pm)
     auto var_ctrl = adef::make_and_setup_type<adef::RealControlVariableFunction>(var_ctrl_cfg, pm);
     var_ctrl->init(repos);
     auto inner_from_var = var_ctrl->generate();
-    inner_from_var->update();
+    inner_from_var->prepare();
     if (!require(std::isfinite(inner_from_var->generate()),
                  "Expected RealControlVariableFunction child to receive Random via init")) {
         return false;
@@ -405,7 +401,7 @@ bool test_init_propagation(const adef::PrototypeManager& pm)
     auto rnd_ctrl = adef::make_and_setup_type<adef::RealControlRandomSelectionFunction>(rnd_ctrl_cfg, pm);
     rnd_ctrl->init(repos);
     auto inner_from_rnd = rnd_ctrl->generate();
-    inner_from_rnd->update();
+    inner_from_rnd->prepare();
     if (!require(std::isfinite(inner_from_rnd->generate()),
                  "Expected RealControlRandomSelectionFunction child to receive Random via init")) {
         return false;
@@ -443,7 +439,7 @@ bool test_init_propagation(const adef::PrototypeManager& pm)
 
     auto sde_cm = adef::make_and_setup_type<adef::SdeFControlMechanism>(sde_cfg, pm);
     sde_cm->init(repos);
-    sde_cm->update(repos);
+    sde_cm->prepare(repos);
     const double sde_val = sde_cm->generate(repos);
     if (!require(std::isfinite(sde_val) && sde_val >= 0.0 && sde_val <= 1.0,
                  "Expected finite SDE F in [0, 1] after deferred initial_value and recursive init")) {
@@ -549,13 +545,13 @@ bool test_deferred_parameter_initial_value(const adef::PrototypeManager& pm)
     repos_a->set_random(make_random(123, pm, "cp_a"));
     repos_a->parameters()->store("target_index", std::size_t{0});
     single_a->init(repos_a);
-    single_a->update(repos_a);
+    single_a->prepare(repos_a);
 
     auto repos_b = std::make_shared<TestRepository>();
     repos_b->set_random(make_random(123, pm, "cp_b"));
     repos_b->parameters()->store("target_index", std::size_t{0});
     single_b->init(repos_b);
-    single_b->update(repos_b);
+    single_b->prepare(repos_b);
 
     if (!require(single_values_a->size() == 1 && single_values_b->size() == 1 &&
                      std::isfinite((*single_values_a)[0]) &&
@@ -603,13 +599,13 @@ bool test_deferred_parameter_initial_value(const adef::PrototypeManager& pm)
     repos_ma->set_random(make_random(321, pm, "mcp_a"));
     repos_ma->parameters()->store("target_index", std::size_t{0});
     multi_a->init(repos_ma);
-    multi_a->update(repos_ma);
+    multi_a->prepare(repos_ma);
 
     auto repos_mb = std::make_shared<TestRepository>();
     repos_mb->set_random(make_random(321, pm, "mcp_b"));
     repos_mb->parameters()->store("target_index", std::size_t{0});
     multi_b->init(repos_mb);
-    multi_b->update(repos_mb);
+    multi_b->prepare(repos_mb);
 
     if (!require(multi_values_a->size() == 5 && multi_values_b->size() == 5,
                  "Expected 5 initialized values from RealMultipleControlParameter through ControlMechanism")) {

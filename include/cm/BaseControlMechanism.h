@@ -32,29 +32,37 @@ public:
 */
     virtual void init(std::shared_ptr<Repository> repos) = 0;
 /**
-@brief Update internal states by the relation between parent and offspring.
+@brief Perform standalone pre-reproduction preparation for the current target_index.
+*/
+    virtual void prepare(std::shared_ptr<Repository> repos) = 0;
+/**
+@brief Perform pre-reproduction generation-level preparation once before the
+per-individual reproduction loop.
+*/
+    virtual void prepare_generation(std::shared_ptr<Repository> /*repos*/)
+    {
+    }
+/**
+@brief Perform pre-reproduction individual-level preparation inside the
+per-individual reproduction loop before generate().
+
+Defaults to forwarding to prepare() for direct custom subclasses of
+BaseControlMechanism that do not override the two-tier preparation lifecycle.
+*/
+    virtual void prepare_individual(std::shared_ptr<Repository> repos)
+    {
+        prepare(repos);
+    }
+/**
+@brief Record parent-offspring feedback for the current individual during
+environmental selection.
 */
     virtual void select(std::shared_ptr<Repository> repos) = 0;
 /**
-@brief Update the internal states by the current state.
+@brief Perform post-selection feedback consolidation once after all select()
+calls for a completed generation have finished.
 */
-    virtual void update(std::shared_ptr<Repository> repos) = 0;
-/**
-@brief Perform generation-level updates before the per-individual loop.
-*/
-    virtual void update_generation(std::shared_ptr<Repository> /*repos*/)
-    {
-    }
-/**
-@brief Perform individual-level updates inside the per-individual loop.
-
-Defaults to forwarding to update() for backward compatibility with custom
-subclasses that do not override the two-tier lifecycle.
-*/
-    virtual void update_individual(std::shared_ptr<Repository> repos)
-    {
-        update(repos);
-    }
+    virtual void consolidate(std::shared_ptr<Repository> repos) = 0;
 
 private:
 
