@@ -18,9 +18,10 @@ class BaseControlMechanism;
 /**
 @brief DEMutation mutate according to the DE algorithm.
 
-mutate() calls ControlMechanism::update_generation(),
-ControlMechanism::update_individual(), and ControlMechanism::generate() of
-the parameter @em F.
+mutate() calls ControlMechanism::prepare_generation(),
+ControlMechanism::prepare_individual(), and ControlMechanism::generate() of
+the parameter @em F. init() registers @em F with Repository for post-selection
+feedback consolidation.
 
 @par The configuration
 DEMutation has extra configurations:

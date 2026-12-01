@@ -27,8 +27,9 @@ the method of roulette wheel selection.
 RouletteWheelSelectionFunction has the following feature:
 - generate(): select the object according to
               the method of roulette wheel selection.
-- record(): change scores.
-- update(): update scores.
+- record(): record trial scores.
+- prepare(): do nothing.
+- consolidate(): update candidate scores after a completed generation/period.
 
 ADEF supports many kinds of RouletteWheelSelectionFunction:
 - ::IntegerRouletteWheelSelectionFunction.
@@ -361,7 +362,7 @@ its configuration should be
         }
     }
 
-    void update() override
+    void consolidate() override
     {
         if (generation_window_mode_) {
             for (auto& valued_object : valued_objects_) {
@@ -391,6 +392,21 @@ its configuration should be
             }
             // clear
             valued_object.scores_.clear();
+        }
+    }
+
+    void for_each_controlled_function(
+        const std::function<void(BaseFunction::BaseFunctionPtr)>& func) const override
+    {
+        BaseFunction::for_each_controlled_function(func);
+        if constexpr (is_shared_ptr<Object>::value) {
+            if constexpr (std::is_convertible_v<typename Object::element_type*, BaseFunction*>) {
+                for (const auto& valued_object : valued_objects_) {
+                    if (valued_object.object_.object) {
+                        func(valued_object.object_.object);
+                    }
+                }
+            }
         }
     }
 

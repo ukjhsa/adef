@@ -1,6 +1,7 @@
 #ifndef BASE_FUNCTION_H
 #define BASE_FUNCTION_H
 
+#include <functional>
 #include <memory>
 #include <vector>
 #include <string>
@@ -64,14 +65,34 @@ public:
                         std::shared_ptr<const Individual> offspring,
                         const std::string& name = "") = 0;
 /**
-@brief Update internal states of the given formula.
+@brief Perform pre-reproduction preparation of internal states before generate().
 
-Update states in order to the next call for generate().
+Defaults to propagating prepare() to all child components in functions_.
+Composite formula/distribution functions override this to prepare child
+components and synchronize their inputs before generate() is called.
+Feedback-driven leaf functions perform no work in prepare().
 */
-    virtual void update() = 0;
+    virtual void prepare();
+/**
+@brief Perform post-selection feedback consolidation after a completed generation.
+
+Defaults to propagating consolidate() to all child components in functions_.
+Feedback-driven and period-gating functions override this to consolidate
+recorded parent-offspring outcomes and advance per-generation state.
+*/
+    virtual void consolidate();
+/**
+@brief Invoke @a func for each BaseFunction held as a controlled object within
+this function subtree (e.g., candidate leaf functions stored inside a
+ControlFunction-valued RouletteWheelSelectionFunction or RandomSelectionFunction).
+
+Defaults to propagating recursively through child components in functions_.
+*/
+    virtual void for_each_controlled_function(
+        const std::function<void(BaseFunctionPtr)>& func) const;
 /**
 @brief Configure whether this function retains generation-tagged sliding-window
-memory across update() calls instead of clearing memory on update().
+memory across consolidate() calls instead of clearing memory on consolidate().
 
 Defaults to a no-op for functions without generation-window memory.
 */

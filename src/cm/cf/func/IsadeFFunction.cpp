@@ -72,26 +72,26 @@ IsadeFFunction::Object IsadeFFunction::generate()
     }
 }
 
-void IsadeFFunction::update()
+void IsadeFFunction::prepare()
 {
     auto object = get_function("object");
-    object->update();
+    object->prepare();
     object_ = object->generate();
 
     auto min = get_function("min");
-    min->update();
+    min->prepare();
     min_ = min->generate();
 
     auto average = get_function("average");
-    average->update();
+    average->prepare();
     average_ = average->generate();
 
     auto current = get_function("current");
-    current->update();
+    current->prepare();
     current_ = current->generate();
 
     auto tau = get_function("tau");
-    tau->update();
+    tau->prepare();
     tau_ = tau->generate();
 }
 

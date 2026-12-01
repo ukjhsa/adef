@@ -16,9 +16,10 @@ class BaseControlMechanism;
 /**
 @brief DECrossover controls the crossover flow according to the DE algorithm.
 
-crossover() calls ControlMechanism::update_generation(),
-ControlMechanism::update_individual(), and ControlMechanism::generate() of
-the parameter @em CR.
+crossover() calls ControlMechanism::prepare_generation(),
+ControlMechanism::prepare_individual(), and ControlMechanism::generate() of
+the parameter @em CR. init() registers @em CR with Repository for post-selection
+feedback consolidation.
 
 @par The configuration
 DECrossover has extra configurations:

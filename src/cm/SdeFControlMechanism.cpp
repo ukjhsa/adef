@@ -80,7 +80,7 @@ SdeFControlMechanism::SdeFControlMechanism(const SdeFControlMechanism& rhs) :
     parent_parameter_snapshot_(rhs.parent_parameter_snapshot_
         ? rhs.parent_parameter_snapshot_->clone()
         : nullptr),
-    snapshot_updated_indices_(rhs.snapshot_updated_indices_)
+    snapshot_prepared_indices_(rhs.snapshot_prepared_indices_)
 {
 }
 
@@ -95,35 +95,35 @@ ParameterRepairPolicy SdeFControlMechanism::default_repair_policy() const noexce
     return ParameterRepairPolicy::fractional();
 }
 
-void SdeFControlMechanism::update(std::shared_ptr<Repository> repos)
+void SdeFControlMechanism::prepare(std::shared_ptr<Repository> repos)
 {
     std::size_t index = 0;
     const bool track_index = static_cast<bool>(parameter_);
     if (track_index) {
         index = repos->parameters()->take_out<std::size_t>("target_index");
         if (!parent_parameter_snapshot_ ||
-            snapshot_updated_indices_.find(index) != snapshot_updated_indices_.end()) {
+            snapshot_prepared_indices_.find(index) != snapshot_prepared_indices_.end()) {
             refresh_parent_parameter_snapshot();
         }
     }
-    ControlMechanism<double>::update(repos);
+    ControlMechanism<double>::prepare(repos);
     if (track_index) {
-        snapshot_updated_indices_.insert(index);
+        snapshot_prepared_indices_.insert(index);
     }
 }
 
-void SdeFControlMechanism::update_generation(std::shared_ptr<Repository> repos)
+void SdeFControlMechanism::prepare_generation(std::shared_ptr<Repository> repos)
 {
     refresh_parent_parameter_snapshot();
-    ControlMechanism<double>::update_generation(repos);
+    ControlMechanism<double>::prepare_generation(repos);
 }
 
-void SdeFControlMechanism::update_individual(std::shared_ptr<Repository> repos)
+void SdeFControlMechanism::prepare_individual(std::shared_ptr<Repository> repos)
 {
     if (!parent_parameter_snapshot_ && parameter_) {
         refresh_parent_parameter_snapshot();
     }
-    ControlMechanism<double>::update_individual(repos);
+    ControlMechanism<double>::prepare_individual(repos);
 }
 
 std::shared_ptr<BaseControlParameter> SdeFControlMechanism::resolve_update_parameter() const
@@ -135,7 +135,7 @@ void SdeFControlMechanism::refresh_parent_parameter_snapshot()
 {
     if (!parameter_) {
         parent_parameter_snapshot_.reset();
-        snapshot_updated_indices_.clear();
+        snapshot_prepared_indices_.clear();
         return;
     }
 
@@ -146,7 +146,7 @@ void SdeFControlMechanism::refresh_parent_parameter_snapshot()
         parent_parameter_snapshot_ = snapshot;
     }
     snapshot->capture(*parameter_);
-    snapshot_updated_indices_.clear();
+    snapshot_prepared_indices_.clear();
 }
 
 }

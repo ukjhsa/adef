@@ -2,6 +2,7 @@
 #define CONTROL_MECHANISM_H
 
 #include <cstddef>
+#include <functional>
 #include <stdexcept>
 #include <utility>
 #include <vector>
@@ -25,15 +26,20 @@ namespace adef {
 @brief ControlMechanism represents the mechanism of adjusting the object.
 @tparam T The type of the object.
 
-ControlMechanism defines interfaces to adjust the object:
+ControlMechanism defines interfaces to adjust the object across two explicit
+update phases:
+- prepare_generation() / prepare_individual() / prepare(): pre-reproduction
+  preparation before parameter generation in generation G (G >= 1).
 - generate(): generate the new object by the given mechanism.
-- select(): update internal states by the relation between parent and offspring.
-- update(): update internal states by the current state.
+- select(): record parent-offspring feedback during environmental selection.
+- consolidate(): post-selection feedback consolidation after all select() calls
+  for generation G have finished.
 
 @par Requirement
 Take out parameters from Parameters:
 - type @c std::size_t and name "target_index" in
-generate(), select() and update().
+generate(), select(), prepare(), and prepare_individual() (when
+pre-reproduction individual-scoped ControlUpdates exist).
 .
 For more parameters, see each member classes.
 
@@ -251,57 +257,61 @@ its configuration should be
         selection_->select(repos, parameter_, function_->at(index));
     }
 /**
-@brief Update the internal states by the current state.
+@brief Perform standalone pre-reproduction preparation for the current target_index.
 
-@note Subclasses of ControlMechanism that customize update behavior should
-override resolve_update_target() or both update_generation() and
-update_individual(), because ControlMechanism's two-tier lifecycle methods do
-not dispatch through update(). Direct subclasses of BaseControlMechanism
-automatically fall back to update() via BaseControlMechanism::update_individual().
+Applies all UpdatePhase::PreReproduction ControlUpdate instances, calls
+Function::prepare(), and resets the already-generated flag for target_index.
+Does not execute post-selection ControlUpdate instances or Function::consolidate().
+
+@note Subclasses of ControlMechanism that customize preparation behavior should
+override resolve_update_target(), resolve_update_parameter(), or both
+prepare_generation() and prepare_individual(), because ControlMechanism's
+two-tier preparation methods do not dispatch through prepare(). Direct subclasses
+of BaseControlMechanism automatically fall back to prepare() via
+BaseControlMechanism::prepare_individual().
 */
-    virtual void update(std::shared_ptr<Repository> repos) override
+    virtual void prepare(std::shared_ptr<Repository> repos) override
     {
         auto index = repos->parameters()->take_out<std::size_t>("target_index");
-        auto root = function_->at(index);
-        auto target = resolve_update_target(root);
-        auto update_param = resolve_update_parameter();
-        for (auto& update : updates_) {
-            if (update) {
-                update->update(repos, update_param, target);
-            }
+        if (function_) {
+            prepare_function(repos, function_->at(index));
         }
-
-        root->update();
-        parameter_->reset_already_generated(index);
+        if (parameter_) {
+            parameter_->reset_already_generated(index);
+        }
     }
 /**
-@brief Perform generation-level updates once before the per-individual loop.
+@brief Perform pre-reproduction generation-level preparation once before the
+per-individual loop.
 
-Applies generation-scoped ControlUpdate instances across all unique functions.
-When no individual-scoped ControlUpdate exists, also calls Function::update()
-once per unique function and resets all already-generated parameter flags.
+Applies UpdatePhase::PreReproduction generation-scoped ControlUpdate instances
+across all unique functions. When no UpdatePhase::PreReproduction
+individual-scoped ControlUpdate exists, also calls Function::prepare() once per
+unique function and resets all already-generated parameter flags.
 */
-    virtual void update_generation(std::shared_ptr<Repository> repos) override
+    virtual void prepare_generation(std::shared_ptr<Repository> repos) override
     {
-        const bool has_individual = has_individual_updates();
-        const bool has_generation = has_generation_updates();
+        const bool has_individual = has_pre_reproduction_individual_updates();
+        const bool has_generation = has_pre_reproduction_generation_updates();
         if (!has_generation && has_individual) {
             return;
         }
 
         if (function_) {
-            auto update_param = resolve_update_parameter();
+            auto update_param = has_generation ? resolve_update_parameter() : nullptr;
             function_->for_each_function([&](std::shared_ptr<BaseFunction> root) {
                 if (has_generation) {
                     auto target = resolve_update_target(root);
                     for (auto& update : updates_) {
-                        if (update && update->update_scope() == UpdateScope::Generation) {
+                        if (update &&
+                            update->update_phase() == UpdatePhase::PreReproduction &&
+                            update->update_scope() == UpdateScope::Generation) {
                             update->update(repos, update_param, target);
                         }
                     }
                 }
                 if (!has_individual) {
-                    root->update();
+                    root->prepare();
                 }
             });
         }
@@ -311,30 +321,92 @@ once per unique function and resets all already-generated parameter flags.
         }
     }
 /**
-@brief Perform individual-level updates inside the per-individual loop.
+@brief Perform pre-reproduction individual-level preparation inside the
+per-individual loop.
 
-No-op when no individual-scoped ControlUpdate exists. Otherwise applies
-individual-scoped ControlUpdate instances, calls Function::update(), and
-resets the already-generated flag for the current target_index.
+No-op when no UpdatePhase::PreReproduction individual-scoped ControlUpdate
+exists. Otherwise applies UpdatePhase::PreReproduction individual-scoped
+ControlUpdate instances, calls Function::prepare(), and resets the
+already-generated flag for the current target_index.
 */
-    virtual void update_individual(std::shared_ptr<Repository> repos) override
+    virtual void prepare_individual(std::shared_ptr<Repository> repos) override
     {
-        if (!has_individual_updates()) {
+        if (!has_pre_reproduction_individual_updates()) {
             return;
         }
 
         auto index = repos->parameters()->take_out<std::size_t>("target_index");
-        auto root = function_->at(index);
-        auto target = resolve_update_target(root);
-        auto update_param = resolve_update_parameter();
-        for (auto& update : updates_) {
-            if (update && update->update_scope() == UpdateScope::Individual) {
-                update->update(repos, update_param, target);
+        if (function_) {
+            auto root = function_->at(index);
+            if (root) {
+                auto target = resolve_update_target(root);
+                auto update_param = resolve_update_parameter();
+                for (auto& update : updates_) {
+                    if (update &&
+                        update->update_phase() == UpdatePhase::PreReproduction &&
+                        update->update_scope() == UpdateScope::Individual) {
+                        update->update(repos, update_param, target);
+                    }
+                }
+
+                root->prepare();
             }
         }
+        if (parameter_) {
+            parameter_->reset_already_generated(index);
+        }
+    }
+/**
+@brief Perform post-selection feedback consolidation once after all select()
+calls for a completed generation have finished.
 
-        root->update();
-        parameter_->reset_already_generated(index);
+Applies UpdatePhase::PostSelection ControlUpdate instances across all unique
+managed functions and calls Function::consolidate() once per unique function.
+*/
+    virtual void consolidate(std::shared_ptr<Repository> repos) override
+    {
+        if (!function_) {
+            return;
+        }
+
+        const bool has_post = has_post_selection_updates();
+        auto update_param = has_post ? resolve_consolidate_parameter() : nullptr;
+        function_->for_each_function([&](std::shared_ptr<BaseFunction> root) {
+            consolidate_function(repos, root, has_post, update_param);
+        });
+    }
+/**
+@brief Invoke @a func for each BaseFunction held as a controlled object within
+all unique functions managed by this ControlMechanism.
+*/
+    void for_each_controlled_function(
+        const std::function<void(std::shared_ptr<BaseFunction>)>& func) const
+    {
+        if (!function_) {
+            return;
+        }
+        function_->for_each_function([&](std::shared_ptr<BaseFunction> root) {
+            if (root) {
+                root->for_each_controlled_function(func);
+            }
+        });
+    }
+/**
+@brief Invoke @a func for each parameter slot currently marked as already
+generated in the current generation.
+*/
+    void for_each_generated_object(
+        const std::function<void(const Object&)>& func) const
+    {
+        if (!parameter_) {
+            return;
+        }
+        const auto count = parameter_->number_of_objects();
+        for (std::size_t idx = 0; idx < count; ++idx) {
+            if (parameter_->is_already_generated(idx)) {
+                func(parameter_->load(idx));
+            }
+        }
     }
 
 protected:
@@ -377,7 +449,7 @@ protected:
             init_fn->init(repos);
             const auto count = parameter_->number_of_objects();
             for (std::size_t idx = 0; idx < count; ++idx) {
-                init_fn->update();
+                init_fn->prepare();
                 const auto value = generate_valid_object(*init_fn);
                 parameter_->set_initial_object(value, idx);
             }
@@ -413,7 +485,7 @@ protected:
     }
 
 /**
-@brief Resolve the BaseControlParameter view passed to ControlUpdate::update().
+@brief Resolve the BaseControlParameter view passed to pre-reproduction ControlUpdate::update().
 */
     virtual std::shared_ptr<BaseControlParameter> resolve_update_parameter() const
     {
@@ -421,12 +493,22 @@ protected:
     }
 
 /**
-@brief Check whether updates_ contains any generation-scoped ControlUpdate.
+@brief Resolve the BaseControlParameter view passed to post-selection ControlUpdate::update().
 */
-    bool has_generation_updates() const
+    virtual std::shared_ptr<BaseControlParameter> resolve_consolidate_parameter() const
+    {
+        return parameter_;
+    }
+
+/**
+@brief Check whether updates_ contains any pre-reproduction generation-scoped ControlUpdate.
+*/
+    bool has_pre_reproduction_generation_updates() const
     {
         for (const auto& update : updates_) {
-            if (update && update->update_scope() == UpdateScope::Generation) {
+            if (update &&
+                update->update_phase() == UpdatePhase::PreReproduction &&
+                update->update_scope() == UpdateScope::Generation) {
                 return true;
             }
         }
@@ -434,12 +516,84 @@ protected:
     }
 
 /**
-@brief Check whether updates_ contains any individual-scoped ControlUpdate.
+@brief Check whether updates_ contains any pre-reproduction individual-scoped ControlUpdate.
 */
-    bool has_individual_updates() const
+    bool has_pre_reproduction_individual_updates() const
     {
         for (const auto& update : updates_) {
-            if (update && update->update_scope() == UpdateScope::Individual) {
+            if (update &&
+                update->update_phase() == UpdatePhase::PreReproduction &&
+                update->update_scope() == UpdateScope::Individual) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+/**
+@brief Check whether updates_ contains any pre-reproduction ControlUpdate.
+*/
+    bool has_pre_reproduction_updates() const
+    {
+        for (const auto& update : updates_) {
+            if (update && update->update_phase() == UpdatePhase::PreReproduction) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+/**
+@brief Apply all pre-reproduction ControlUpdate instances to @a root and call root->prepare().
+*/
+    void prepare_function(const std::shared_ptr<Repository>& repos,
+                          const std::shared_ptr<BaseFunction>& root) const
+    {
+        if (!root) {
+            return;
+        }
+        if (has_pre_reproduction_updates()) {
+            auto target = resolve_update_target(root);
+            auto update_param = resolve_update_parameter();
+            for (const auto& update : updates_) {
+                if (update && update->update_phase() == UpdatePhase::PreReproduction) {
+                    update->update(repos, update_param, target);
+                }
+            }
+        }
+        root->prepare();
+    }
+
+/**
+@brief Apply all post-selection ControlUpdate instances to @a root and call root->consolidate().
+*/
+    void consolidate_function(
+        const std::shared_ptr<Repository>& repos,
+        const std::shared_ptr<BaseFunction>& root,
+        bool has_post,
+        const std::shared_ptr<BaseControlParameter>& update_param) const
+    {
+        if (!root) {
+            return;
+        }
+        if (has_post) {
+            auto target = resolve_update_target(root);
+            for (const auto& update : updates_) {
+                if (update && update->update_phase() == UpdatePhase::PostSelection) {
+                    update->update(repos, update_param, target);
+                }
+            }
+        }
+        root->consolidate();
+    }
+
+/**
+@brief Check whether updates_ contains any post-selection ControlUpdate.
+*/
+    bool has_post_selection_updates() const
+    {
+        for (const auto& update : updates_) {
+            if (update && update->update_phase() == UpdatePhase::PostSelection) {
                 return true;
             }
         }

@@ -26,7 +26,8 @@ The input is the parameter of the formula, and the output is the result.
 Function defines the following interfaces:
 - generate(): return the new object by the given formula.
 - record(): record parameter into the given formula.
-- update(): update internal states of the given formula.
+- prepare(): perform pre-reproduction state preparation before generate().
+- consolidate(): perform post-selection feedback consolidation after a completed generation.
 
 @par Composite Function
 Function implements the composite pattern so that
@@ -119,8 +120,6 @@ its configuration should be
             return false;
         }
     }
-
-    virtual void update() override = 0;
 
     using BaseFunction::add_function;
 /**

@@ -32,7 +32,10 @@ void DEMutation::setup(const Configuration& config,
 void DEMutation::init(std::shared_ptr<Repository> repos)
 {
     repos->parameters()->store("f", f_);
-    if (f_) { f_->init(repos); }
+    if (f_) {
+        f_->init(repos);
+        repos->register_control_mechanism(f_);
+    }
 
     random_ = repos->random();
 }
@@ -48,7 +51,7 @@ void DEMutation::mutate(std::shared_ptr<Repository> repos) const
 
     std::size_t pop_size = parent->population_size();
     if (pop_size > 0) {
-        f->update_generation(repos);
+        f->prepare_generation(repos);
     }
     for (std::size_t target_index = 0; target_index < pop_size; target_index++) {
 
@@ -68,7 +71,7 @@ void DEMutation::mutate(std::shared_ptr<Repository> repos) const
         auto difference_vector = variant_y_->difference_vector(rnd_indexes,
                                                                parent);
 
-        f->update_individual(repos);
+        f->prepare_individual(repos);
         auto scaling_factor = f->generate(repos);
 
         stat_F.push_back(scaling_factor);

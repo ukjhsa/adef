@@ -50,22 +50,22 @@ JdeFFunction::Object JdeFFunction::generate()
     }
 }
 
-void JdeFFunction::update()
+void JdeFFunction::prepare()
 {
     auto object = get_function("object");
-    object->update();
+    object->prepare();
     object_ = object->generate();
 
     auto lower_bound = get_function("lower_bound");
-    lower_bound->update();
+    lower_bound->prepare();
     lower_bound_ = lower_bound->generate();
 
     auto upper_bound = get_function("upper_bound");
-    upper_bound->update();
+    upper_bound->prepare();
     upper_bound_ = upper_bound->generate();
 
     auto tau = get_function("tau");
-    tau->update();
+    tau->prepare();
     tau_ = tau->generate();
 }
 

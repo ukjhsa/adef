@@ -144,10 +144,6 @@ public:
         return record(params, name);
     }
 
-    void update() override
-    {
-    }
-
     unsigned int number_of_parameters() const override
     {
         return num_params_;
@@ -724,6 +720,19 @@ bool test_control_update_scopes()
                      sde_cu.update_scope() == adef::UpdateScope::Individual &&
                      custom_cu.update_scope() == adef::UpdateScope::Individual,
                  "Expected Current/SdeF and default custom ControlUpdate to report UpdateScope::Individual")) {
+        return false;
+    }
+    if (!require(avg_cu.update_phase() == adef::UpdatePhase::PreReproduction &&
+                     max_cu.update_phase() == adef::UpdatePhase::PreReproduction &&
+                     min_cu.update_phase() == adef::UpdatePhase::PreReproduction &&
+                     cur_cu.update_phase() == adef::UpdatePhase::PreReproduction &&
+                     sde_cu.update_phase() == adef::UpdatePhase::PreReproduction &&
+                     custom_cu.update_phase() == adef::UpdatePhase::PreReproduction,
+                 "Expected fitness, SdeF, and default custom ControlUpdate to report UpdatePhase::PreReproduction")) {
+        return false;
+    }
+    if (!require(gen_cu.update_phase() == adef::UpdatePhase::PostSelection,
+                 "Expected GenerationControlUpdate to report UpdatePhase::PostSelection")) {
         return false;
     }
     return true;

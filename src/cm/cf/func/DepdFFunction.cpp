@@ -52,18 +52,18 @@ DepdFFunction::Object DepdFFunction::generate()
     }
 }
 
-void DepdFFunction::update()
+void DepdFFunction::prepare()
 {
     auto min = get_function("min");
-    min->update();
+    min->prepare();
     min_ = min->generate();
 
     auto max = get_function("max");
-    max->update();
+    max->prepare();
     max_ = max->generate();
 
     auto lower_bound = get_function("lower_bound");
-    lower_bound->update();
+    lower_bound->prepare();
     lower_bound_ = lower_bound->generate();
 }
 

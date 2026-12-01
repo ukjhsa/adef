@@ -48,9 +48,9 @@ bool SdeFFunction::record(const std::vector<std::any>& params, std::shared_ptr<c
     return record(params, name);
 }
 
-void SdeFFunction::update()
+void SdeFFunction::prepare()
 {
-    get_function("rand")->update();
+    get_function("rand")->prepare();
 }
 
 unsigned int SdeFFunction::number_of_parameters() const
