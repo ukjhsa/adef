@@ -152,7 +152,7 @@ void WeightedAverageFunction::evict_before_generation(int min_generation)
         windowed_buckets_.end());
 }
 
-void WeightedAverageFunction::update()
+void WeightedAverageFunction::consolidate()
 {
     if (generation_window_mode_) {
         update_weighted_average_from_entries(

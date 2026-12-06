@@ -17,7 +17,8 @@ DepdFFunction has the following feature:
 - generate(): return the number according to
 the procedure of the F value in the DEPD algorithm.
 - record(): record parameters into the min, max and/or lower bound component.
-- update(): update values of min, max and lower bound.
+- prepare(): prepare child components and synchronize values of min, max and lower bound before generate().
+- consolidate(): propagate post-selection feedback consolidation to child components.
 
 @par Requirement
 record parameters into Function:
@@ -93,7 +94,7 @@ its configuration should be
 
     Object generate() override;
 
-    void update() override;
+    void prepare() override;
 
     unsigned int number_of_parameters() const override;
 

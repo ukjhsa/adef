@@ -216,10 +216,6 @@ public:
         return record(params, name);
     }
 
-    void update() override
-    {
-    }
-
     unsigned int number_of_parameters() const override
     {
         return num_params_;
@@ -255,10 +251,6 @@ public:
         const int val = values_.at(cursor_ % values_.size());
         ++cursor_;
         return val;
-    }
-
-    void update() override
-    {
     }
 
     unsigned int number_of_parameters() const override
@@ -326,24 +318,24 @@ bool test_bug1_median_function(const adef::PrototypeManager& pm)
         })", "test_bug1_median_pad.json");
         auto fn = adef::make_and_setup_type<adef::RealMedianFunction>(cfg, pm);
 
-        // Empty update preserves initial_value (0.5)
-        fn->update();
+        // Empty consolidation preserves initial_value (0.5)
+        fn->consolidate();
         if (!require(approx_equal(fn->generate(), 0.5),
-                     "MedianFunction: empty update must preserve initial_value 0.5")) {
+                     "MedianFunction: empty consolidate must preserve initial_value 0.5")) {
             return false;
         }
 
         for (int i = 0; i < 10; ++i) {
             fn->record({ 0.8 });
         }
-        fn->update();
+        fn->consolidate();
         if (!require(approx_equal(fn->generate(), 0.8),
                      "MedianFunction: 10 records of 0.8 with storage_size=50 must yield 0.8")) {
             return false;
         }
 
         // Subsequent empty period preserves previous median (0.8) and proves storage was cleared
-        fn->update();
+        fn->consolidate();
         if (!require(approx_equal(fn->generate(), 0.8),
                      "MedianFunction: subsequent empty period must preserve prior median 0.8")) {
             return false;
@@ -361,7 +353,7 @@ bool test_bug1_median_function(const adef::PrototypeManager& pm)
 
         fn->record({ 0.8 });
         fn->record({ 0.8 });
-        fn->update();
+        fn->consolidate();
         if (!require(approx_equal(fn->generate(), 0.8),
                      "MedianFunction: wrap-around at storage_size=2 must yield 0.8, not 0.4")) {
             return false;
@@ -371,7 +363,7 @@ bool test_bug1_median_function(const adef::PrototypeManager& pm)
         fn->record({ 0.2 });
         fn->record({ 0.8 });
         fn->record({ 0.6 });
-        fn->update();
+        fn->consolidate();
         if (!require(approx_equal(fn->generate(), 0.7),
                      "MedianFunction: ring overwrite on 3rd record with storage_size=2 must yield 0.7")) {
             return false;
@@ -390,7 +382,7 @@ bool test_bug1_median_function(const adef::PrototypeManager& pm)
         for (int i = 0; i < 50; ++i) {
             fn->record({ 0.9 });
         }
-        fn->update();
+        fn->consolidate();
         if (!require(approx_equal(fn->generate(), 0.9),
                      "MedianFunction: period 1 median expected 0.9")) {
             return false;
@@ -400,7 +392,7 @@ bool test_bug1_median_function(const adef::PrototypeManager& pm)
         for (int i = 0; i < 10; ++i) {
             fn->record({ 0.1 });
         }
-        fn->update();
+        fn->consolidate();
         if (!require(approx_equal(fn->generate(), 0.1),
                      "MedianFunction: period 2 median expected 0.1 (no stale carry-over)")) {
             return false;
@@ -410,7 +402,7 @@ bool test_bug1_median_function(const adef::PrototypeManager& pm)
         fn->record({ 0.9 });
         fn->record({ 0.1 });
         fn->record({ 0.3 });
-        fn->update();
+        fn->consolidate();
         if (!require(approx_equal(fn->generate(), 0.3),
                      "MedianFunction: odd-count median expected 0.3")) {
             return false;
@@ -426,7 +418,7 @@ bool test_bug1_median_function(const adef::PrototypeManager& pm)
         })", "test_bug1_median_zero.json");
         auto fn_zero = adef::make_and_setup_type<adef::RealMedianFunction>(cfg_zero, pm);
         fn_zero->record({ 0.9 });
-        fn_zero->update();
+        fn_zero->consolidate();
         if (!require(approx_equal(fn_zero->generate(), 0.5),
                      "MedianFunction: storage_size=0 must safely preserve initial_value")) {
             return false;
@@ -442,7 +434,7 @@ bool test_bug1_median_function(const adef::PrototypeManager& pm)
         const int min_int = std::numeric_limits<int>::min();
         fn_int->record({ max_int });
         fn_int->record({ max_int });
-        fn_int->update();
+        fn_int->consolidate();
         if (!require(fn_int->generate() == max_int,
                      "IntegerMedianFunction: even median of INT_MAX must not overflow")) {
             return false;
@@ -459,7 +451,7 @@ bool test_bug1_median_function(const adef::PrototypeManager& pm)
         for (const auto& sc : signed_cases) {
             fn_int->record({ std::get<0>(sc) });
             fn_int->record({ std::get<1>(sc) });
-            fn_int->update();
+            fn_int->consolidate();
             if (!require(fn_int->generate() == std::get<2>(sc),
                          "IntegerMedianFunction: signed median mismatch for (" +
                              std::to_string(std::get<0>(sc)) + ", " +
@@ -477,8 +469,8 @@ bool test_bug1_median_function(const adef::PrototypeManager& pm)
         auto fn_clone_copy = fn_clone_src->clone();
         fn_clone_src->record({ 0.9 });
         fn_clone_src->record({ 0.9 });
-        fn_clone_src->update(); // 0.9
-        fn_clone_copy->update(); // 0.2
+        fn_clone_src->consolidate(); // 0.9
+        fn_clone_copy->consolidate(); // 0.2
         if (!require(approx_equal(fn_clone_src->generate(), 0.9) &&
                          approx_equal(fn_clone_copy->generate(), 0.2),
                      "MedianFunction: clone() must isolate storage and median state")) {
@@ -513,7 +505,7 @@ bool test_bug2_weighted_average_function(const adef::PrototypeManager& pm)
         for (int i = 0; i < 50; ++i) {
             fn->record({ 0.2 }, make_individual(100.0), make_individual(0.0));
         }
-        fn->update();
+        fn->consolidate();
         if (!require(approx_equal(fn->generate(), 0.2),
                      "WeightedAverageFunction: period 1 expected 0.2")) {
             return false;
@@ -522,7 +514,7 @@ bool test_bug2_weighted_average_function(const adef::PrototypeManager& pm)
         for (int i = 0; i < 20; ++i) {
             fn->record({ 0.9 }, make_individual(0.01), make_individual(0.0));
         }
-        fn->update();
+        fn->consolidate();
         if (!require(approx_equal(fn->generate(), 0.9),
                      "WeightedAverageFunction: period 2 expected 0.9 (stale period 1 delta-f must not dominate)")) {
             return false;
@@ -532,16 +524,16 @@ bool test_bug2_weighted_average_function(const adef::PrototypeManager& pm)
     // 2b. Empty memory & all-zero scores (ties) preserve prior weighted average (never collapse to 0.0)
     {
         auto fn = make_waf(50u, 0.5, "preserve");
-        fn->update();
+        fn->consolidate();
         if (!require(approx_equal(fn->generate(), 0.5),
-                     "WeightedAverageFunction: empty update must preserve initial_value 0.5")) {
+                     "WeightedAverageFunction: empty consolidate must preserve initial_value 0.5")) {
             return false;
         }
 
         for (int i = 0; i < 10; ++i) {
             fn->record({ 0.9 }, make_individual(10.0), make_individual(10.0)); // df = 0.0
         }
-        fn->update();
+        fn->consolidate();
         if (!require(approx_equal(fn->generate(), 0.5),
                      "WeightedAverageFunction: all-zero scores (ties) must preserve prior value 0.5")) {
             return false;
@@ -549,16 +541,16 @@ bool test_bug2_weighted_average_function(const adef::PrototypeManager& pm)
 
         // Update to 0.75, then verify empty and tie periods both preserve 0.75
         fn->record({ 0.75 }, make_individual(2.0), make_individual(1.0));
-        fn->update();
+        fn->consolidate();
         if (!require(approx_equal(fn->generate(), 0.75),
                      "WeightedAverageFunction: expected updated value 0.75")) {
             return false;
         }
-        fn->update();
+        fn->consolidate();
         fn->record({ 0.1 }, make_individual(5.0), make_individual(5.0));
-        fn->update();
+        fn->consolidate();
         if (!require(approx_equal(fn->generate(), 0.75),
-                     "WeightedAverageFunction: empty/tie updates after learning must preserve 0.75")) {
+                     "WeightedAverageFunction: empty/tie consolidations after learning must preserve 0.75")) {
             return false;
         }
     }
@@ -569,7 +561,7 @@ bool test_bug2_weighted_average_function(const adef::PrototypeManager& pm)
         for (int i = 0; i < 10; ++i) {
             fn->record({ 0.9 }, make_individual(5e-18), make_individual(0.0));
         }
-        fn->update();
+        fn->consolidate();
         if (!require(approx_equal(fn->generate(), 0.9),
                      "WeightedAverageFunction: 10 records of CR=0.9 with df=5e-18 must yield 0.9")) {
             return false;
@@ -578,7 +570,7 @@ bool test_bug2_weighted_average_function(const adef::PrototypeManager& pm)
         // Unequal ultra-tiny scales: (CR=0.2, df=1e-300) and (CR=0.8, df=3e-300) => 0.65
         fn->record({ 0.2 }, make_individual(1e-300), make_individual(0.0));
         fn->record({ 0.8 }, make_individual(3e-300), make_individual(0.0));
-        fn->update();
+        fn->consolidate();
         if (!require(approx_equal(fn->generate(), 0.65),
                      "WeightedAverageFunction: unequal 1e-300 / 3e-300 weights must yield 0.65")) {
             return false;
@@ -590,7 +582,7 @@ bool test_bug2_weighted_average_function(const adef::PrototypeManager& pm)
         auto fn = make_waf(10u, 0.5, "huge");
         fn->record({ 0.2 }, make_individual(1e308), make_individual(0.0));
         fn->record({ 0.8 }, make_individual(1e308), make_individual(0.0));
-        fn->update();
+        fn->consolidate();
         if (!require(approx_equal(fn->generate(), 0.5),
                      "WeightedAverageFunction: huge 1e308 scores must yield 0.5 without overflow")) {
             return false;
@@ -600,7 +592,7 @@ bool test_bug2_weighted_average_function(const adef::PrototypeManager& pm)
         fn->record({ 0.1 }, make_individual(1.0), make_individual(0.0));
         fn->record({ 0.6 }, make_individual(inf), make_individual(0.0));
         fn->record({ 0.8 }, make_individual(inf), make_individual(0.0));
-        fn->update();
+        fn->consolidate();
         if (!require(approx_equal(fn->generate(), 0.7),
                      "WeightedAverageFunction: +inf scores must average +inf entries cleanly (0.7)")) {
             return false;
@@ -608,7 +600,7 @@ bool test_bug2_weighted_average_function(const adef::PrototypeManager& pm)
 
         auto fn_zero = make_waf(0u, 0.42, "zero_size");
         fn_zero->record({ 0.9 }, make_individual(10.0), make_individual(0.0));
-        fn_zero->update();
+        fn_zero->consolidate();
         if (!require(approx_equal(fn_zero->generate(), 0.42),
                      "WeightedAverageFunction: object_size=0 must safely preserve initial_value")) {
             return false;
@@ -618,8 +610,8 @@ bool test_bug2_weighted_average_function(const adef::PrototypeManager& pm)
         fn_src->record({ 0.2 }, make_individual(10.0), make_individual(0.0));
         auto fn_copy = fn_src->clone();
         fn_src->record({ 0.8 }, make_individual(30.0), make_individual(0.0));
-        fn_src->update();  // (10*0.2 + 30*0.8)/40 = 0.65
-        fn_copy->update(); // 0.2
+        fn_src->consolidate();  // (10*0.2 + 30*0.8)/40 = 0.65
+        fn_copy->consolidate(); // 0.2
         if (!require(approx_equal(fn_src->generate(), 0.65) &&
                          approx_equal(fn_copy->generate(), 0.2),
                      "WeightedAverageFunction: clone() must isolate recorded entries and weighted_average")) {
@@ -673,7 +665,8 @@ bool test_bug3_learning_period_timing(const adef::PrototypeManager& pm)
         cm->init(repos);
 
         // Direct LP = 1 check with WeightedAverageFunction:
-        // Pre-record 0.85 before gen 1 update -> if LP=1 wrongly fired at gen=1 it would change 0.5 -> 0.85!
+        // Pre-record 0.85 before gen 1 prepare() -> prepare() must NOT trigger consolidation (stays 0.5),
+        // and post-selection consolidate() after gen 1 MUST trigger and reflect the recorded 0.85.
         auto lpf_cfg = load_json_config(R"({
             "classname": "RealLearningPeriodFunction",
             "learning_period": 1,
@@ -687,29 +680,29 @@ bool test_bug3_learning_period_timing(const adef::PrototypeManager& pm)
         auto lpf1 = adef::make_and_setup_type<adef::RealLearningPeriodFunction>(lpf_cfg, pm);
         lpf1->record({ 0.85 }, make_individual(10.0), make_individual(5.0), "object");
         lpf1->record({ 1 }, "generation");
-        lpf1->update();
+        lpf1->prepare();
         if (!require(approx_equal(lpf1->generate(), 0.5),
-                     "LearningPeriodFunction(LP=1): gen 1 must NOT trigger update (expected 0.5, got " +
+                     "LearningPeriodFunction(LP=1): pre-reproduction prepare() must NOT trigger consolidation (expected 0.5, got " +
                          std::to_string(lpf1->generate()) + ")")) {
             return false;
         }
-        // Gen 2 MUST trigger update and reflect the recorded 0.85
-        lpf1->record({ 2 }, "generation");
-        lpf1->update();
+        // Post-selection consolidation after completed gen 1 MUST trigger update to 0.85
+        lpf1->consolidate();
         if (!require(approx_equal(lpf1->generate(), 0.85),
-                     "LearningPeriodFunction(LP=1): gen 2 must trigger update to 0.85, got " +
+                     "LearningPeriodFunction(LP=1): post-selection consolidate() after gen 1 must update to 0.85, got " +
                          std::to_string(lpf1->generate()))) {
             return false;
         }
 
         // Also exercise full SadeCrControlMechanism with LP=1 across gen 1 and gen 2
         repos->parameters()->store("generation", 1u);
-        cm->update_generation(repos);
+        cm->prepare_generation(repos);
         repos->parameters()->store("target_index", std::size_t{ 0 });
         const double cr_gen1 = cm->generate(repos);
         cm->select(repos);
+        cm->consolidate(repos);
         repos->parameters()->store("generation", 2u);
-        cm->update_generation(repos);
+        cm->prepare_generation(repos);
         repos->parameters()->store("target_index", std::size_t{ 0 });
         const double cr_gen2 = cm->generate(repos);
         if (!require(std::isfinite(cr_gen1) && std::isfinite(cr_gen2) &&
@@ -720,8 +713,9 @@ bool test_bug3_learning_period_timing(const adef::PrototypeManager& pm)
         }
     }
 
-    // 3b. LP = 5 with RealMedianFunction: gens 1..5 stay at initial 0.5; gen 6 updates to recorded 0.8;
-    //     gens 6..10 stay at 0.8; gen 11 updates to period 2's recorded 0.2
+    // 3b. LP = 5 with RealMedianFunction: gens 1..5 stay at initial 0.5 during reproduction;
+    //     post-selection consolidation after gen 5 updates to 0.8 (used by gens 6..10);
+    //     post-selection consolidation after gen 10 updates to 0.2 (used by gen 11).
     {
         auto cfg = load_json_config(R"({
             "classname": "RealLearningPeriodFunction",
@@ -735,8 +729,7 @@ bool test_bug3_learning_period_timing(const adef::PrototypeManager& pm)
         auto lpf = adef::make_and_setup_type<adef::RealLearningPeriodFunction>(cfg, pm);
 
         for (unsigned int gen = 1; gen <= 11; ++gen) {
-            lpf->record({ static_cast<int>(gen) }, "generation");
-            lpf->update();
+            lpf->prepare();
 
             double expected = 0.5;
             if (gen >= 6 && gen <= 10) {
@@ -752,13 +745,15 @@ bool test_bug3_learning_period_timing(const adef::PrototypeManager& pm)
                 return false;
             }
 
-            // Record outcomes after generation gen's selection
+            // Record outcomes during generation gen's selection, then consolidate after gen completes
             if (gen <= 5) {
                 lpf->record({ 0.8 }, "object");
             }
             else if (gen <= 10) {
                 lpf->record({ 0.2 }, "object");
             }
+            lpf->record({ static_cast<int>(gen) }, "generation");
+            lpf->consolidate();
         }
     }
 
@@ -800,7 +795,7 @@ bool test_bug4_sansde_score_size_retention(const adef::PrototypeManager& pm)
         fn->record({ 1 }, parent, win);
         fn->record({ 1 }, parent, loss);
     }
-    fn->update();
+    fn->consolidate();
 
     // True selection probability for candidate 0: (1/3) / (1/3 + 1/2) = 0.40 (1200/3000)
     // stddev = sqrt(3000 * 0.4 * 0.6) ~= 26.83; [1020, 1380] is +/-6.7 sigma (far from buggy 2000).
@@ -860,7 +855,7 @@ bool test_bug5_depd_f_function(const adef::PrototypeManager& pm)
     for (const auto& tc : cases) {
         fn->record({ tc.min_val }, "min");
         fn->record({ tc.max_val }, "max");
-        fn->update();
+        fn->prepare();
 
         const double v1 = fn->generate();
         const double v2 = fn->generate(); // must be side-effect free
@@ -912,7 +907,7 @@ bool test_bug6_isade_functions(const adef::PrototypeManager& pm)
         fn->record({ 1e-18 }, "min");
         fn->record({ 2e-18 }, "current");
         fn->record({ 3e-18 }, "average");
-        fn->update();
+        fn->prepare();
     }
 
     const double f1 = f_fn->generate();
@@ -935,7 +930,7 @@ bool test_bug6_isade_functions(const adef::PrototypeManager& pm)
         fn->record({ -1e308 }, "min");
         fn->record({ 0.0 }, "current");
         fn->record({ 1e308 }, "average");
-        fn->update();
+        fn->prepare();
     }
     if (!require(approx_equal(f_fn->generate(), 0.5) && approx_equal(cr_fn->generate(), 0.45),
                  "IsadeF/CrFunction huge opposite-sign values expected exact ratio 0.5")) {
@@ -956,7 +951,7 @@ bool test_bug6_isade_functions(const adef::PrototypeManager& pm)
             fn->record({ std::get<0>(dc) }, "min");
             fn->record({ std::get<1>(dc) }, "current");
             fn->record({ std::get<2>(dc) }, "average");
-            fn->update();
+            fn->prepare();
         }
         if (!require(std::isfinite(f_fn->generate()) && std::isfinite(cr_fn->generate()),
                      "IsadeF/CrFunction degenerate/infinite inputs must remain finite")) {
@@ -1081,8 +1076,8 @@ bool test_bug7_tie_handling_consistency(const adef::PrototypeManager& pm)
         // Run gens 1..2 on an exact Step-like plateau (parent == offspring == 10.0)
         for (unsigned int gen = 1; gen <= 2; ++gen) {
             repos->parameters()->store("generation", gen);
-            f_cm->update_generation(repos);
-            cr_cm->update_generation(repos);
+            f_cm->prepare_generation(repos);
+            cr_cm->prepare_generation(repos);
             for (std::size_t idx = 0; idx < 2; ++idx) {
                 repos->parameters()->store("target_index", idx);
                 (void)f_cm->generate(repos);
@@ -1096,6 +1091,8 @@ bool test_bug7_tie_handling_consistency(const adef::PrototypeManager& pm)
                 }
             }
             env_sel.select(repos);
+            f_cm->consolidate(repos);
+            cr_cm->consolidate(repos);
 
             // Offspring must replace parent on exact tie
             for (std::size_t idx = 0; idx < 2; ++idx) {
@@ -1107,14 +1104,14 @@ bool test_bug7_tie_handling_consistency(const adef::PrototypeManager& pm)
         }
 
         // Verify BetterOffspringControlSelection actually recorded 0.85 on the tie
-        med_wrapper->record({ 2 }, "generation");
-        med_wrapper->update();
+        med_wrapper->record({ 1 }, "generation");
+        med_wrapper->consolidate();
         if (!require(approx_equal(med_wrapper->generate(), 0.85),
                      "BetterOffspringControlSelection must record tied trial value 0.85 into MedianFunction")) {
             return false;
         }
 
-        // Verify WeightedAverageFunction on gen 3 (LP + 1 = 3) preserves prior CRm = 0.5 after all-tie period
+        // Verify WeightedAverageFunction after completed gen 2 (LP = 2) preserves prior CRm = 0.5 after all-tie period
         // (verified deterministically by inspecting mean directly with stddev = 0.0 on a parallel SadeCr mechanism
         //  where non-0.5 values were recorded with 0.0 score)
         auto waf_cfg = load_json_config(R"({
@@ -1134,8 +1131,8 @@ bool test_bug7_tie_handling_consistency(const adef::PrototypeManager& pm)
         for (int i = 0; i < 4; ++i) {
             better_sel.select(repos, tie_param, waf_lpf); // records 0.85 with score 10.0 - 10.0 = 0.0
         }
-        waf_lpf->record({ 3 }, "generation");
-        waf_lpf->update();
+        waf_lpf->record({ 2 }, "generation");
+        waf_lpf->consolidate();
         if (!require(approx_equal(waf_lpf->generate(), 0.5),
                      "Step-like plateau ties (score=0.0) must preserve prior CRm=0.5 in WeightedAverageFunction, got " +
                          std::to_string(waf_lpf->generate()))) {
@@ -1334,7 +1331,7 @@ bool test_bug8_control_parameter_initial_value_range(const adef::PrototypeManage
         })", "test_bug8_fn_single_real.json");
         auto single_cm = adef::make_and_setup_type<adef::RealControlMechanism>(single_cfg, local_pm);
         single_cm->init(repos);
-        single_cm->update(repos);
+        single_cm->prepare(repos);
         if (!require(real_captured->size() == 1 && approx_equal((*real_captured)[0], 0.25),
                      "RealControlMechanism + SingleControlParameter<double> must reject -0.5, 1.5 and accept 0.25")) {
             return false;
@@ -1357,7 +1354,7 @@ bool test_bug8_control_parameter_initial_value_range(const adef::PrototypeManage
         })", "test_bug8_fn_single_int.json");
         auto single_icm = adef::make_and_setup_type<adef::IntegerControlMechanism>(single_int_cfg, local_pm);
         single_icm->init(repos);
-        single_icm->update(repos);
+        single_icm->prepare(repos);
         if (!require(int_captured->size() == 1 && (*int_captured)[0] == 3,
                      "IntegerControlMechanism + SingleControlParameter<int> must reject -1, 10 and accept 3")) {
             return false;
@@ -1381,7 +1378,7 @@ bool test_bug8_control_parameter_initial_value_range(const adef::PrototypeManage
         })", "test_bug8_fn_multi_real.json");
         auto multi_cm = adef::make_and_setup_type<adef::RealControlMechanism>(multi_cfg, local_pm);
         multi_cm->init(repos);
-        multi_cm->update(repos);
+        multi_cm->prepare(repos);
         const std::vector<double> expected_multi = { 0.25, 0.75, 0.0, 1.0 };
         if (!require(real_captured->size() == expected_multi.size(),
                      "MultipleControlParameter<double> expected 4 initialized values")) {
@@ -1450,7 +1447,7 @@ bool test_bug8_control_parameter_initial_value_range(const adef::PrototypeManage
         sde_repos->parameters()->store("target_index", std::size_t{ 0 });
         adef::RealControlRange range(0.0, 1.0);
         sde_cm->init(sde_repos);
-        sde_cm->update(sde_repos);
+        sde_cm->prepare(sde_repos);
 
         if (!require(real_captured->size() == 10000,
                      "Expected 10000 SDE initial F values")) {
@@ -1641,17 +1638,17 @@ bool test_bug9_sde_synchronous_parent_snapshot()
 
         // Gen 1, idx 0: observes 0.2, writes 0.9
         repos->parameters()->store("target_index", std::size_t{ 0 });
-        cm->update(repos);
+        cm->prepare(repos);
         (void)cm->generate(repos);
 
         // Gen 1, idx 1: must STILL observe 0.2 (NOT 0.9!)
         repos->parameters()->store("target_index", std::size_t{ 1 });
-        cm->update(repos);
+        cm->prepare(repos);
         (void)cm->generate(repos);
 
         // Gen 2, idx 0: repeats idx 0 -> refreshes snapshot to gen 1's written value (0.4)
         repos->parameters()->store("target_index", std::size_t{ 0 });
-        cm->update(repos);
+        cm->prepare(repos);
 
         if (!require(single_snaps->size() == 3 &&
                          approx_equal((*single_snaps)[0][0], 0.2) &&

@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <cstdio>
 #include <fstream>
+#include <functional>
 #include <iostream>
 #include <memory>
 #include <set>
@@ -186,10 +187,12 @@ std::shared_ptr<adef::Population> make_population_with_fitness(
 struct FunctionObserver {
     int next_instance_id = 0;
     int total_generate_calls = 0;
-    int total_update_calls = 0;
+    int total_prepare_calls = 0;
+    int total_consolidate_calls = 0;
     int total_record_calls = 0;
     std::vector<int> generate_instance_ids;
-    std::vector<int> update_instance_ids;
+    std::vector<int> prepare_instance_ids;
+    std::vector<int> consolidate_instance_ids;
     std::vector<int> record_instance_ids;
     std::vector<double> recorded_values;
     std::vector<std::string> recorded_names;
@@ -256,11 +259,19 @@ public:
         return record(params, name);
     }
 
-    void update() override
+    void prepare() override
     {
         if (observer_) {
-            ++observer_->total_update_calls;
-            observer_->update_instance_ids.push_back(instance_id_);
+            ++observer_->total_prepare_calls;
+            observer_->prepare_instance_ids.push_back(instance_id_);
+        }
+    }
+
+    void consolidate() override
+    {
+        if (observer_) {
+            ++observer_->total_consolidate_calls;
+            observer_->consolidate_instance_ids.push_back(instance_id_);
         }
     }
 
@@ -290,12 +301,14 @@ public:
                          std::shared_ptr<std::vector<std::string>> log,
                          std::shared_ptr<std::vector<std::shared_ptr<adef::BaseFunction>>> targets = nullptr,
                          bool invoke_record = false,
-                         adef::UpdateScope scope = adef::UpdateScope::Individual) :
+                         adef::UpdateScope scope = adef::UpdateScope::Individual,
+                         adef::UpdatePhase phase = adef::UpdatePhase::PreReproduction) :
         label_(std::move(label)),
         log_(std::move(log)),
         targets_(std::move(targets)),
         invoke_record_(invoke_record),
-        scope_(scope)
+        scope_(scope),
+        phase_(phase)
     {
     }
 
@@ -306,6 +319,11 @@ public:
     adef::UpdateScope update_scope() const override
     {
         return scope_;
+    }
+
+    adef::UpdatePhase update_phase() const override
+    {
+        return phase_;
     }
 
     void update(std::shared_ptr<adef::Repository>,
@@ -329,6 +347,7 @@ private:
     std::shared_ptr<std::vector<std::shared_ptr<adef::BaseFunction>>> targets_;
     bool invoke_record_;
     adef::UpdateScope scope_;
+    adef::UpdatePhase phase_;
 
     std::shared_ptr<adef::Prototype> clone_impl() const override
     {
@@ -422,10 +441,17 @@ public:
         return record(params, name);
     }
 
-    void update() override
+    void prepare() override
     {
         if (log_) {
-            log_->push_back(label_ + "_update");
+            log_->push_back(label_ + "_prepare");
+        }
+    }
+
+    void consolidate() override
+    {
+        if (log_) {
+            log_->push_back(label_ + "_consolidate");
         }
     }
 
@@ -489,13 +515,22 @@ public:
         return record(params, name);
     }
 
-    void update() override
+    void prepare() override
     {
         if (log_) {
-            log_->push_back("root_update");
+            log_->push_back("root_prepare");
         }
-        get_function("mean")->update();
-        get_function("stddev")->update();
+        get_function("mean")->prepare();
+        get_function("stddev")->prepare();
+    }
+
+    void consolidate() override
+    {
+        if (log_) {
+            log_->push_back("root_consolidate");
+        }
+        get_function("mean")->consolidate();
+        get_function("stddev")->consolidate();
     }
 
     unsigned int number_of_parameters() const override
@@ -595,10 +630,25 @@ public:
         return record(params, name);
     }
 
-    void update() override
+    void prepare() override
     {
         if (log_) {
-            log_->push_back("inner_ctrl_fn_update");
+            log_->push_back("inner_ctrl_fn_prepare");
+        }
+    }
+
+    void consolidate() override
+    {
+        if (log_) {
+            log_->push_back("inner_ctrl_fn_consolidate");
+        }
+    }
+
+    void for_each_controlled_function(
+        const std::function<void(std::shared_ptr<adef::BaseFunction>)>& func) const override
+    {
+        if (leaf_) {
+            func(leaf_);
         }
     }
 
@@ -655,7 +705,8 @@ class StatefulValueFunction : public adef::RealFunction
 {
 public:
     StatefulValueFunction() :
-        update_count_(0),
+        prepare_count_(0),
+        consolidate_count_(0),
         cu_count_(0.0),
         selected_sum_(0.0)
     {
@@ -669,7 +720,8 @@ public:
 
     double generate() override
     {
-        return 0.1 + 0.05 * static_cast<double>(update_count_) +
+        return 0.1 + 0.05 * static_cast<double>(prepare_count_) +
+               0.02 * static_cast<double>(consolidate_count_) +
                0.01 * cu_count_ + 0.001 * selected_sum_;
     }
 
@@ -695,9 +747,14 @@ public:
         return record(params, name);
     }
 
-    void update() override
+    void prepare() override
     {
-        ++update_count_;
+        ++prepare_count_;
+    }
+
+    void consolidate() override
+    {
+        ++consolidate_count_;
     }
 
     unsigned int number_of_parameters() const override
@@ -706,7 +763,8 @@ public:
     }
 
 private:
-    int update_count_;
+    int prepare_count_;
+    int consolidate_count_;
     double cu_count_;
     double selected_sum_;
 
@@ -734,9 +792,14 @@ public:
         return get_function("mean")->generate();
     }
 
-    void update() override
+    void prepare() override
     {
-        get_function("mean")->update();
+        get_function("mean")->prepare();
+    }
+
+    void consolidate() override
+    {
+        get_function("mean")->consolidate();
     }
 
     unsigned int number_of_parameters() const override
@@ -866,10 +929,11 @@ bool test_control_mechanism_lifecycle_resampling_and_caching()
     repos->parameters()->store("target_index", std::size_t{0});
     cm->init(repos);
 
-    // update() -> generate() -> select()
-    cm->update(repos);
-    if (!require(log->size() == 1 && (*log)[0] == "cu" && obs->total_update_calls == 1,
-                 "Expected update() to invoke ControlUpdate and Function::update()")) {
+    // prepare() -> generate() -> select() -> consolidate()
+    cm->prepare(repos);
+    if (!require(log->size() == 1 && (*log)[0] == "cu" &&
+                     obs->total_prepare_calls == 1 && obs->total_consolidate_calls == 0,
+                 "Expected prepare() to invoke PreReproduction ControlUpdate and Function::prepare()")) {
         return false;
     }
 
@@ -883,7 +947,7 @@ bool test_control_mechanism_lifecycle_resampling_and_caching()
     // Caching via already_generated: second generate() returns cached value without calling Function::generate()
     const double v1_cached = cm->generate(repos);
     if (!require(approx_equal(v1_cached, 0.75) && obs->total_generate_calls == 3,
-                 "Expected second generate() without update() to return cached value")) {
+                 "Expected second generate() without prepare() to return cached value")) {
         return false;
     }
 
@@ -906,17 +970,24 @@ bool test_control_mechanism_lifecycle_resampling_and_caching()
         return false;
     }
 
-    // update() resets already_generated so next generate() draws fresh boundary value 0.0
-    cm->update(repos);
+    // consolidate(): calls Function::consolidate() without re-running PreReproduction ControlUpdate
+    cm->consolidate(repos);
+    if (!require(log->size() == 1 && obs->total_consolidate_calls == 1,
+                 "Expected consolidate() to invoke Function::consolidate() without PreReproduction ControlUpdate")) {
+        return false;
+    }
+
+    // prepare() resets already_generated so next generate() draws fresh boundary value 0.0
+    cm->prepare(repos);
     const double v2 = cm->generate(repos);
     if (!require(approx_equal(v2, 0.0) && obs->total_generate_calls == 4 &&
-                     obs->total_update_calls == 2,
-                 "Expected update() to reset cache and accept lower boundary 0.0")) {
+                     obs->total_prepare_calls == 2,
+                 "Expected prepare() to reset cache and accept lower boundary 0.0")) {
         return false;
     }
 
     // Next cycle accepts upper boundary 1.0
-    cm->update(repos);
+    cm->prepare(repos);
     const double v3 = cm->generate(repos);
     if (!require(approx_equal(v3, 1.0) && obs->total_generate_calls == 5,
                  "Expected upper boundary 1.0 to be accepted without resampling")) {
@@ -959,7 +1030,7 @@ bool test_granularity_matrix()
 
         // Generating at index 0 populates the single shared slot; index 1 hits the same cache
         repos->parameters()->store("target_index", std::size_t{0});
-        cm->update(repos);
+        cm->prepare(repos);
         const double g0 = cm->generate(repos);
 
         repos->parameters()->store("target_index", std::size_t{1});
@@ -970,12 +1041,12 @@ bool test_granularity_matrix()
             return false;
         }
 
-        // Updating at index 1 updates the single shared function and resets the single flag
-        cm->update(repos);
+        // Preparing at index 1 prepares the single shared function and resets the single flag
+        cm->prepare(repos);
         const double g1_fresh = cm->generate(repos);
         if (!require(approx_equal(g1_fresh, 0.2) && obs->total_generate_calls == 2 &&
-                         obs->update_instance_ids.size() == 2 &&
-                         obs->update_instance_ids[0] == obs->update_instance_ids[1],
+                         obs->prepare_instance_ids.size() == 2 &&
+                         obs->prepare_instance_ids[0] == obs->prepare_instance_ids[1],
                      "Single+Single: expected shared function and single reset flag")) {
             return false;
         }
@@ -1009,17 +1080,17 @@ bool test_granularity_matrix()
         std::vector<double> gen1(kN);
         for (std::size_t idx = 0; idx < kN; ++idx) {
             repos->parameters()->store("target_index", idx);
-            cm->update(repos);
+            cm->prepare(repos);
             gen1[idx] = cm->generate(repos);
         }
         if (!require(obs->total_generate_calls == static_cast<int>(kN) &&
-                         obs->total_update_calls == static_cast<int>(kN),
-                     "Single+Multiple: expected N updates and N generates in generation 1")) {
+                         obs->total_prepare_calls == static_cast<int>(kN),
+                     "Single+Multiple: expected N prepares and N generates in generation 1")) {
             return false;
         }
-        // All updates and generates targeted the single shared function instance
+        // All prepares and generates targeted the single shared function instance
         for (std::size_t idx = 1; idx < kN; ++idx) {
-            if (!require(obs->update_instance_ids[idx] == obs->update_instance_ids[0] &&
+            if (!require(obs->prepare_instance_ids[idx] == obs->prepare_instance_ids[0] &&
                              obs->generate_instance_ids[idx] == obs->generate_instance_ids[0],
                          "Single+Multiple: expected all indices to share one Function instance")) {
                 return false;
@@ -1038,18 +1109,18 @@ bool test_granularity_matrix()
             return false;
         }
 
-        // Partial update on index 0 resets index 0 while leaving indices 1..N-1 cached
+        // Partial prepare on index 0 resets index 0 while leaving indices 1..N-1 cached
         repos->parameters()->store("target_index", std::size_t{0});
-        cm->update(repos);
+        cm->prepare(repos);
         for (std::size_t idx = 1; idx < kN; ++idx) {
             repos->parameters()->store("target_index", idx);
             if (!require(approx_equal(cm->generate(repos), gen1[idx]),
-                         "Single+Multiple: expected indices 1..N-1 to remain cached after updating index 0 only")) {
+                         "Single+Multiple: expected indices 1..N-1 to remain cached after preparing index 0 only")) {
                 return false;
             }
         }
         if (!require(obs->total_generate_calls == static_cast<int>(kN),
-                     "Single+Multiple: expected no regeneration for non-updated indices 1..N-1")) {
+                     "Single+Multiple: expected no regeneration for non-prepared indices 1..N-1")) {
             return false;
         }
 
@@ -1059,7 +1130,7 @@ bool test_granularity_matrix()
         gen2[0] = cm->generate(repos);
         for (std::size_t idx = 1; idx < kN; ++idx) {
             repos->parameters()->store("target_index", idx);
-            cm->update(repos);
+            cm->prepare(repos);
             gen2[idx] = cm->generate(repos);
         }
         if (!require(obs->total_generate_calls == static_cast<int>(2 * kN),
@@ -1101,24 +1172,24 @@ bool test_granularity_matrix()
         cm->init(repos);
 
         repos->parameters()->store("target_index", std::size_t{0});
-        cm->update(repos);
+        cm->prepare(repos);
         const double v0 = cm->generate(repos); // invokes function[0], cursor -> 1
 
-        // Calling generate() at index 1 without update() hits the single shared parameter cache
+        // Calling generate() at index 1 without prepare() hits the single shared parameter cache
         repos->parameters()->store("target_index", std::size_t{1});
         const double v1_cached = cm->generate(repos);
         if (!require(approx_equal(v0, 0.2) && approx_equal(v1_cached, 0.2) &&
                          obs->total_generate_calls == 1,
-                     "Multiple+Single: expected single parameter cache to serve index 1 before update")) {
+                     "Multiple+Single: expected single parameter cache to serve index 1 before prepare")) {
             return false;
         }
 
-        // Calling update() at index 1 updates function[1] (distinct instance from function[0]) and resets single flag
-        cm->update(repos);
+        // Calling prepare() at index 1 prepares function[1] (distinct instance from function[0]) and resets single flag
+        cm->prepare(repos);
         const double v1_fresh = cm->generate(repos); // invokes function[1] at its own cursor 0 -> 0.2
         if (!require(approx_equal(v1_fresh, 0.2) && obs->total_generate_calls == 2 &&
-                         obs->update_instance_ids.size() == 2 &&
-                         obs->update_instance_ids[0] != obs->update_instance_ids[1] &&
+                         obs->prepare_instance_ids.size() == 2 &&
+                         obs->prepare_instance_ids[0] != obs->prepare_instance_ids[1] &&
                          obs->generate_instance_ids[0] != obs->generate_instance_ids[1],
                      "Multiple+Single: expected distinct Function instances per index sharing one parameter slot")) {
             return false;
@@ -1153,7 +1224,7 @@ bool test_granularity_matrix()
         // Generate all 4 indices: each function instance starts at cursor 0 -> 0.15
         for (std::size_t idx = 0; idx < kN; ++idx) {
             repos->parameters()->store("target_index", idx);
-            cm->update(repos);
+            cm->prepare(repos);
             const double val = cm->generate(repos);
             if (!require(approx_equal(val, 0.15),
                          "Multiple+Multiple: expected independent initial function cursor at index " +
@@ -1161,15 +1232,15 @@ bool test_granularity_matrix()
                 return false;
             }
         }
-        std::set<int> unique_fn_ids(obs->update_instance_ids.begin(), obs->update_instance_ids.end());
+        std::set<int> unique_fn_ids(obs->prepare_instance_ids.begin(), obs->prepare_instance_ids.end());
         if (!require(unique_fn_ids.size() == kN,
                      "Multiple+Multiple: expected N distinct Function instances")) {
             return false;
         }
 
-        // Update & regenerate ONLY index 2 -> advances index 2 to 0.35 while indices 0, 1, 3 stay cached at 0.15
+        // Prepare & regenerate ONLY index 2 -> advances index 2 to 0.35 while indices 0, 1, 3 stay cached at 0.15
         repos->parameters()->store("target_index", std::size_t{2});
-        cm->update(repos);
+        cm->prepare(repos);
         const double v2_next = cm->generate(repos);
         if (!require(approx_equal(v2_next, 0.35) && obs->total_generate_calls == static_cast<int>(kN + 1),
                      "Multiple+Multiple: expected index 2 to advance independently to 0.35")) {
@@ -1193,7 +1264,7 @@ bool test_granularity_matrix()
 }
 
 // ============================================================================
-// 2c. SadeCrControlMechanism routing to "mean" child + root update()
+// 2c. SadeCrControlMechanism routing to "mean" child + root prepare()/consolidate()
 // ============================================================================
 bool test_sade_cr_control_mechanism_routing()
 {
@@ -1202,10 +1273,13 @@ bool test_sade_cr_control_mechanism_routing()
 
     auto log = std::make_shared<std::vector<std::string>>();
     auto cu_targets = std::make_shared<std::vector<std::shared_ptr<adef::BaseFunction>>>();
+    auto post_cu_targets = std::make_shared<std::vector<std::shared_ptr<adef::BaseFunction>>>();
     auto cs_targets = std::make_shared<std::vector<std::shared_ptr<adef::BaseFunction>>>();
 
     pm.register_type("CompositeRootSpy", std::make_shared<CompositeRootSpyFunction>(log));
     pm.register_type("SpyCU", std::make_shared<LoggingControlUpdate>("cu", log, cu_targets, true));
+    pm.register_type("PostSpyCU", std::make_shared<LoggingControlUpdate>(
+        "post_cu", log, post_cu_targets, true, adef::UpdateScope::Generation, adef::UpdatePhase::PostSelection));
     pm.register_type("SpyCS", std::make_shared<LoggingControlSelection>("cs", log, cs_targets, true));
 
     auto cfg = load_json_config(R"({
@@ -1217,7 +1291,7 @@ bool test_sade_cr_control_mechanism_routing()
             "Function": { "classname": "CompositeRootSpy" }
         },
         "ControlSelection": { "classname": "SpyCS" },
-        "ControlUpdate": [ { "classname": "SpyCU" } ]
+        "ControlUpdate": [ { "classname": "SpyCU" }, { "classname": "PostSpyCU" } ]
     })", "test_cm_sade_routing.json");
 
     auto cm = adef::make_and_setup_type<adef::SadeCrControlMechanism>(cfg, pm);
@@ -1225,19 +1299,19 @@ bool test_sade_cr_control_mechanism_routing()
     repos->parameters()->store("target_index", std::size_t{0});
     cm->init(repos);
 
-    // update(): routes ControlUpdate recording to "mean" child, then calls update() on root
-    cm->update(repos);
-    const std::vector<std::string> expected_update_log = {
+    // prepare(): routes PreReproduction ControlUpdate recording to "mean" child, then calls prepare() on root
+    cm->prepare(repos);
+    const std::vector<std::string> expected_prepare_log = {
         "cu",
         "mean_record:cu",
-        "root_update",
-        "mean_update",
-        "stddev_update"
+        "root_prepare",
+        "mean_prepare",
+        "stddev_prepare"
     };
-    if (!require(*log == expected_update_log &&
+    if (!require(*log == expected_prepare_log &&
                      cu_targets->size() == 1 &&
                      (*cu_targets)[0]->function_name() == "mean",
-                 "SadeCrControlMechanism::update() did not route update to \"mean\" and invoke root::update()")) {
+                 "SadeCrControlMechanism::prepare() did not route update to \"mean\" and invoke root::prepare()")) {
         return false;
     }
 
@@ -1259,6 +1333,23 @@ bool test_sade_cr_control_mechanism_routing()
                      cs_targets->size() == 1 &&
                      (*cs_targets)[0]->function_name() == "mean",
                  "SadeCrControlMechanism::select() did not route selection recording to \"mean\" child")) {
+        return false;
+    }
+
+    // consolidate(): routes PostSelection ControlUpdate recording to "mean" child, then calls consolidate() on root
+    log->clear();
+    cm->consolidate(repos);
+    const std::vector<std::string> expected_consolidate_log = {
+        "post_cu",
+        "mean_record:post_cu",
+        "root_consolidate",
+        "mean_consolidate",
+        "stddev_consolidate"
+    };
+    if (!require(*log == expected_consolidate_log &&
+                     post_cu_targets->size() == 1 &&
+                     (*post_cu_targets)[0]->function_name() == "mean",
+                 "SadeCrControlMechanism::consolidate() did not route post-selection update to \"mean\" and invoke root::consolidate()")) {
         return false;
     }
 
@@ -1299,7 +1390,7 @@ bool test_sde_f_control_mechanism()
 
         const std::vector<double> expected = {0.35, 0.25, 0.0, 0.65};
         for (std::size_t step = 0; step < expected.size(); ++step) {
-            cm->update(repos);
+            cm->prepare(repos);
             const double val = cm->generate(repos);
             if (!require(approx_equal(val, expected[step]) &&
                              obs->total_generate_calls == static_cast<int>(step + 1),
@@ -1395,16 +1486,16 @@ bool test_sde_f_control_mechanism()
 
             // Generation 1: ALL individuals (0, 1, 2) must read exclusively from initial {0.11, 0.22, 0.33}
             if (use_two_tier) {
-                cm->update_generation(repos);
+                cm->prepare_generation(repos);
             }
             for (std::size_t idx = 0; idx < 3; ++idx) {
                 obs->recorded_values.clear();
                 repos->parameters()->store("target_index", idx);
                 if (use_two_tier) {
-                    cm->update_individual(repos);
+                    cm->prepare_individual(repos);
                 }
                 else {
-                    cm->update(repos);
+                    cm->prepare(repos);
                 }
                 const std::set<double> seen_set(obs->recorded_values.begin(), obs->recorded_values.end());
                 if (!require(obs->recorded_values.size() == 3 && seen_set == initial_set,
@@ -1421,16 +1512,16 @@ bool test_sde_f_control_mechanism()
 
             // Generation 2: ALL individuals (0, 1, 2) must read exclusively from generation 1's snapshot {0.88, 0.88, 0.88}
             if (use_two_tier) {
-                cm->update_generation(repos);
+                cm->prepare_generation(repos);
             }
             for (std::size_t idx = 0; idx < 3; ++idx) {
                 obs->recorded_values.clear();
                 repos->parameters()->store("target_index", idx);
                 if (use_two_tier) {
-                    cm->update_individual(repos);
+                    cm->prepare_individual(repos);
                 }
                 else {
-                    cm->update(repos);
+                    cm->prepare(repos);
                 }
                 const std::set<double> seen_set(obs->recorded_values.begin(), obs->recorded_values.end());
                 if (!require(obs->recorded_values.size() == 3 && seen_set == gen1_set,
@@ -1504,24 +1595,24 @@ bool test_indirect_control_mechanism_delegation_ordering()
     repos->parameters()->store("target_index", std::size_t{0});
     cm->init(repos);
 
-    // Cold-start update() + generate():
-    // update() now updates inner cm_ FIRST, draws the current-generation leaf once,
-    // applies outer updates_ and leaf->update(), and resets outer cache.
+    // Cold-start prepare() + generate():
+    // prepare() prepares inner cm_ FIRST, draws the current-generation leaf once,
+    // applies outer PreReproduction updates_ and leaf->prepare(), and resets outer cache.
     // Subsequent outer generate() hits inner cache and does NOT double-draw.
-    cm->update(repos);
+    cm->prepare(repos);
     const double g1 = cm->generate(repos);
     const std::vector<std::string> expected_cycle = {
-        "inner_update",           // cm_->update(repos) -> inner updates_
-        "inner_ctrl_fn_update",   // cm_->update(repos) -> inner function update()
-        "inner_param_reset",      // cm_->update(repos) -> inner parameter reset
-        "inner_ctrl_fn_generate", // cm_->generate(repos) draws current-generation leaf once
-        "outer_update",           // outer updates_ receive current-generation leaf
-        "leaf_update",            // leaf->update() updates current-generation leaf before use
-        "outer_param_reset",      // parameter_->reset_already_generated(index)
-        "leaf_generate"           // outer generate() hits inner cache and uses updated leaf
+        "inner_update",            // cm_->prepare(repos) -> inner PreReproduction updates_
+        "inner_ctrl_fn_prepare",   // cm_->prepare(repos) -> inner function prepare()
+        "inner_param_reset",       // cm_->prepare(repos) -> inner parameter reset
+        "inner_ctrl_fn_generate",  // cm_->generate(repos) draws current-generation leaf once
+        "outer_update",            // outer PreReproduction updates_ receive current-generation leaf
+        "leaf_prepare",            // leaf->prepare() prepares current-generation leaf before use
+        "outer_param_reset",       // parameter_->reset_already_generated(index)
+        "leaf_generate"            // outer generate() hits inner cache and uses prepared leaf
     };
     if (!require(approx_equal(g1, 0.5) && *log == expected_cycle,
-                 "IndirectControlMechanism cold update()->generate() delegation ordering mismatch")) {
+                 "IndirectControlMechanism cold prepare()->generate() delegation ordering mismatch")) {
         return false;
     }
 
@@ -1542,16 +1633,28 @@ bool test_indirect_control_mechanism_delegation_ordering()
         return false;
     }
 
-    // Warm-cache update() + generate() (second generation): identical clean single-draw ordering
+    // consolidate(): consolidates unique leaves and then inner cm_
     log->clear();
-    cm->update(repos);
-    const double g2 = cm->generate(repos);
-    if (!require(approx_equal(g2, 0.5) && *log == expected_cycle,
-                 "IndirectControlMechanism warm update()->generate() delegation ordering mismatch")) {
+    cm->consolidate(repos);
+    const std::vector<std::string> expected_consolidate = {
+        "leaf_consolidate",
+        "inner_ctrl_fn_consolidate"
+    };
+    if (!require(*log == expected_consolidate,
+                 "IndirectControlMechanism::consolidate() delegation ordering mismatch")) {
         return false;
     }
 
-    // Two-tier update_generation() + update_individual() ordering with Generation-scoped inner CU
+    // Warm-cache prepare() + generate() (second generation): identical clean single-draw ordering
+    log->clear();
+    cm->prepare(repos);
+    const double g2 = cm->generate(repos);
+    if (!require(approx_equal(g2, 0.5) && *log == expected_cycle,
+                 "IndirectControlMechanism warm prepare()->generate() delegation ordering mismatch")) {
+        return false;
+    }
+
+    // Two-tier prepare_generation() + prepare_individual() ordering with Generation-scoped inner CU
     {
         adef::PrototypeManager pm2;
         adef::register_type(pm2);
@@ -1592,38 +1695,38 @@ bool test_indirect_control_mechanism_delegation_ordering()
         auto repos2 = std::make_shared<TestRepository>();
         cm2->init(repos2);
 
-        cm2->update_generation(repos2);
+        cm2->prepare_generation(repos2);
         for (std::size_t idx = 0; idx < 2; ++idx) {
             repos2->parameters()->store("target_index", idx);
-            cm2->update_individual(repos2);
+            cm2->prepare_individual(repos2);
             (void)cm2->generate(repos2);
         }
 
         const std::vector<std::string> expected_two_tier = {
             "inner_gen_update",
-            "inner_ctrl_fn_update",
+            "inner_ctrl_fn_prepare",
             "inner_param_reset_all",
             // individual 0
             "inner_ctrl_fn_generate",
             "outer_update",
-            "leaf_update",
+            "leaf_prepare",
             "outer_param_reset",
             "leaf_generate",
             // individual 1
             "inner_ctrl_fn_generate",
             "outer_update",
-            "leaf_update",
+            "leaf_prepare",
             "outer_param_reset",
             "leaf_generate"
         };
         if (!require(*log2 == expected_two_tier,
-                     "IndirectControlMechanism two-tier update_generation()/update_individual() ordering mismatch")) {
+                     "IndirectControlMechanism two-tier prepare_generation()/prepare_individual() ordering mismatch")) {
             return false;
         }
     }
 
     // Cold-start leaf parameter initialization: non-(0, 1) Normal/Cauchy distributions must be
-    // updated BEFORE generate() is called on generation 1 (never falling back to default (0, 1)).
+    // prepared BEFORE generate() is called on generation 1 (never falling back to default (0, 1)).
     {
         adef::PrototypeManager pm3;
         adef::register_type(pm3);
@@ -1662,7 +1765,7 @@ bool test_indirect_control_mechanism_delegation_ordering()
 
         auto proto3 = adef::make_and_setup_type<adef::RealIndirectControlMechanism>(cfg3, pm3);
 
-        // Test both standalone update() and two-tier update_generation()/update_individual()
+        // Test both standalone prepare() and two-tier prepare_generation()/prepare_individual()
         for (bool use_two_tier : {false, true}) {
             auto cm3 = proto3->clone();
             auto repos3 = std::make_shared<TestRepository>();
@@ -1670,21 +1773,21 @@ bool test_indirect_control_mechanism_delegation_ordering()
             cm3->init(repos3);
 
             if (use_two_tier) {
-                cm3->update_generation(repos3);
+                cm3->prepare_generation(repos3);
             }
             for (std::size_t idx = 0; idx < 4; ++idx) {
                 repos3->parameters()->store("target_index", idx);
                 if (use_two_tier) {
-                    cm3->update_individual(repos3);
+                    cm3->prepare_individual(repos3);
                 }
                 else {
-                    cm3->update(repos3);
+                    cm3->prepare(repos3);
                 }
                 const double val = cm3->generate(repos3);
                 const bool near_configured =
                     (std::abs(val - 100.0) < 1.0) || (std::abs(val - 200.0) < 1.0);
                 if (!require(near_configured,
-                             "IndirectControlMechanism cold start generated from un-updated default (0, 1) leaf: " +
+                             "IndirectControlMechanism cold start generated from un-prepared default (0, 1) leaf: " +
                                  std::to_string(val))) {
                     return false;
                 }
@@ -1727,13 +1830,14 @@ bool test_prototype_clone_isolation()
             repos->parameters()->store("generation", gen);
             for (std::size_t idx = 0; idx < pop_size; ++idx) {
                 repos->parameters()->store("target_index", idx);
-                cm->update(repos);
+                cm->prepare(repos);
                 generated.push_back(cm->generate(repos));
             }
             for (std::size_t idx = 0; idx < pop_size; ++idx) {
                 repos->parameters()->store("target_index", idx);
                 cm->select(repos);
             }
+            cm->consolidate(repos);
         }
         return generated;
     };
@@ -1762,7 +1866,7 @@ bool test_prototype_clone_isolation()
         live_clone->init(live_repos);
         live_repos->parameters()->store("generation", 1u);
         live_repos->parameters()->store("target_index", std::size_t{0});
-        live_clone->update(live_repos);
+        live_clone->prepare(live_repos);
         const double live_cached_before = live_clone->generate(live_repos);
 
         const auto mutated_out = drive_cm(mutated_clone, pop_size, 6, 999u, true, label + "_mut");
@@ -2037,13 +2141,13 @@ bool test_roulette_wheel_repeated_update_characterization()
             twice_fn->record({ 2.0 }, parent, better_offspring);
         }
 
-        // Single update(): computes scores [0.0, 1.0] and clears scores_
-        once_fn->update();
+        // Single consolidate(): computes scores [0.0, 1.0] and clears scores_
+        once_fn->consolidate();
 
-        // Repeated update(): 1st call computes [0.0, 1.0] and clears scores_;
+        // Repeated consolidate(): 1st call computes [0.0, 1.0] and clears scores_;
         // 2nd call sees empty scores_ and overwrites both score_ values with 0.0.
-        twice_fn->update();
-        twice_fn->update();
+        twice_fn->consolidate();
+        twice_fn->consolidate();
 
         int once_picked_two = 0;
         int twice_picked_two = 0;
@@ -2124,53 +2228,47 @@ bool test_roulette_wheel_repeated_update_characterization()
         auto repos_twice = prepare_and_record(cm_twice, "twice");
         auto repos_two_tier = prepare_and_record(cm_two_tier, "twotier");
 
-        // Hit learning_period = 2 trigger generation (gen = LP + 1 = 3):
-        // 1) cm_once updates ONCE (target_index = 0)
-        repos_once->parameters()->store("generation", 3u);
-        repos_once->parameters()->store("target_index", std::size_t{0});
-        cm_once->update(repos_once);
+        // Hit learning_period = 2 consolidation generation (completed gen = LP = 2):
+        // 1) cm_once consolidates ONCE
+        repos_once->parameters()->store("generation", 2u);
+        cm_once->consolidate(repos_once);
 
-        // 2) cm_twice calls legacy update() TWICE in gen = 3 (target_index = 0, then 1) ->
+        // 2) cm_twice calls consolidate() TWICE at completed gen = 2 ->
         //    LearningPeriodFunction defense-in-depth prevents wiping scores on the second call.
+        repos_twice->parameters()->store("generation", 2u);
+        cm_twice->consolidate(repos_twice);
+        cm_twice->consolidate(repos_twice);
+
+        // 3) cm_two_tier consolidates at gen = 2, then runs pre-reproduction prepare_generation()
+        //    + prepare_individual() in gen = 3 -> RouletteWheelSelectionFunction::consolidate()
+        //    executes strictly once and prepare* never wipes scores.
+        repos_two_tier->parameters()->store("generation", 2u);
+        cm_two_tier->consolidate(repos_two_tier);
+
+        // Switch to next generation (gen = 3) and verify learned score favoring 2.0 is preserved
+        repos_once->parameters()->store("generation", 3u);
         repos_twice->parameters()->store("generation", 3u);
-        repos_twice->parameters()->store("target_index", std::size_t{0});
-        cm_twice->update(repos_twice);
-        repos_twice->parameters()->store("target_index", std::size_t{1});
-        cm_twice->update(repos_twice);
-
-        // 3) cm_two_tier uses update_generation() once + update_individual() for all N individuals ->
-        //    RouletteWheelSelectionFunction::update() executes strictly once.
         repos_two_tier->parameters()->store("generation", 3u);
-        cm_two_tier->update_generation(repos_two_tier);
-        for (std::size_t idx = 0; idx < 2; ++idx) {
-            repos_two_tier->parameters()->store("target_index", idx);
-            cm_two_tier->update_individual(repos_two_tier);
-        }
-
-        // Switch to non-update generation (gen = 4) and verify learned score favoring 2.0 is preserved
-        repos_once->parameters()->store("generation", 4u);
-        repos_twice->parameters()->store("generation", 4u);
-        repos_two_tier->parameters()->store("generation", 4u);
         int cm_once_twos = 0;
         int cm_twice_twos = 0;
         int cm_two_tier_twos = 0;
         constexpr int kCmDraws = 400;
         for (int i = 0; i < kCmDraws; ++i) {
             repos_once->parameters()->store("target_index", std::size_t{0});
-            cm_once->update(repos_once);
+            cm_once->prepare(repos_once);
             if (approx_equal(cm_once->generate(repos_once), 2.0)) {
                 ++cm_once_twos;
             }
 
             repos_twice->parameters()->store("target_index", std::size_t{0});
-            cm_twice->update(repos_twice);
+            cm_twice->prepare(repos_twice);
             if (approx_equal(cm_twice->generate(repos_twice), 2.0)) {
                 ++cm_twice_twos;
             }
 
-            cm_two_tier->update_generation(repos_two_tier);
+            cm_two_tier->prepare_generation(repos_two_tier);
             repos_two_tier->parameters()->store("target_index", std::size_t{0});
-            cm_two_tier->update_individual(repos_two_tier);
+            cm_two_tier->prepare_individual(repos_two_tier);
             if (approx_equal(cm_two_tier->generate(repos_two_tier), 2.0)) {
                 ++cm_two_tier_twos;
             }
@@ -2179,7 +2277,7 @@ bool test_roulette_wheel_repeated_update_characterization()
         if (!require(cm_once_twos == kCmDraws &&
                          cm_twice_twos == kCmDraws &&
                          cm_two_tier_twos == kCmDraws,
-                     "Expected SingleControlFunction + LearningPeriodFunction to preserve RouletteWheel scores across repeated same-gen and two-tier updates")) {
+                     "Expected SingleControlFunction + LearningPeriodFunction to preserve RouletteWheel scores across repeated same-gen consolidate and two-tier prepare calls")) {
             return false;
         }
     }
@@ -2516,10 +2614,27 @@ public:
         return record(params, name);
     }
 
-    void update() override
+    void prepare() override
     {
         if (log_) {
-            log_->push_back("inner_ctrl_fn_update");
+            log_->push_back("inner_ctrl_fn_prepare");
+        }
+    }
+
+    void consolidate() override
+    {
+        if (log_) {
+            log_->push_back("inner_ctrl_fn_consolidate");
+        }
+    }
+
+    void for_each_controlled_function(
+        const std::function<void(std::shared_ptr<adef::BaseFunction>)>& func) const override
+    {
+        for (const auto& leaf : leaves_) {
+            if (leaf) {
+                func(leaf);
+            }
         }
     }
 
@@ -2648,32 +2763,32 @@ bool test_two_tier_update_and_batch_interfaces()
         auto repos = std::make_shared<TestRepository>();
         cm->init(repos);
 
-        cm->update_generation(repos);
+        cm->prepare_generation(repos);
         for (std::size_t i = 0; i < kN; ++i) {
             repos->parameters()->store("target_index", i);
-            cm->update_individual(repos);
+            cm->prepare_individual(repos);
             if (!require(approx_equal(cm->generate(repos), 0.2),
                          "Two-tier Single+Single: expected shared generation-level draw 0.2")) {
                 return false;
             }
         }
-        if (!require(obs->total_update_calls == 1 && obs->total_generate_calls == 1,
-                     "Two-tier Single+Single: expected 1 update and 1 generate per generation")) {
+        if (!require(obs->total_prepare_calls == 1 && obs->total_generate_calls == 1,
+                     "Two-tier Single+Single: expected 1 prepare and 1 generate per generation")) {
             return false;
         }
 
         // Next generation draws fresh shared value 0.4
-        cm->update_generation(repos);
+        cm->prepare_generation(repos);
         repos->parameters()->store("target_index", std::size_t{0});
-        cm->update_individual(repos);
+        cm->prepare_individual(repos);
         if (!require(approx_equal(cm->generate(repos), 0.4) &&
-                         obs->total_update_calls == 2 && obs->total_generate_calls == 2,
+                         obs->total_prepare_calls == 2 && obs->total_generate_calls == 2,
                      "Two-tier Single+Single: expected generation 2 to draw 0.4")) {
             return false;
         }
     }
 
-    //     2) SingleFn + MultipleParam: 1 update() per generation, N independent generate() calls
+    //     2) SingleFn + MultipleParam: 1 prepare() per generation, N independent generate() calls
     {
         adef::PrototypeManager pm;
         adef::register_type(pm);
@@ -2692,23 +2807,23 @@ bool test_two_tier_update_and_batch_interfaces()
         auto repos = std::make_shared<TestRepository>();
         cm->init(repos);
 
-        cm->update_generation(repos);
+        cm->prepare_generation(repos);
         for (std::size_t i = 0; i < kN; ++i) {
             repos->parameters()->store("target_index", i);
-            cm->update_individual(repos);
+            cm->prepare_individual(repos);
             const double val = cm->generate(repos);
             if (!require(approx_equal(val, 0.1 * static_cast<double>(i + 1)),
                          "Two-tier Single+Multiple: expected independent draw per individual")) {
                 return false;
             }
         }
-        if (!require(obs->total_update_calls == 1 && obs->total_generate_calls == static_cast<int>(kN),
-                     "Two-tier Single+Multiple: expected 1 Function::update() and N generate() calls")) {
+        if (!require(obs->total_prepare_calls == 1 && obs->total_generate_calls == static_cast<int>(kN),
+                     "Two-tier Single+Multiple: expected 1 Function::prepare() and N generate() calls")) {
             return false;
         }
     }
 
-    //     3) MultipleFn + SingleParam: N distinct Function::update() calls in update_generation(),
+    //     3) MultipleFn + SingleParam: N distinct Function::prepare() calls in prepare_generation(),
     //        1 shared generate() per generation
     {
         adef::PrototypeManager pm;
@@ -2732,40 +2847,40 @@ bool test_two_tier_update_and_batch_interfaces()
         auto repos = std::make_shared<TestRepository>();
         cm->init(repos);
 
-        cm->update_generation(repos);
-        std::set<int> gen1_updated_ids(obs->update_instance_ids.begin(), obs->update_instance_ids.end());
-        if (!require(obs->total_update_calls == static_cast<int>(kN) && gen1_updated_ids.size() == kN,
-                     "Two-tier Multiple+Single: expected update_generation() to update all N distinct functions")) {
+        cm->prepare_generation(repos);
+        std::set<int> gen1_prepared_ids(obs->prepare_instance_ids.begin(), obs->prepare_instance_ids.end());
+        if (!require(obs->total_prepare_calls == static_cast<int>(kN) && gen1_prepared_ids.size() == kN,
+                     "Two-tier Multiple+Single: expected prepare_generation() to prepare all N distinct functions")) {
             return false;
         }
         for (std::size_t i = 0; i < kN; ++i) {
             repos->parameters()->store("target_index", i);
-            cm->update_individual(repos);
+            cm->prepare_individual(repos);
             if (!require(approx_equal(cm->generate(repos), 0.2),
                          "Two-tier Multiple+Single: expected shared generation-level draw 0.2")) {
                 return false;
             }
         }
-        if (!require(obs->total_update_calls == static_cast<int>(kN) && obs->total_generate_calls == 1,
-                     "Two-tier Multiple+Single: expected no extra update() and 1 shared generate() in gen 1")) {
+        if (!require(obs->total_prepare_calls == static_cast<int>(kN) && obs->total_generate_calls == 1,
+                     "Two-tier Multiple+Single: expected no extra prepare() and 1 shared generate() in gen 1")) {
             return false;
         }
 
-        // Next generation updates all N functions again and draws fresh shared value 0.4
-        cm->update_generation(repos);
+        // Next generation prepares all N functions again and draws fresh shared value 0.4
+        cm->prepare_generation(repos);
         repos->parameters()->store("target_index", std::size_t{0});
-        cm->update_individual(repos);
+        cm->prepare_individual(repos);
         if (!require(approx_equal(cm->generate(repos), 0.4) &&
-                         obs->total_update_calls == static_cast<int>(2 * kN) &&
+                         obs->total_prepare_calls == static_cast<int>(2 * kN) &&
                          obs->total_generate_calls == 2,
-                     "Two-tier Multiple+Single: expected generation 2 to update all N functions and draw 0.4")) {
+                     "Two-tier Multiple+Single: expected generation 2 to prepare all N functions and draw 0.4")) {
             return false;
         }
     }
 
-    //     4) MultipleFn + MultipleParam (with Generation-scoped ControlUpdate):
-    //        update_generation() iterates all N distinct functions once (applying Generation CU and Function::update()),
-    //        and each individual generates independently without extra update() calls.
+    //     4) MultipleFn + MultipleParam (with Generation-scoped PreReproduction ControlUpdate):
+    //        prepare_generation() iterates all N distinct functions once (applying Generation CU and Function::prepare()),
+    //        and each individual generates independently without extra prepare() calls.
     {
         adef::PrototypeManager pm;
         adef::register_type(pm);
@@ -2791,22 +2906,22 @@ bool test_two_tier_update_and_batch_interfaces()
         auto repos = std::make_shared<TestRepository>();
         cm->init(repos);
 
-        cm->update_generation(repos);
-        std::set<int> gen1_updated_ids(obs->update_instance_ids.begin(), obs->update_instance_ids.end());
+        cm->prepare_generation(repos);
+        std::set<int> gen1_prepared_ids(obs->prepare_instance_ids.begin(), obs->prepare_instance_ids.end());
         std::set<adef::BaseFunction*> gen1_cu_ptrs;
         for (const auto& t : *cu_targets) {
             gen1_cu_ptrs.insert(t.get());
         }
-        if (!require(obs->total_update_calls == static_cast<int>(kN) &&
-                         gen1_updated_ids.size() == kN &&
+        if (!require(obs->total_prepare_calls == static_cast<int>(kN) &&
+                         gen1_prepared_ids.size() == kN &&
                          cu_targets->size() == kN &&
                          gen1_cu_ptrs.size() == kN,
-                     "Two-tier Multiple+Multiple: expected update_generation() to apply Generation CU and update() across all N distinct functions")) {
+                     "Two-tier Multiple+Multiple: expected prepare_generation() to apply Generation CU and prepare() across all N distinct functions")) {
             return false;
         }
         for (std::size_t i = 0; i < kN; ++i) {
             repos->parameters()->store("target_index", i);
-            cm->update_individual(repos);
+            cm->prepare_individual(repos);
             if (!require(approx_equal(cm->generate(repos), 0.15),
                          "Two-tier Multiple+Multiple: expected independent gen 1 draw 0.15 at index " +
                              std::to_string(i))) {
@@ -2814,26 +2929,26 @@ bool test_two_tier_update_and_batch_interfaces()
             }
         }
         std::set<int> gen1_generated_ids(obs->generate_instance_ids.begin(), obs->generate_instance_ids.end());
-        if (!require(obs->total_update_calls == static_cast<int>(kN) &&
+        if (!require(obs->total_prepare_calls == static_cast<int>(kN) &&
                          obs->total_generate_calls == static_cast<int>(kN) &&
                          gen1_generated_ids.size() == kN &&
                          cu_targets->size() == kN,
-                     "Two-tier Multiple+Multiple: expected N distinct generate() calls and no per-individual updates in gen 1")) {
+                     "Two-tier Multiple+Multiple: expected N distinct generate() calls and no per-individual prepares in gen 1")) {
             return false;
         }
 
         // Generation 2 resets all N parameter flags and advances each function independently to 0.35
-        cm->update_generation(repos);
+        cm->prepare_generation(repos);
         for (std::size_t i = 0; i < kN; ++i) {
             repos->parameters()->store("target_index", i);
-            cm->update_individual(repos);
+            cm->prepare_individual(repos);
             if (!require(approx_equal(cm->generate(repos), 0.35),
                          "Two-tier Multiple+Multiple: expected independent gen 2 draw 0.35 at index " +
                              std::to_string(i))) {
                 return false;
             }
         }
-        if (!require(obs->total_update_calls == static_cast<int>(2 * kN) &&
+        if (!require(obs->total_prepare_calls == static_cast<int>(2 * kN) &&
                          obs->total_generate_calls == static_cast<int>(2 * kN) &&
                          cu_targets->size() == 2 * kN,
                      "Two-tier Multiple+Multiple: expected gen 2 totals to match 2*N")) {
@@ -2842,7 +2957,7 @@ bool test_two_tier_update_and_batch_interfaces()
     }
 
     // 4c. Granularity boundary: SingleControlFunction + Individual-scoped CurrentFitnessControlUpdate
-    //     MUST still run Function::update() per individual so IsadeFFunction sees each individual's current fitness.
+    //     MUST still run Function::prepare() per individual so IsadeFFunction sees each individual's current fitness.
     {
         adef::PrototypeManager pm;
         adef::register_type(pm);
@@ -2888,10 +3003,10 @@ bool test_two_tier_update_and_batch_interfaces()
         std::vector<double> tt_vals;
         {
             auto scope = repos_tt->enter_read_only_population_scope();
-            cm_two_tier->update_generation(repos_tt);
+            cm_two_tier->prepare_generation(repos_tt);
             for (std::size_t idx = 0; idx < 3; ++idx) {
                 repos_tt->parameters()->store("target_index", idx);
-                cm_two_tier->update_individual(repos_tt);
+                cm_two_tier->prepare_individual(repos_tt);
                 tt_vals.push_back(cm_two_tier->generate(repos_tt));
             }
         }
@@ -2899,7 +3014,7 @@ bool test_two_tier_update_and_batch_interfaces()
         std::vector<double> leg_vals;
         for (std::size_t idx = 0; idx < 3; ++idx) {
             repos_leg->parameters()->store("target_index", idx);
-            cm_legacy->update(repos_leg);
+            cm_legacy->prepare(repos_leg);
             leg_vals.push_back(cm_legacy->generate(repos_leg));
         }
 
@@ -2911,14 +3026,17 @@ bool test_two_tier_update_and_batch_interfaces()
         }
     }
 
-    // 4d. SadeCrControlMechanism two-tier update routes Generation CU to "mean" and calls update() ONCE per generation
+    // 4d. SadeCrControlMechanism two-tier prepare routes Generation CU to "mean" and calls prepare() ONCE per generation,
+    //     and consolidate() routes PostSelection CU to "mean" and calls consolidate() ONCE per generation.
     {
         adef::PrototypeManager pm;
         adef::register_type(pm);
         auto log = std::make_shared<std::vector<std::string>>();
         pm.register_type("CompositeRootSpy", std::make_shared<CompositeRootSpyFunction>(log));
         pm.register_type("GenSpyCU", std::make_shared<LoggingControlUpdate>(
-            "gen_cu", log, nullptr, true, adef::UpdateScope::Generation));
+            "gen_cu", log, nullptr, true, adef::UpdateScope::Generation, adef::UpdatePhase::PreReproduction));
+        pm.register_type("PostGenSpyCU", std::make_shared<LoggingControlUpdate>(
+            "post_gen_cu", log, nullptr, true, adef::UpdateScope::Generation, adef::UpdatePhase::PostSelection));
 
         auto cfg = load_json_config(R"({
             "classname": "SadeCrControlMechanism",
@@ -2929,33 +3047,39 @@ bool test_two_tier_update_and_batch_interfaces()
                 "Function": { "classname": "CompositeRootSpy" }
             },
             "ControlSelection": { "classname": "NonInfoControlSelection" },
-            "ControlUpdate": [ { "classname": "GenSpyCU" } ]
+            "ControlUpdate": [ { "classname": "GenSpyCU" }, { "classname": "PostGenSpyCU" } ]
         })", "test_cm_sade_twotier.json");
 
         auto cm = adef::make_and_setup_type<adef::SadeCrControlMechanism>(cfg, pm);
         auto repos = std::make_shared<TestRepository>();
         cm->init(repos);
 
-        cm->update_generation(repos);
+        cm->prepare_generation(repos);
         for (std::size_t i = 0; i < kN; ++i) {
             repos->parameters()->store("target_index", i);
-            cm->update_individual(repos);
+            cm->prepare_individual(repos);
             (void)cm->generate(repos);
         }
+        cm->consolidate(repos);
 
         const std::vector<std::string> expected_log = {
             "gen_cu",
             "mean_record:gen_cu",
-            "root_update",
-            "mean_update",
-            "stddev_update",
+            "root_prepare",
+            "mean_prepare",
+            "stddev_prepare",
             "root_generate",
             "root_generate",
             "root_generate",
-            "root_generate"
+            "root_generate",
+            "post_gen_cu",
+            "mean_record:post_gen_cu",
+            "root_consolidate",
+            "mean_consolidate",
+            "stddev_consolidate"
         };
         if (!require(*log == expected_log,
-                     "SadeCrControlMechanism two-tier update did not execute generation update once and generate N times")) {
+                     "SadeCrControlMechanism two-tier prepare/consolidate did not execute once per generation and generate N times")) {
             return false;
         }
     }
@@ -3068,13 +3192,14 @@ bool test_two_tier_update_and_batch_interfaces()
                 }
             }
             env_sel->select(repos);
+            repos->consolidate_control_mechanisms();
         }
         if (!require(rewarded > 0, "SaNSDE e2e setup: expected at least one 0.75 draw during generations 1..2")) {
             return false;
         }
 
-        // Generation 3 (hits learning_period = 2 at G = LP + 1 = 3): RouletteWheelSelectionFunction::update()
-        // runs ONCE, so candidate 0.75 gets positive score while 0.25 stays 0 -> ALL 8 individuals MUST pick 0.75!
+        // Generation 3 (after consolidation at end of completed gen = LP = 2): RouletteWheelSelectionFunction::consolidate()
+        // ran ONCE, so candidate 0.75 has positive score while 0.25 stays 0 -> ALL 8 individuals MUST pick 0.75!
         repos->parameters()->store("generation", 3u);
         mutation->mutate(repos);
         const auto& gen3_f = stats->recorded(adef::Statistics::Item::f).at(2);
@@ -3258,10 +3383,10 @@ bool test_two_tier_update_and_batch_interfaces()
         };
 
         // Generation 1: draw leaf_a (0.25) once, reuse for all 4 individuals, and attribute all 4 select() calls to leaf_a
-        cm->update_generation(repos);
+        cm->prepare_generation(repos);
         for (std::size_t idx = 0; idx < kN; ++idx) {
             repos->parameters()->store("target_index", idx);
-            cm->update_individual(repos);
+            cm->prepare_individual(repos);
             const double val = cm->generate(repos);
             if (!require(approx_equal(val, 0.25),
                          "Indirect outer-Single + inner-Individual: expected shared value 0.25 in gen 1")) {
@@ -3269,9 +3394,9 @@ bool test_two_tier_update_and_batch_interfaces()
             }
         }
         if (!require(count_event("inner_ind_cu") == 1 &&
-                         count_event("inner_ctrl_fn_update") == 1 &&
+                         count_event("inner_ctrl_fn_prepare") == 1 &&
                          count_event("inner_ctrl_fn_generate") == 1,
-                     "Indirect outer-Single + inner-Individual: expected inner update/generate strictly once in gen 1")) {
+                     "Indirect outer-Single + inner-Individual: expected inner prepare/generate strictly once in gen 1")) {
             return false;
         }
 
@@ -3297,10 +3422,10 @@ bool test_two_tier_update_and_batch_interfaces()
         // Generation 2: fresh outer reset draws leaf_b (0.75) once and attributes all 4 select() calls to leaf_b
         outer_cs_targets->clear();
         inner_recorded_leaves->clear();
-        cm->update_generation(repos);
+        cm->prepare_generation(repos);
         for (std::size_t idx = 0; idx < kN; ++idx) {
             repos->parameters()->store("target_index", idx);
-            cm->update_individual(repos);
+            cm->prepare_individual(repos);
             const double val = cm->generate(repos);
             if (!require(approx_equal(val, 0.75),
                          "Indirect outer-Single + inner-Individual: expected shared value 0.75 in gen 2")) {
@@ -3315,7 +3440,7 @@ bool test_two_tier_update_and_batch_interfaces()
                          count_event("inner_ctrl_fn_generate") == 2 &&
                          outer_cs_targets->size() == kN &&
                          inner_recorded_leaves->size() == kN,
-                     "Indirect outer-Single + inner-Individual: expected strictly one draw/update and no late draw in gen 2")) {
+                     "Indirect outer-Single + inner-Individual: expected strictly one draw/prepare and no late draw in gen 2")) {
             return false;
         }
         for (std::size_t idx = 0; idx < kN; ++idx) {
@@ -3326,17 +3451,18 @@ bool test_two_tier_update_and_batch_interfaces()
         }
     }
 
-    // 4h. IndirectControlMechanism null guards: null cm_ and null leaf in update() / update_generation() / update_individual()
+    // 4h. IndirectControlMechanism null guards: null cm_ and null leaf in prepare* / consolidate
     {
         // Null cm_ (and null parameter_): must return cleanly even without "target_index"
         adef::RealIndirectControlMechanism empty_cm;
         auto repos = std::make_shared<TestRepository>();
-        empty_cm.update(repos);
-        empty_cm.update_generation(repos);
-        empty_cm.update_individual(repos);
+        empty_cm.prepare(repos);
+        empty_cm.prepare_generation(repos);
+        empty_cm.prepare_individual(repos);
+        empty_cm.consolidate(repos);
     }
     {
-        // Non-null cm_ returning a null leaf with active ControlUpdates: must skip updates_ and leaf->update() safely
+        // Non-null cm_ returning a null leaf with active ControlUpdates: must skip updates_ and leaf->prepare()/consolidate() safely
         adef::PrototypeManager pm;
         adef::register_type(pm);
         auto log = std::make_shared<std::vector<std::string>>();
@@ -3373,9 +3499,10 @@ bool test_two_tier_update_and_batch_interfaces()
         repos->parameters()->store("target_index", std::size_t{0});
         cm->init(repos);
 
-        cm->update(repos);
-        cm->update_generation(repos);
-        cm->update_individual(repos);
+        cm->prepare(repos);
+        cm->prepare_generation(repos);
+        cm->prepare_individual(repos);
+        cm->consolidate(repos);
 
         for (const auto& entry : *log) {
             if (!require(entry != "outer_cu",

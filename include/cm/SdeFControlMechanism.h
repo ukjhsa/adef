@@ -21,14 +21,15 @@ The difference between this and ControlMechanism:
   (@c std::abs(x - std::trunc(x))) when @c "repair_policy" is omitted in JSON,
   applied uniformly across initialization and generate() without overriding
   generate(). Explicit @c "repair_policy" settings in JSON override this default.
-- update_generation() / update_individual() / update(): expose a synchronous
-  parent-generation snapshot of ControlParameter to ControlUpdate so same-generation
-  F writes never affect subsequent individuals in the same generation.
+- prepare_generation() / prepare_individual() / prepare(): expose a synchronous
+  parent-generation snapshot of ControlParameter to pre-reproduction
+  ControlUpdate instances so same-generation F writes never affect subsequent
+  individuals in the same generation.
 
 @par Requirement
 Take out parameters from Parameters:
 - type @c std::size_t and name "target_index" in
-generate(), select(), and update().
+generate(), select(), prepare(), and prepare_individual().
 .
 
 @par The configuration
@@ -58,11 +59,11 @@ public:
 
     void init(std::shared_ptr<Repository> repos) override;
 
-    void update(std::shared_ptr<Repository> repos) override;
+    void prepare(std::shared_ptr<Repository> repos) override;
 
-    void update_generation(std::shared_ptr<Repository> repos) override;
+    void prepare_generation(std::shared_ptr<Repository> repos) override;
 
-    void update_individual(std::shared_ptr<Repository> repos) override;
+    void prepare_individual(std::shared_ptr<Repository> repos) override;
 
 protected:
 
@@ -74,10 +75,10 @@ private:
 
     void refresh_parent_parameter_snapshot();
 
-/// Synchronous parent-generation F snapshot read by ControlUpdate.
+/// Synchronous parent-generation F snapshot read by pre-reproduction ControlUpdate.
     std::shared_ptr<ControlParameter<Object>> parent_parameter_snapshot_;
-/// Tracks indices updated in the current legacy update() pass to detect generation rollover.
-    std::unordered_set<std::size_t> snapshot_updated_indices_;
+/// Tracks indices prepared in the current standalone prepare() pass to detect generation rollover.
+    std::unordered_set<std::size_t> snapshot_prepared_indices_;
 
     std::shared_ptr<Prototype> clone_impl() const override
     {

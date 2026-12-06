@@ -309,8 +309,8 @@ bool test_zero_score_uniform_fallback(const adef::PrototypeManager& pm)
         auto parent = make_individual(10.0);
         auto better = make_individual(5.0);
         fn->record({ 1 }, parent, better);
-        fn->update();
-        fn->update();
+        fn->consolidate();
+        fn->consolidate();
 
         std::vector<int> post_reset_counts(2, 0);
         for (int i = 0; i < kDraws; ++i) {
@@ -364,8 +364,8 @@ bool test_zero_score_uniform_fallback(const adef::PrototypeManager& pm)
         auto parent = make_individual(10.0);
         auto better = make_individual(5.0);
         fn->record({ 3 }, parent, better);
-        fn->update();
-        fn->update();
+        fn->consolidate();
+        fn->consolidate();
 
         std::vector<int> post_reset_counts(4, 0);
         for (int i = 0; i < kDraws; ++i) {
@@ -399,7 +399,7 @@ bool test_zero_score_uniform_fallback(const adef::PrototypeManager& pm)
         fn->record({ 0 }, make_individual(1.0), make_individual(5.0)); // -4.0
         fn->record({ 1 }, make_individual(1.0), make_individual(2.0)); // -1.0
         fn->record({ 2 }, make_individual(1.0), make_individual(1.0)); //  0.0
-        fn->update();
+        fn->consolidate();
 
         // N=3000, p=1/3 => mean=1000, stddev~=25.82; [830, 1170] is +/-6.58 sigma.
         constexpr int kDraws = 3000;
@@ -461,7 +461,7 @@ bool test_weighted_proportional_selection(const adef::PrototypeManager& pm)
         fn->record({ 2 }, parent, win);
         fn->record({ 2 }, parent, loss);
 
-        fn->update();
+        fn->consolidate();
 
         // N=6000 => expected [1000, 2000, 3000]; max stddev~=38.7; tolerance +/-240 (>=6.2 sigma).
         constexpr int kDraws = 6000;
@@ -497,7 +497,7 @@ bool test_weighted_proportional_selection(const adef::PrototypeManager& pm)
 
         fn->record({ 0 }, make_individual(1.0), make_individual(0.0));
         fn->record({ 1 }, make_individual(9.0), make_individual(0.0));
-        fn->update();
+        fn->consolidate();
 
         // N=5000, p0=0.1 => mean=500, stddev~=21.21; [360, 640] is +/-6.6 sigma.
         constexpr int kDraws = 5000;
@@ -533,7 +533,7 @@ bool test_weighted_proportional_selection(const adef::PrototypeManager& pm)
         fn->record({ 0 }, parent, win);
         fn->record({ 1 }, parent, win);
         fn->record({ 2 }, parent, win);
-        fn->update();
+        fn->consolidate();
 
         constexpr int kDraws = 3000;
         std::vector<int> counts(3, 0);
@@ -583,7 +583,7 @@ bool test_weighted_proportional_selection(const adef::PrototypeManager& pm)
         fn->record({ 1 }, parent, win);
         fn->record({ 1 }, parent, win);
 
-        fn->update();
+        fn->consolidate();
 
         // Expected P(0) = 0.25 / (0.25 + 1.0) = 0.20; N=5000 => mean=1000, stddev~=28.28; [810, 1190] is +/-6.7 sigma.
         constexpr int kDraws = 5000;
@@ -615,7 +615,7 @@ bool test_weighted_proportional_selection(const adef::PrototypeManager& pm)
 
         fn->record({ 0 }, parent, loss);
         fn->record({ 1 }, parent, win);
-        fn->update();
+        fn->consolidate();
 
         for (int i = 0; i < 200; ++i) {
             if (!require(fn->generate() == 1,
@@ -646,7 +646,7 @@ bool test_mixed_zero_and_positive_scores(const adef::PrototypeManager& pm)
 
         fn->record({ 0 }, make_individual(10.0), make_individual(15.0)); // 0
         fn->record({ 1 }, make_individual(10.0), make_individual(5.0));  // 1
-        fn->update();
+        fn->consolidate();
 
         for (int i = 0; i < 1000; ++i) {
             if (!require(fn->generate() == 1, "mixed [0, 1] must never select zero-score index 0")) {
@@ -668,7 +668,7 @@ bool test_mixed_zero_and_positive_scores(const adef::PrototypeManager& pm)
 
         fn->record({ 0 }, make_individual(10.0), make_individual(5.0));  // 1
         fn->record({ 1 }, make_individual(10.0), make_individual(15.0)); // 0
-        fn->update();
+        fn->consolidate();
 
         for (int i = 0; i < 1000; ++i) {
             if (!require(fn->generate() == 0, "mixed [1, 0] must never select trailing zero-score index 1")) {
@@ -690,7 +690,7 @@ bool test_mixed_zero_and_positive_scores(const adef::PrototypeManager& pm)
 
         fn->record({ 1 }, make_individual(1.0), make_individual(0.0));
         fn->record({ 3 }, make_individual(3.0), make_individual(0.0));
-        fn->update();
+        fn->consolidate();
 
         // N=4000 => expected [0, 1000, 0, 3000, 0]; stddev~=27.39; +/-180 is +/-6.57 sigma.
         constexpr int kDraws = 4000;
@@ -728,7 +728,7 @@ bool test_mixed_zero_and_positive_scores(const adef::PrototypeManager& pm)
         fn->record({ 0 }, make_individual(0.0), make_individual(5.0)); // -5.0
         fn->record({ 1 }, make_individual(1.0), make_individual(0.0)); // +1.0
         fn->record({ 2 }, make_individual(3.0), make_individual(0.0)); // +3.0
-        fn->update();
+        fn->consolidate();
 
         constexpr int kDraws = 4000;
         std::vector<int> counts(3, 0);
@@ -775,7 +775,7 @@ bool test_small_weights_and_boundary_safety(const adef::PrototypeManager& pm)
 
         fn->record({ 0 }, make_individual(scale), make_individual(0.0));
         fn->record({ 1 }, make_individual(scale), make_individual(0.0));
-        fn->update();
+        fn->consolidate();
 
         constexpr int kDraws = 2000;
         int count0 = 0;
@@ -799,7 +799,7 @@ bool test_small_weights_and_boundary_safety(const adef::PrototypeManager& pm)
 
         fn->record({ 0 }, make_individual(scale), make_individual(0.0));
         fn->record({ 1 }, make_individual(3.0 * scale), make_individual(0.0));
-        fn->update();
+        fn->consolidate();
 
         constexpr int kDraws = 4000;
         int count0 = 0;
@@ -822,7 +822,7 @@ bool test_small_weights_and_boundary_safety(const adef::PrototypeManager& pm)
 
         fn->record({ 1 }, make_individual(1e-20), make_individual(0.0));
         fn->record({ 2 }, make_individual(3e-20), make_individual(0.0));
-        fn->update();
+        fn->consolidate();
 
         constexpr int kDraws = 4000;
         std::vector<int> counts(4, 0);
@@ -851,7 +851,7 @@ bool test_small_weights_and_boundary_safety(const adef::PrototypeManager& pm)
 
         fn->record({ 0 }, make_individual(1e308), make_individual(0.0));
         fn->record({ 1 }, make_individual(1e308), make_individual(0.0));
-        fn->update();
+        fn->consolidate();
 
         constexpr int kDraws = 2000;
         int count0 = 0;
@@ -879,7 +879,7 @@ bool test_small_weights_and_boundary_safety(const adef::PrototypeManager& pm)
         fn->record({ 0 }, make_individual(1.0), make_individual(0.0));
         fn->record({ 1 }, make_individual(inf), make_individual(0.0));
         fn->record({ 2 }, make_individual(inf), make_individual(0.0));
-        fn->update();
+        fn->consolidate();
 
         constexpr int kDraws = 2000;
         std::vector<int> counts(3, 0);
@@ -903,7 +903,7 @@ bool test_small_weights_and_boundary_safety(const adef::PrototypeManager& pm)
         auto fn = make_imp_rws("[0, 1, 2, 3]", "boundary_mixed");
         fn->record({ 1 }, make_individual(1.0), make_individual(0.0));
         fn->record({ 2 }, make_individual(2.0), make_individual(0.0));
-        fn->update();
+        fn->consolidate();
 
         // Lower boundary: RNG emits 0u words => must pick index 1 (never zero-weight index 0)
         auto low_rng = std::make_shared<RepeatingWordSequenceRandom>(
@@ -949,7 +949,7 @@ bool test_small_weights_and_boundary_safety(const adef::PrototypeManager& pm)
         fn->record({ 0 }, make_individual(0.1), make_individual(0.0));
         fn->record({ 1 }, make_individual(0.2), make_individual(0.0));
         fn->record({ 2 }, make_individual(0.3), make_individual(0.0));
-        fn->update();
+        fn->consolidate();
 
         auto high_rng = std::make_shared<RepeatingWordSequenceRandom>(
             std::vector<adef::Random::result_type>{ adef::Random::max(), adef::Random::max() }, 8u, 789u);
@@ -1089,7 +1089,7 @@ bool test_all_aliases_and_sansde_control_function(const adef::PrototypeManager& 
 
         // Record wins for Cauchy only -> after update(), Cauchy is selected 100% of the time
         fn->record({ cauchy_ptr }, make_individual(10.0), make_individual(5.0));
-        fn->update();
+        fn->consolidate();
         for (int i = 0; i < 200; ++i) {
             auto picked = fn->generate();
             if (!require(picked == cauchy_ptr,
@@ -1099,7 +1099,7 @@ bool test_all_aliases_and_sansde_control_function(const adef::PrototypeManager& 
         }
 
         // Second update() resets scores to [0, 0] -> reverts to uniform Normal/Cauchy selection
-        fn->update();
+        fn->consolidate();
         int reset_cauchy_count = 0;
         for (int i = 0; i < kDraws; ++i) {
             if (fn->generate() == cauchy_ptr) {
@@ -1156,7 +1156,7 @@ bool test_determinism_and_clone_isolation(const adef::PrototypeManager& pm)
             fn->record({ 1 }, make_individual(2.0), make_individual(0.0));
             fn->record({ 2 }, make_individual(3.0), make_individual(0.0));
             fn->record({ 3 }, make_individual(4.0), make_individual(0.0));
-            fn->update();
+            fn->consolidate();
         }
 
         // Clone fn_a AFTER updating and mutate fn_a further; fn_c must remain identical to fn_b.
@@ -1165,7 +1165,7 @@ bool test_determinism_and_clone_isolation(const adef::PrototypeManager& pm)
 
         // Mutate fn_a so only candidate 0 has positive score
         fn_a->record({ 0 }, make_individual(10.0), make_individual(0.0));
-        fn_a->update();
+        fn_a->consolidate();
 
         for (int i = 0; i < 200; ++i) {
             if (!require(fn_a->generate() == 0,

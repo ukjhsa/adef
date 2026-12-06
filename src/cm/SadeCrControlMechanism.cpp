@@ -17,11 +17,6 @@ void SadeCrControlMechanism::select(std::shared_ptr<Repository> repos)
     selection_->select(repos, parameter_, func);
 }
 
-void SadeCrControlMechanism::update(std::shared_ptr<Repository> repos)
-{
-    ControlMechanism<double>::update(repos);
-}
-
 std::shared_ptr<BaseFunction> SadeCrControlMechanism::resolve_update_target(
     std::shared_ptr<BaseFunction> root) const
 {

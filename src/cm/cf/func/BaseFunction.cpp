@@ -31,6 +31,34 @@ void BaseFunction::init(std::shared_ptr<Repository> repos)
     }
 }
 
+void BaseFunction::prepare()
+{
+    for (auto& func : functions_) {
+        if (func) {
+            func->prepare();
+        }
+    }
+}
+
+void BaseFunction::consolidate()
+{
+    for (auto& func : functions_) {
+        if (func) {
+            func->consolidate();
+        }
+    }
+}
+
+void BaseFunction::for_each_controlled_function(
+    const std::function<void(BaseFunctionPtr)>& func) const
+{
+    for (const auto& child : functions_) {
+        if (child) {
+            child->for_each_controlled_function(func);
+        }
+    }
+}
+
 void BaseFunction::add_function(BaseFunctionPtr function)
 {
     functions_.push_back(function);

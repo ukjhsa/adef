@@ -285,10 +285,6 @@ public:
         return true;
     }
 
-    void update() override
-    {
-    }
-
     unsigned int number_of_parameters() const override
     {
         return 1;
@@ -604,8 +600,8 @@ bool test_success_rate_recording_and_relative_weighting(const adef::PrototypeMan
         int rem1_loss = cand1_losses;
 
         while (rem0_win > 0 || rem0_tie > 0 || rem0_loss > 0 || rem1_win > 0 || rem1_loss > 0) {
-            // gen = 1 does not hit learning_period = 2, so update_generation() resets already_generated only
-            cm->update_generation(repos);
+            // Pre-reproduction prepare_generation() resets already_generated without consolidating feedback
+            cm->prepare_generation(repos);
             auto picked = cm->generate(repos);
             const double val = picked->generate();
             if (approx_equal(val, 0.25)) {
@@ -642,16 +638,14 @@ bool test_success_rate_recording_and_relative_weighting(const adef::PrototypeMan
             }
         }
 
-        // Hit learning_period = 2 once at gen = LP + 1 = 3 to compute scores from all recorded outcomes
-        repos->parameters()->store("generation", 3u);
-        cm->update_generation(repos);
+        // Consolidate after completed generation G = LP = 2 to compute scores from all recorded outcomes
+        repos->parameters()->store("generation", 2u);
+        cm->consolidate(repos);
 
-        // Switch to gen = 4 (non-trigger generation for LP = 2) so update_generation() resets already_generated
-        // without re-updating or clearing the learned scores
-        repos->parameters()->store("generation", 4u);
+        // Pre-reproduction prepare_generation() resets already_generated without re-consolidating or clearing scores
         int cand0_count = 0;
         for (int i = 0; i < draws; ++i) {
-            cm->update_generation(repos);
+            cm->prepare_generation(repos);
             auto picked = cm->generate(repos);
             if (approx_equal(picked->generate(), 0.25)) {
                 ++cand0_count;
@@ -874,6 +868,7 @@ bool test_sansde_end_to_end_adaptive_weighting_and_isolation(const adef::Prototy
                 repos->offspring()->at(idx)->set_fitness_value(win ? 5.0 : 15.0);
             }
             env_sel->select(repos);
+            repos->consolidate_control_mechanisms();
         }
 
         // LP2: 20 gens * 50 = 1000 draws, expected p=0.20 => mean=200, stddev~=12.65;
@@ -1085,16 +1080,17 @@ bool test_sansde_end_to_end_adaptive_weighting_and_isolation(const adef::Prototy
             std::vector<double> generated;
             for (unsigned int gen = 1; gen <= 6; ++gen) {
                 repos->parameters()->store("generation", gen);
-                cm->update_generation(repos);
+                cm->prepare_generation(repos);
                 for (std::size_t idx = 0; idx < 4; ++idx) {
                     repos->parameters()->store("target_index", idx);
-                    cm->update_individual(repos);
+                    cm->prepare_individual(repos);
                     generated.push_back(cm->generate(repos));
                 }
                 for (std::size_t idx = 0; idx < 4; ++idx) {
                     repos->parameters()->store("target_index", idx);
                     cm->select(repos);
                 }
+                cm->consolidate(repos);
             }
             return generated;
         };

@@ -640,7 +640,7 @@ bool test_polymorphic_engines_and_test_doubles(const adef::PrototypeManager& pm)
     })", "test_rnd_normal_fn.json");
     auto normal_fn = adef::make_and_setup_type<adef::RealNormalDisFunction>(normal_cfg, pm);
     normal_fn->init(repo);
-    normal_fn->update();
+    normal_fn->prepare();
     const std::size_t before_fn = seq_rng->draw_count();
     const double fn_val = normal_fn->generate();
     if (!require(std::isfinite(fn_val) && seq_rng->draw_count() > before_fn,

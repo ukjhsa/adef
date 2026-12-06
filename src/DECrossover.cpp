@@ -29,7 +29,10 @@ void DECrossover::init(std::shared_ptr<Repository> repos)
 {
     variant_z_->init(repos);
     repos->parameters()->store("cr", cr_);
-    if (cr_) { cr_->init(repos); }
+    if (cr_) {
+        cr_->init(repos);
+        repos->register_control_mechanism(cr_);
+    }
 }
 
 void DECrossover::crossover(std::shared_ptr<Repository> repos) const
@@ -43,13 +46,13 @@ void DECrossover::crossover(std::shared_ptr<Repository> repos) const
     std::size_t pop_size = target->population_size();
 
     if (pop_size > 0) {
-        cr->update_generation(repos);
+        cr->prepare_generation(repos);
     }
     for (std::size_t idx = 0; idx < pop_size; ++idx) {
 
         repos->parameters()->store("target_index", idx);
 
-        cr->update_individual(repos);
+        cr->prepare_individual(repos);
         auto crossover_rate = cr->generate(repos);
 
         stat_CR.push_back(crossover_rate);

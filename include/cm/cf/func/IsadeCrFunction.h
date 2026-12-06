@@ -18,7 +18,8 @@ IsadeCrFunction has the following feature:
 the procedure of the CR value in the ISADE algorithm.
 - record(): record parameters into the object, min, average, current
             and/or tau component.
-- update(): update values of the object, min, average, current and tau.
+- prepare(): prepare child components and synchronize values of the object, min, average, current and tau before generate().
+- consolidate(): propagate post-selection feedback consolidation to child components.
 
 @par Requirement
 record parameters into Function:
@@ -107,7 +108,7 @@ its configuration should be
 
     Object generate() override;
 
-    void update() override;
+    void prepare() override;
 
     unsigned int number_of_parameters() const override;
 

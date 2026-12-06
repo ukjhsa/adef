@@ -25,7 +25,8 @@ When calling generate(), it randomly selects one from them.
 RandomSelectionFunction has the following feature:
 - generate(): return the randomly selected object.
 - record(): do nothing.
-- update(): do nothing.
+- prepare(): do nothing.
+- consolidate(): do nothing.
 
 Now ADEF support many kinds of RandomSelectionFunction:
 - ::IntegerRandomSelectionFunction.
@@ -169,8 +170,19 @@ its configuration should be
         return true;
     }
 
-    void update() override
+    void for_each_controlled_function(
+        const std::function<void(BaseFunction::BaseFunctionPtr)>& func) const override
     {
+        BaseFunction::for_each_controlled_function(func);
+        if constexpr (is_shared_ptr<Object>::value) {
+            if constexpr (std::is_convertible_v<typename Object::element_type*, BaseFunction*>) {
+                for (const auto& element : objects_) {
+                    if (element.object) {
+                        func(element.object);
+                    }
+                }
+            }
+        }
     }
 
     unsigned int number_of_parameters() const override

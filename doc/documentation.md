@@ -189,9 +189,15 @@ The statistics
 - fitness so far, and items on each run. See `Statistics`.
 
 Read-only population fitness summary scope
-- `enter_read_only_population_scope()` returns a re-entrant RAII guard (`Repository::ReadOnlyPopulationScope`) bounding a phase during which `population()` is invariant (for example, `DEReproduction::reproduce()`, `DEMutation::mutate()`, and `DECrossover::crossover()`, excluding `repair()`).
+- `enter_read_only_population_scope()` returns a re-entrant RAII guard (`Repository::ReadOnlyPopulationScope`) bounding a phase during which `population()` is invariant (for example, `DEReproduction::reproduce()`, `DEMutation::mutate()`, `DECrossover::crossover()`, and `Repository::consolidate_control_mechanisms()`, excluding `repair()`).
 - `has_read_only_population_scope()` reports whether a read-only scope is currently active.
 - `population_fitness_summary()` returns a single-pass `PopulationFitnessSummary` (`count`, `min`, `max`, `average`). Inside an active scope, it is computed lazily on first request and reused across all `ControlUpdate`s and `ControlMechanism`s until the outermost scope exits (including on exceptions); outside a scope, it computes directly on demand without caching. `Repository::clone()` resets both the scope depth and cached summary, and `Repository::init()` clears any cached summary.
+
+Central `ControlMechanism` registry and post-selection consolidation
+- `register_control_mechanism(mechanism)` registers a `BaseControlMechanism` with `Repository` (ignoring null pointers and deduplicating by pointer identity while preserving registration order). Built-in operators (`DEMutation::init()`, `DECrossover::init()`) register their mechanisms automatically; custom evolutionary states owning additional mechanisms (such as strategy selectors or population-size controllers) can register them during `init()`.
+- `control_mechanisms()` returns the registered mechanisms in registration order.
+- `consolidate_control_mechanisms()` enters a `ReadOnlyPopulationScope` and calls `consolidate(repos)` once on each registered mechanism after environmental selection completes for a generation.
+- `Repository::clone()` starts with an empty registry, and `Repository::init()` clears the registry before re-initializing evolutionary states.
 
 ##### Design issue
 What is the difference between `System` and `Experiment`?
@@ -248,7 +254,11 @@ The use of flow
 - `Statistics` is used after the following position:
     - `Initializer`: statistics of the initial population.
     - `Reproduction`: statistics of the population of parents and offsprings on each generation.
-    - `EnvironmentalSelection`: statistics of the current population on each generation.
+    - `EnvironmentalSelection` (and post-selection consolidation): statistics of the current population on each generation.
+- Two-phase parameter-control update lifecycle per active generation ($G \ge 1$):
+    1. **Pre-reproduction preparation**: inside `Reproduction`, operators invoke `prepare_generation(repos)` once before the per-individual loop and `prepare_individual(repos)` before `generate(repos)` for each individual. Preparation runs strictly on active generations before offspring creation and never runs after termination stops the loop.
+    2. **Feedback recording**: inside `EnvironmentalSelection::select(repos)`, parent–offspring comparisons call `ControlMechanism::select(repos)` to buffer outcomes for generation $G$.
+    3. **Post-selection consolidation**: after `EnvironmentalSelection::select(repos)` finishes for all individuals (and when `population_size() > 0`), `Evolution::evolve(...)` invokes `repos->consolidate_control_mechanisms()`, which calls `consolidate(repos)` once per registered `ControlMechanism` inside a `ReadOnlyPopulationScope`. No consolidation runs before generation 1 finishes (no $G = 0$ bootstrap pass).
 
 ##### Design issue
 Why the choice of implementing different `Reproduction` and `EnvironmentalSelection` instead of implementing different `Evolution` on the flow?
@@ -280,7 +290,7 @@ Therefore there are classes to support each subject
 - `ControlRange` manages the range.
 - `ControlParameter` manages objects, and `ControlFunction` manages `Function`.
 - `ControlSelection` use the relation between parent and offspring and `ControlUpdate` use the feature of current population.
-- The call of `ControlMechanism::generate(...)`, `ControlMechanism::select(...)`, and the two-tier update methods `ControlMechanism::update_generation(...)` / `ControlMechanism::update_individual(...)` (with `ControlMechanism::update(...)` retained for standalone backward compatibility).
+- The call of `ControlMechanism::prepare_generation(...)` / `ControlMechanism::prepare_individual(...)` (or standalone `ControlMechanism::prepare(...)`), `ControlMechanism::generate(...)`, `ControlMechanism::select(...)`, and `ControlMechanism::consolidate(...)`.
 - `Function` specifies the formula.
 
 See following subsection for the details to adjust the object.
@@ -296,13 +306,16 @@ See following subsection for the details to adjust the object.
 ##### Usage
 See the API documentation of this class and each subclasses for the **Requirement**.
 
-If there is a parameter which is declared by `ControlMechanism`, the suggested usage in a reproduction loop is:
+If there is a parameter which is declared by `ControlMechanism`, the lifecycle in each generation $G \ge 1$ is split into two explicit phases:
 
+**Pre-reproduction preparation** (inside `Reproduction` / operators):
 1. Enter a read-only population scope via `repos->enter_read_only_population_scope()` while `repos->population()` is invariant.
-2. Call `update_generation(repos)` once before the per-individual loop (when `pop_size > 0`).
-3. Inside the per-individual loop (after storing `"target_index"`), call `update_individual(repos)` first, then call `generate(repos)` to get the new parameter.
+2. Call `prepare_generation(repos)` once before the per-individual loop (when `pop_size > 0`).
+3. Inside the per-individual loop (after storing `"target_index"`), call `prepare_individual(repos)` first, then call `generate(repos)` to get the new parameter.
 
-And call `select(...)` after `Reproduction` or inside `EnvironmentalSelection`.
+**Feedback recording and post-selection consolidation**:
+4. Call `select(repos)` inside `EnvironmentalSelection` for each individual to record parent–offspring outcomes.
+5. After all `select(repos)` calls for generation $G$ complete, `Evolution::evolve(...)` invokes `repos->consolidate_control_mechanisms()`, which calls `consolidate(repos)` once on every registered `ControlMechanism`.
 
 ```cpp
 void DECrossover::crossover(std::shared_ptr<Repository> repos) const
@@ -312,15 +325,16 @@ void DECrossover::crossover(std::shared_ptr<Repository> repos) const
     auto cr = std::dynamic_pointer_cast<ControlMechanism<double>>(cr_);
 
     if (pop_size > 0) {
-        // generation-level updates once before the loop
-        cr->update_generation(repos);
+        // pre-reproduction generation-level preparation once before the loop
+        cr->prepare_generation(repos);
     }
     for each individual in population {
 
         repos->parameters()->store("target_index", idx);
 
-        // individual-level update (no-op if no individual-scoped ControlUpdate exists)
-        cr->update_individual(repos);
+        // pre-reproduction individual-level preparation (no-op if no
+        // PreReproduction Individual-scoped ControlUpdate exists)
+        cr->prepare_individual(repos);
         // then generate the new CR value
         auto crossover_rate = cr->generate(repos);
 
@@ -328,18 +342,20 @@ void DECrossover::crossover(std::shared_ptr<Repository> repos) const
         
         // it can NOT call cr->select(repos) because offspring is incomplete
         // see DEEnvironmentalSelection::select(repos)
+        // post-selection consolidation runs via repos->consolidate_control_mechanisms()
+        // in Evolution::evolve() after EnvironmentalSelection::select(repos) completes
     }
 }
 ```
 
-Standalone callers may still invoke `update(repos)` directly for backward compatibility. For custom subclasses:
-- Direct subclasses of `BaseControlMechanism` that only override `update(...)` remain backward-compatible because `BaseControlMechanism::update_individual(...)` defaults to forwarding to `update(...)`.
-- Subclasses of `ControlMechanism<T>` that customize update behavior should override `resolve_update_target(...)` (as `SadeCrControlMechanism` does) or override both `update_generation(...)` and `update_individual(...)`, because `ControlMechanism<T>`'s two-tier methods do not dispatch through `update(...)`.
+Standalone callers may invoke `prepare(repos)` for single-individual pre-reproduction preparation and `consolidate(repos)` for post-selection consolidation. For custom subclasses:
+- Direct subclasses of `BaseControlMechanism` that override `prepare(...)` and `consolidate(...)` automatically support the two-tier preparation interface because `BaseControlMechanism::prepare_generation(...)` defaults to a no-op and `BaseControlMechanism::prepare_individual(...)` defaults to forwarding to `prepare(...)`.
+- Subclasses of `ControlMechanism<T>` that customize preparation or consolidation routing should override `resolve_update_target(...)` (as `SadeCrControlMechanism` does), `resolve_update_parameter(...)` / `resolve_consolidate_parameter(...)`, or override `prepare_generation(...)`, `prepare_individual(...)`, and `consolidate(...)` directly, because `ControlMechanism<T>`'s two-tier preparation methods do not dispatch through `prepare(...)`.
 
 The parameter *F* and *CR* in DE:
 - The parameter *F* is the member data of `DEMutation` and *CR* is the member data of `DECrossover`.
 - Both parameters are declared by `BaseControlMechanism`.
-- They should be stored to `Parameters` to let `DEEnvironmentalSelection` have the ability to use them.
+- During `init(...)`, operators store them in `Parameters` (for `DEEnvironmentalSelection`) and register them with `Repository::register_control_mechanism(...)` so `Evolution::evolve(...)` consolidates them automatically after environmental selection.
 
 ```cpp
 class DECrossover : public Crossover
@@ -352,6 +368,10 @@ private:
 void DECrossover::init(std::shared_ptr<Repository> repos)
 {
     repos->parameters()->store("cr", cr_);
+    if (cr_) {
+        cr_->init(repos);
+        repos->register_control_mechanism(cr_);
+    }
 }
 ```
 
@@ -367,13 +387,32 @@ By issues above, why parameters *F* and *CR* are the member data of `DEMutation`
 - This issue has no absolute solution. ADEF takes the reason they just come from mutation and crossover.
 
 What is the difference between `ControlMechanism` and its subclasses?
-- `SadeCrControlMechanism`: routes `ControlUpdate`s to the sub-function `"mean"` via `resolve_update_target(...)` (and records into `"mean"` during `select(...)`).
-- `SdeFControlMechanism`: defaults `"repair_policy"` to `"fractional"` when omitted (can still be overridden in JSON; inherits `ControlMechanism::generate(...)` directly without overriding it) and exposes a synchronous parent-generation `ControlParameter` snapshot to `ControlUpdate` so same-generation `F` writes do not affect subsequent individuals in the same generation.
+- `SadeCrControlMechanism`: routes both pre-reproduction and post-selection `ControlUpdate`s to the sub-function `"mean"` via `resolve_update_target(...)` (and records into `"mean"` during `select(...)`).
+- `SdeFControlMechanism`: defaults `"repair_policy"` to `"fractional"` when omitted (can still be overridden in JSON; inherits `ControlMechanism::generate(...)` directly without overriding it) and exposes a synchronous parent-generation `ControlParameter` snapshot during pre-reproduction preparation so same-generation `F` writes do not affect subsequent individuals in the same generation; during post-selection `consolidate(...)`, `resolve_consolidate_parameter()` exposes the latest `parameter_` directly.
 - `IndirectControlMechanism`:
     - it has a data member declared by `ControlMechanism`.
     - it has no own `ControlFunction`, the function is obtained from the data member instead.
-    - `select(...)`, `update(...)`, `update_generation(...)`, and `update_individual(...)` coordinate with the inner `ControlMechanism`, updating the inner mechanism before selecting and updating the current-generation leaf function.
+    - `prepare(...)`, `prepare_generation(...)`, and `prepare_individual(...)` coordinate pre-reproduction preparation with the inner `ControlMechanism` before preparing the selected leaf function.
+    - `select(...)` delegates parent–offspring feedback to both the outer leaf and the inner `ControlMechanism`.
+    - `consolidate(...)` discovers all unique candidate and active leaf functions (via `for_each_controlled_function()` union `for_each_generated_object()`), applies outer `PostSelection` `ControlUpdate`s and `leaf->consolidate()` once per unique leaf (so even unselected candidate leaves advance learning-period windows), and then calls `cm_->consolidate(repos)`.
     - shares the same configurable `"repair_policy"` and unified initialization/generation validation path as `ControlMechanism`.
+
+##### C++ API Migration Notes (Two-Phase Parameter-Control Update Lifecycle)
+As part of separating pre-reproduction preparation from post-selection consolidation (Issue #36), the following intentional C++ API breaking changes apply to custom C++ extensions (all JSON configurations remain 100% backward-compatible):
+- **`BaseFunction` / `Function<T>`**:
+  - `virtual void update() = 0` has been replaced by two explicit virtual lifecycle hooks with default child-traversal implementations:
+    - `virtual void prepare()` (pre-reproduction preparation; distribution and formula nodes such as `NormalDisFunction`, `DepdFFunction`, `JdeFFunction`, `IsadeFFunction`, `SdeFFunction` override `prepare()`).
+    - `virtual void consolidate()` (post-selection feedback/period consolidation; feedback and schedule nodes such as `MedianFunction`, `WeightedAverageFunction`, `RouletteWheelSelectionFunction`, `LearningPeriodFunction` override `consolidate()`).
+  - Leaf-holding control functions (such as `ConstantFunction`, `VariableFunction`, `RandomSelectionFunction`, `RouletteWheelSelectionFunction`) override `for_each_controlled_function(...) const` so `IndirectControlMechanism::consolidate()` can discover and consolidate all candidate leaves, including leaves unselected in a given generation.
+- **`ControlUpdate`**:
+  - Added `enum class UpdatePhase { PreReproduction, PostSelection }` and `virtual UpdatePhase update_phase() const` (defaults to `UpdatePhase::PreReproduction`).
+  - `GenerationControlUpdate` returns `UpdatePhase::PostSelection`. Custom post-selection `ControlUpdate` subclasses should override `update_phase()` to return `UpdatePhase::PostSelection`.
+- **`BaseControlMechanism` / `ControlMechanism<T>`**:
+  - `update(repos)`, `update_generation(repos)`, and `update_individual(repos)` have been replaced by `prepare(repos)`, `prepare_generation(repos)`, `prepare_individual(repos)`, and `consolidate(repos)`.
+  - Custom operators that own a `BaseControlMechanism` should call `repos->register_control_mechanism(cm)` during `init(repos)` so `Evolution::evolve(...)` invokes `consolidate(repos)` automatically after environmental selection.
+  - Standalone C++ harnesses driving a `ControlMechanism` directly without `Evolution::evolve(...)` should call `prepare_generation(repos)` / `prepare_individual(repos)` (or `prepare(repos)`) before `generate(repos)`, `select(repos)` during selection, and `consolidate(repos)` once after all `select(repos)` calls for the generation finish.
+- **`LearningPeriodFunction`**:
+  - Eliminated the legacy `G - 1` shift: `LearningPeriodFunction::consolidate()` now evaluates natural completed 1-indexed generation numbers (`G >= 1 && G % LP == 0` for `fixed_period`; `G >= LP` with trailing window `[G - LP + 1, G]` for `sliding_window`). Direct unit tests calling `LearningPeriodFunction` should call `prepare()` before `generate()`, record generation `G` outcomes, and call `record({ G }, "generation")` + `consolidate()` at the end of generation `G`.
 
 ##### Out-of-Range Repair Policy (`"repair_policy"`)
 Both `ControlMechanism` and `IndirectControlMechanism` (as well as subclasses such as `SadeCrControlMechanism` and `SdeFControlMechanism`) support an optional JSON field `"repair_policy"` that governs how out-of-range numeric values are handled uniformly across **both** `Function`-based `initial_value` initialization (`init(...)`) and per-generation parameter generation (`generate(...)`):
@@ -523,7 +562,7 @@ Operations
 The following operations manages the flag of already generated:
 - `is_already_generated(index)` to return the flag.
 - `reset_already_generated(index)` to reset the flag for a single index.
-- `reset_all_already_generated()` to reset the flags for all managed objects (used by `ControlMechanism::update_generation(...)` when no individual-scoped `ControlUpdate` exists).
+- `reset_all_already_generated()` to reset the flags for all managed objects (used by `ControlMechanism::prepare_generation(...)` when no `PreReproduction` individual-scoped `ControlUpdate` exists).
 
 The parameter `index` is ignored by `SingleControlParameter` because it has only one object.
 
@@ -601,15 +640,18 @@ http://ukjhsa.github.io/adef/classadef_1_1_control_update.html
 ##### Description
 `ControlUpdate` use the feature of current population to adjust the object.
 
-It has many way to use the feature of current population, categorized by `UpdateScope`:
-- Generation-scoped (`UpdateScope::Generation`, invariant across individuals within a generation):
-    - the average fitness: `AverageFitnessControlUpdate` (reads `Repository::population_fitness_summary()`)
-    - the maximum fitness: `MaxFitnessControlUpdate` (reads `Repository::population_fitness_summary()`)
-    - the minimum fitness: `MinFitnessControlUpdate` (reads `Repository::population_fitness_summary()`)
-    - the current number of generation: `GenerationControlUpdate`
-- Individual-scoped (`UpdateScope::Individual`, varies per individual or has per-individual side effects / RNG draws; also the safe default for custom `ControlUpdate` subclasses):
-    - the fitness of current individual: `CurrentFitnessControlUpdate`
-    - the procedure of F value in the SDE algorithm: `SdeFControlUpdate`
+Each `ControlUpdate` declares both its lifecycle **phase** (`UpdatePhase`) and its execution **granularity** (`UpdateScope`):
+- `UpdatePhase::PreReproduction` (default for custom `ControlUpdate` subclasses; executed before parameter generation in generation $G \ge 1$):
+    - Generation-scoped (`UpdateScope::Generation`, invariant across individuals within a generation):
+        - the average fitness: `AverageFitnessControlUpdate` (reads `Repository::population_fitness_summary()`)
+        - the maximum fitness: `MaxFitnessControlUpdate` (reads `Repository::population_fitness_summary()`)
+        - the minimum fitness: `MinFitnessControlUpdate` (reads `Repository::population_fitness_summary()`)
+    - Individual-scoped (`UpdateScope::Individual`, varies per individual or has per-individual side effects / RNG draws; also the safe default for custom `ControlUpdate` subclasses):
+        - the fitness of current individual: `CurrentFitnessControlUpdate`
+        - the procedure of F value in the SDE algorithm: `SdeFControlUpdate`
+- `UpdatePhase::PostSelection` (executed once per completed generation after all parent–offspring `select()` calls finish):
+    - Generation-scoped (`UpdateScope::Generation`):
+        - the current completed generation number: `GenerationControlUpdate`
 
 See `Function` for the details to adjust the object.
 
@@ -620,36 +662,47 @@ See `Function` for the details to adjust the object.
 See the API documentation of each subclasses for the **Requirement**.
 
 - `update_scope()` declares whether this `ControlUpdate` is `UpdateScope::Generation` or `UpdateScope::Individual` (defaults to `UpdateScope::Individual`).
+- `update_phase()` declares whether this `ControlUpdate` executes during `UpdatePhase::PreReproduction` or `UpdatePhase::PostSelection` (defaults to `UpdatePhase::PreReproduction`).
 - `update(repos, base_parameter, base_function)` applies the update to the target function while remaining stateless and `const`.
 
-They are used in `ControlMechanism::update_generation(...)` and `ControlMechanism::update_individual(...)` (and together in standalone `ControlMechanism::update(...)`):
+They are used in `ControlMechanism::prepare_generation(...)`, `ControlMechanism::prepare_individual(...)` (and standalone `ControlMechanism::prepare(...)`) for `PreReproduction` updates, and in `ControlMechanism::consolidate(...)` for `PostSelection` updates:
 
 ```cpp
-void update_generation(std::shared_ptr<Repository> repos)
+void prepare_generation(std::shared_ptr<Repository> repos)
 {
     for each unique function in ControlFunction {
-        for each Generation-scoped ControlUpdate {
-            call ControlUpdate::update(repos, parameter_, target);
+        for each PreReproduction Generation-scoped ControlUpdate {
+            call ControlUpdate::update(repos, update_param, target);
         }
-        if (no Individual-scoped ControlUpdate exists) {
-            call function->update();
+        if (no PreReproduction Individual-scoped ControlUpdate exists) {
+            call function->prepare();
         }
     }
-    if (no Individual-scoped ControlUpdate exists) {
+    if (no PreReproduction Individual-scoped ControlUpdate exists) {
         call parameter_->reset_all_already_generated();
     }
 }
 
-void update_individual(std::shared_ptr<Repository> repos)
+void prepare_individual(std::shared_ptr<Repository> repos)
 {
-    if (no Individual-scoped ControlUpdate exists) {
+    if (no PreReproduction Individual-scoped ControlUpdate exists) {
         return; // no-op
     }
-    for each Individual-scoped ControlUpdate {
-        call ControlUpdate::update(repos, parameter_, target);
+    for each PreReproduction Individual-scoped ControlUpdate {
+        call ControlUpdate::update(repos, update_param, target);
     }
-    call function->update();
+    call function->prepare();
     call parameter_->reset_already_generated(target_index);
+}
+
+void consolidate(std::shared_ptr<Repository> repos)
+{
+    for each unique function in ControlFunction {
+        for each PostSelection ControlUpdate {
+            call ControlUpdate::update(repos, consolidate_param, target);
+        }
+        call function->consolidate();
+    }
 }
 ```
 
@@ -659,9 +712,9 @@ Why `update(repos, base_parameter, base_function)` accept these parameters?
 - `BaseControlParameter` is to adjust the object by loading object from `ControlParameter`.
 - `BaseFunction` is to adjust the object. See `Function` for the details.
 
-Why split `ControlUpdate` into `UpdateScope::Generation` and `UpdateScope::Individual`?
-- Running generation-level updates inside a per-individual loop causes redundant `Function::update()` calls on shared `SingleControlFunction` instances (and breaks non-idempotent functions such as `RouletteWheelSelectionFunction::update()`, which clears its score memory after updating).
-- Separating generation-level and individual-level phases ensures each unique function updates once per generation whenever there are no individual-scoped updates, while preserving per-individual `Function::update()` and RNG ordering whenever an individual-scoped update (such as `CurrentFitnessControlUpdate` or `SdeFControlUpdate`) is present.
+Why split `ControlUpdate` across `UpdatePhase` (`PreReproduction` vs. `PostSelection`) and `UpdateScope` (`Generation` vs. `Individual`)?
+- Separating pre-reproduction preparation from post-selection consolidation eliminates the structural ambiguity between reading current-population inputs before generating parameters and consolidating buffered parent–offspring feedback after selection finishes (removing `G - 1` workarounds and preventing premature consolidation on generation 1 or wasted preparation after termination).
+- Within pre-reproduction preparation, separating generation-level and individual-level granularity ensures each unique function prepares once per generation whenever there are no individual-scoped pre-reproduction updates, while preserving per-individual `Function::prepare()` and RNG ordering whenever an individual-scoped update (such as `CurrentFitnessControlUpdate` or `SdeFControlUpdate`) is present.
 
 ### ControlFunction
 http://ukjhsa.github.io/adef/classadef_1_1_control_function.html
@@ -685,7 +738,7 @@ The subclasses manages one or many `BaseFunction`.
 Operations
 - `at(index)` to return the function.
 - `number_of_functions()` to return the number of unique managed functions (`1` for `SingleControlFunction` when set, `N` for `MultipleControlFunction`).
-- `for_each_function(func)` to invoke `func` once for each unique managed function (used by `ControlMechanism::update_generation(...)`).
+- `for_each_function(func)` to invoke `func` once for each unique managed function (used by `ControlMechanism::prepare_generation(...)` and `ControlMechanism::consolidate(...)`).
 
 The parameter `index` is ignored by `SingleControlFunction` because it has only one function.
 
@@ -712,23 +765,25 @@ http://ukjhsa.github.io/adef/classadef_1_1_base_function.html
 
 The adjustment can be seen as the formula with many inputs and one output. Implementations of `ControlSelection` and `ControlUpdate` are the process of passing inputs into the formula, and its calculation result is the output, the adjusted object.
 
-The output is obtained by calling `generate()`. The formula generates the calculation result according to its internal states, and states is updated by calling `update()`. The call of `record(...)` is to pass inputs into it. For example, suppose there is a Normal distribution with mean and standard deviation:
+The output is obtained by calling `generate()`. The formula generates the calculation result according to its internal states across two explicit lifecycle operations—`prepare()` (pre-reproduction synchronization of distribution/formula parameters) and `consolidate()` (post-selection aggregation of buffered parent–offspring feedback or periodic schedules)—while `record(...)` passes inputs into it. For example, suppose there is a Normal distribution with mean and standard deviation:
 
 1. use `record(...)` to pass the newer value of mean and/or standard deviation into the formula.
-2. use `update()` to update the value of mean and standard deviation used by the distribution.
+2. use `prepare()` before parameter generation to pull the latest mean and standard deviation used by the distribution.
 3. use `generate()` to generate random number according to the Normal distribution.
+4. after environmental selection records parent–offspring feedback via `record(...)`, use `consolidate()` to aggregate buffered feedback into updated state for subsequent generations.
 
-Note that `record(...)` does **NOT** change values used by the distribution, `update()` does. The reason is described below.
+Note that `record(...)` does **NOT** change values used by the distribution immediately; `consolidate()` aggregates feedback at the end of a completed generation and `prepare()` synchronizes formula/distribution parameters before the next generation's draws.
 
 `Function` implements the [Composite pattern](https://en.wikipedia.org/wiki/Composite_pattern) so that the input is also `Function`.
 
-For example, there is also the Normal distribution with mean and standard deviation. The value of the mean may be a constant value or a dynamic value generated by the uniform distribution, so the mean can be seen as the output of the formula which returns a fixed value or a random value from the uniform distribution.
+For example, there is also the Normal distribution with mean and standard deviation. The value of the mean may be a constant value or a dynamic value generated by the uniform distribution or a feedback-driven `LearningPeriodFunction`, so the mean can be seen as the output of the child formula.
 
-Let's give the same example to explain more details: there is the Normal distribution `NormalDis` with mean `mean` and standard deviation `stddev`. Both `mean` and `stddev` are the `Function`.
+Let's give the same example to explain more details: there is the Normal distribution `NormalDis` with mean `mean` and standard deviation `stddev`. Both `mean` and `stddev` are `Function`s:
 
-1. use `record(...)` to pass the newer value of mean into `mean` and/or newer standard deviation into `stddev`.
-2. use `update()` to update the value of mean generated by `mean` and standard deviation generated by `stddev`.
-3. use `generate()` to generate random number by `NormalDis` with updated mean and standard deviation.
+1. during pre-reproduction, `prepare()` traverses children (`mean->prepare()`, `stddev->prepare()`) and refreshes `NormalDis`'s active mean and standard deviation from `mean->generate()` and `stddev->generate()` without triggering feedback consolidation.
+2. `generate()` draws random numbers from `NormalDis` with the prepared mean and standard deviation.
+3. during environmental selection, `record(...)` buffers parent–offspring outcomes into feedback nodes (such as `mean`).
+4. after environmental selection completes, `consolidate()` traverses children (`mean->consolidate()`, `stddev->consolidate()`) to finalize completed-generation feedback or learning-period updates.
 
 The value generated by `mean` is based on what formula the `mean` is, and `NormalDis` use its output as `NormalDis`'s mean.
 
@@ -786,14 +841,14 @@ return object
 
 They are used in `ControlSelection::select(...)` and `ControlUpdate::update(...)`
 
-- `update()` to update the internal states.
-
-It is used in `ControlMechanism::update_generation(...)`, `ControlMechanism::update_individual(...)`, and `ControlMechanism::update(...)`. As defense-in-depth, `LearningPeriodFunction::update()` also tracks the last updated generation so repeated calls within the same generation trigger its wrapped `object->update()` at most once.
+- `prepare()` to synchronize formula/distribution state before parameter generation (default implementation recursively calls `prepare()` on child functions). Used in `ControlMechanism::prepare_generation(...)`, `ControlMechanism::prepare_individual(...)`, and `ControlMechanism::prepare(...)`.
+- `consolidate()` to aggregate buffered parent–offspring feedback or advance periodic/learning-period state once a generation finishes environmental selection (default implementation recursively calls `consolidate()` on child functions). Used in `ControlMechanism::consolidate(...)`. As defense-in-depth, `LearningPeriodFunction::consolidate()` also tracks the last consolidated generation so repeated calls within the same generation trigger its wrapped `object->consolidate()` at most once.
+- `for_each_controlled_function(func)` to visit any `BaseFunction` instances held as controlled objects (such as candidate distributions inside `RandomSelectionFunction` or `RouletteWheelSelectionFunction`), enabling `IndirectControlMechanism::consolidate(...)` to consolidate all candidate leaves—including leaves unselected in the current generation.
 
 Learning-period modes (`LearningPeriodFunction`):
-- Optional JSON field `"mode"` selects the learning-period update schedule and memory windowing behavior (invalid values fail fast with `std::invalid_argument` during `setup()`):
-  - `"fixed_period"` (default when omitted): updates at 1-indexed generations $G = LP + 1, 2 \cdot LP + 1, \dots$ over outcomes recorded during the just-completed $LP$-generation block and clears period memory on each update (used by `SaDE_2005` and `SaNSDE`).
-  - `"sliding_window"`: performs no update during warm-up generations $1 \dots LP$, then updates once at every generation $G > LP$ over outcomes strictly from the trailing $LP$ completed generations $[G - LP, G - 1]$ (used by `SaDE_2009`).
+- Optional JSON field `"mode"` selects the learning-period consolidation schedule and memory windowing behavior (invalid values fail fast with `std::invalid_argument` during `setup()`):
+  - `"fixed_period"` (default when omitted): consolidates at the end of 1-indexed completed generations $G = LP, 2 \cdot LP, \dots$ ($G \ge 1 \text{ and } G \bmod LP == 0$) over outcomes recorded during the just-completed $LP$-generation block and clears period memory on each consolidation so generations $G + 1 \dots G + LP$ use the updated value (used by `SaDE_2005` and `SaNSDE`).
+  - `"sliding_window"`: performs no consolidation during warm-up generations $1 \dots LP - 1$, then consolidates at the end of every completed generation $G \ge LP$ over outcomes strictly from the trailing $LP$ completed generations $[G - LP + 1, G]$ and advances the active recording generation to $G + 1$ so generation $G + 1$ uses the updated value (used by `SaDE_2009`).
 - In `"sliding_window"` mode, `LearningPeriodFunction` drives generation-age windowing on its wrapped memory-backed `Function` (`MedianFunction`, `WeightedAverageFunction`, or `RouletteWheelSelectionFunction`) through `BaseFunction`'s generation-window hooks (`set_generation_window_mode()`, `reset_generation_window()`, `set_active_generation()`, `evict_before_generation()`). Eviction is strictly by generation age ($LP$ generations)—not fixed scalar entry count—so empty generations still advance the window and expire older records.
 
 Probability floor (`RouletteWheelSelectionFunction`):
@@ -803,7 +858,7 @@ Probability floor (`RouletteWheelSelectionFunction`):
 
 ##### Design issue
 What the use does `BaseFunction` have?
-- It is not necessary to expose the template type, mainly `generate()`, to others if they just use `update()`.
+- It is not necessary to expose the template type, mainly `generate()`, to others if they just use `prepare()`, `consolidate()`, or `record(...)`.
 
 Why `Function` has the ability to support Composite, doesn't use `CompositeFunction`?
 - This is also an alternative. If it is used, users have to check whether the function is Composite, through additional interface such as `is_composite()`, to access the component for the use of passing inputs.

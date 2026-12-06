@@ -22,7 +22,8 @@ UniformDisFunction has the following feature:
 - generate(): return the random number
 according to the uniform distribution.
 - record(): record parameters into the lower bound and/or upper bound component.
-- update(): update values of the lower bound and upper bound.
+- prepare(): prepare child components and synchronize values of the lower bound and upper bound before generate().
+- consolidate(): propagate post-selection feedback consolidation to child components.
 
 @par Requirement
 record parameters into Function:
@@ -129,14 +130,14 @@ its configuration should be
         return generate_impl<>();
     }
 
-    void update() override
+    void prepare() override
     {
         auto lower_bound = Function<T>::get_function("lower_bound");
-        lower_bound->update();
+        lower_bound->prepare();
         lower_bound_ = lower_bound->generate();
 
         auto upper_bound = Function<T>::get_function("upper_bound");
-        upper_bound->update();
+        upper_bound->prepare();
         upper_bound_ = upper_bound->generate();
     }
 
