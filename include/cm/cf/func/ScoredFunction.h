@@ -80,6 +80,14 @@ its configuration should be
         scoring_function_ = make_and_setup_type<ScoringFunction>(scoring_function_config, pm);
     }
 
+    virtual void init(std::shared_ptr<Repository> repos) override
+    {
+        Function<T>::init(repos);
+        if (scoring_function_) {
+            scoring_function_->init(repos);
+        }
+    }
+
 
 protected:
 

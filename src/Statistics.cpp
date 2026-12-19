@@ -8,6 +8,8 @@
 #include <algorithm>
 #include <fstream>
 #include <ostream>
+#include <stdexcept>
+#include <utility>
 #include "Statistics.h"
 #include "Configuration.h"
 #include "PrototypeManager.h"
@@ -20,7 +22,9 @@ namespace adef {
 
 Statistics::Statistics() :
     success_error_(0.00001),
-    best_fitness_so_far_(std::numeric_limits<double>::max()),
+    best_fitness_so_far_(Problem::worst_fitness(Problem::MIN)),
+    problem_kind_(Problem::MIN),
+    has_best_fitness_so_far_(false),
     number_of_fitness_evaluations_(0)
 {
     map_item_to_name_[Item::parents] = "parents";
@@ -33,52 +37,70 @@ void Statistics::setup(const Configuration& config, const PrototypeManager& pm)
 {
     (void)pm;
     auto success_error_config = config.get_config("success_error");
-    success_error_ = success_error_config.is_null() ?
+    const double parsed_success_error = success_error_config.is_null() ?
                         0.00001 : success_error_config.get_double_value();
 
-    names_of_items_.clear();
+    std::vector<std::string> parsed_names;
     auto item_config = config.get_config("item");
     auto item_config_size = item_config.get_array_size();
+    parsed_names.reserve(item_config_size);
     for (decltype(item_config_size) idx = 0; idx < item_config_size; ++idx) {
-        auto name = item_config.get_string_value(idx);
-        names_of_items_.push_back(name);
+        parsed_names.push_back(item_config.get_string_value(idx));
     }
 
+    success_error_ = parsed_success_error;
+    names_of_items_ = std::move(parsed_names);
     statistics_all_individuals_.clear();
     best_fitness_.clear();
-    best_fitness_so_far_ = std::numeric_limits<double>::max();
+    problem_kind_ = Problem::MIN;
+    best_fitness_so_far_ = Problem::worst_fitness(problem_kind_);
+    has_best_fitness_so_far_ = false;
     number_of_fitness_evaluations_ = 0;
 }
 
 void Statistics::init(std::shared_ptr<Repository> repos)
 {
-    (void)repos;
+    const auto kind = (repos && repos->problem())
+                          ? repos->problem()->problem_type()
+                          : Problem::MIN;
+    const double initial_best = Problem::worst_fitness(kind);
+
     statistics_all_individuals_.clear();
     best_fitness_.clear();
-    best_fitness_so_far_ = std::numeric_limits<double>::max();
+    problem_kind_ = kind;
+    best_fitness_so_far_ = initial_best;
+    has_best_fitness_so_far_ = false;
     number_of_fitness_evaluations_ = 0;
 }
 
 bool Statistics::is_evolve_success(std::shared_ptr<const Repository> repos) const
 {
-    auto optimal = repos->problem()->optimal_solution();
-    if (best_fitness_so_far_ < optimal ||
-        std::abs(best_fitness_so_far_-optimal) < success_error_) {
-        return true;
+    if (!repos || !repos->problem()) {
+        throw std::invalid_argument(
+            "Statistics::is_evolve_success received an incomplete Repository");
     }
-    else {
+    const auto problem = repos->problem();
+    if (!has_best_fitness_so_far_) {
+        (void)problem->worst_fitness();
         return false;
     }
+    return problem->is_optimal_reached(best_fitness_so_far_, success_error_);
 }
 
 double Statistics::evolve_error(std::shared_ptr<const Repository> repos) const
 {
-    if (is_evolve_success(repos)) {
-        return 0;
+    if (!repos || !repos->problem()) {
+        throw std::invalid_argument(
+            "Statistics::evolve_error received an incomplete Repository");
     }
-    else {
-        return best_fitness_so_far_ - repos->problem()->optimal_solution();
+    const auto problem = repos->problem();
+    if (!has_best_fitness_so_far_) {
+        const double worst = problem->worst_fitness();
+        return problem->problem_type() == Problem::MIN
+                   ? (worst - problem->optimal_solution())
+                   : (problem->optimal_solution() - worst);
     }
+    return problem->error_to_optimal(best_fitness_so_far_, success_error_);
 }
 
 void Statistics::store_statistics_all_individuals(
@@ -166,14 +188,28 @@ void Statistics::post_reproduction_statistic(std::shared_ptr<const Repository> r
 
 void Statistics::take_statistics(std::shared_ptr<const Repository> repos)
 {
+    if (!repos || !repos->population()) {
+        throw std::invalid_argument(
+            "Statistics::take_statistics received an incomplete Repository");
+    }
     auto pop = repos->population();
     auto pop_size = pop->population_size();
+    if (pop_size == 0) {
+        throw std::out_of_range("Population is empty");
+    }
+
+    const auto kind = repos->problem()
+                          ? repos->problem()->problem_type()
+                          : problem_kind_;
+    (void)Problem::worst_fitness(kind);
+    problem_kind_ = kind;
 
     double best = pop->at(0)->fitness();
     for (std::size_t idx = 1; idx < pop_size; ++idx) {
 
         auto individual_fitness = pop->at(idx)->fitness();
-        if (individual_fitness < best) {
+        if (Problem::is_better(kind, individual_fitness, best) ||
+            (std::isnan(best) && !std::isnan(individual_fitness))) {
             best = individual_fitness;
         }
     }
@@ -200,8 +236,11 @@ void Statistics::take_statistics_population(
 
 void Statistics::update_best_fitness_so_far(double fitness)
 {
-    if (fitness < best_fitness_so_far_) {
+    if (!has_best_fitness_so_far_ ||
+        Problem::is_better(problem_kind_, fitness, best_fitness_so_far_) ||
+        (std::isnan(best_fitness_so_far_) && !std::isnan(fitness))) {
         best_fitness_so_far_ = fitness;
+        has_best_fitness_so_far_ = true;
     }
 }
 

@@ -5,6 +5,7 @@
 #include "Configuration.h"
 #include "PrototypeManager.h"
 #include "Repository.h"
+#include "Problem.h"
 #include "Population.h"
 #include "Individual.h"
 #include "Parameters.h"
@@ -12,17 +13,27 @@
 
 namespace adef {
 
-void DEEnvironmentalSelection::setup(const Configuration& config,
-                                     const PrototypeManager& pm)
+void DEEnvironmentalSelection::setup(const Configuration& /*config*/,
+                                     const PrototypeManager& /*pm*/)
 {
 }
 
-void DEEnvironmentalSelection::init(std::shared_ptr<Repository> repos)
+void DEEnvironmentalSelection::init(std::shared_ptr<Repository> /*repos*/)
 {
 }
 
 void DEEnvironmentalSelection::select(std::shared_ptr<Repository> repos) const
 {
+    if (!repos || !repos->parameters() || !repos->population() || !repos->offspring()) {
+        throw std::invalid_argument(
+            "DEEnvironmentalSelection received an incomplete Repository");
+    }
+
+    const auto kind = repos->problem()
+                          ? repos->problem()->problem_type()
+                          : Problem::MIN;
+    (void)Problem::worst_fitness(kind);
+
     // Call select of parameter f and cr for all individuals
     auto f = repos->parameters()->take_out<std::shared_ptr<BaseControlMechanism>>("f");
     auto cr = repos->parameters()->take_out<std::shared_ptr<BaseControlMechanism>>("cr");
@@ -38,19 +49,20 @@ void DEEnvironmentalSelection::select(std::shared_ptr<Repository> repos) const
         f->select(repos);
         cr->select(repos);
 
-        *parent->at(idx) = *select(parent->at(idx), children->at(idx));
+        *parent->at(idx) = *select(parent->at(idx), children->at(idx), kind);
     }
 }
 
 std::shared_ptr<Individual> DEEnvironmentalSelection::select(
                                     std::shared_ptr<const Individual> lhs,
-                                    std::shared_ptr<const Individual> rhs) const
+                                    std::shared_ptr<const Individual> rhs,
+                                    Problem::ProblemKind kind) const
 {
-    if (lhs->fitness() < rhs->fitness()) {
-        return lhs->clone();
+    if (Problem::is_better_or_equal(kind, rhs->fitness(), lhs->fitness())) {
+        return rhs->clone();
     }
     else {
-        return rhs->clone();
+        return lhs->clone();
     }
 }
 

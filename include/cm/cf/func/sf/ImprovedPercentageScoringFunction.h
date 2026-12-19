@@ -11,8 +11,10 @@ class PrototypeManager;
 class Individual;
 
 /**
-@brief ImprovedPercentageScoringFunction calculates the score by
-the difference of inputs.
+@brief ImprovedPercentageScoringFunction calculates the signed fitness
+improvement of offspring over parent according to Problem::problem_type()
+(parent - offspring for MIN, offspring - parent for MAX; defaults to
+Problem::MIN before init()).
 
 @par The configuration
 ScoringFunction has no extra configurations.@n

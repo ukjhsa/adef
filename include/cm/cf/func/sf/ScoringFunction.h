@@ -3,11 +3,13 @@
 
 #include <memory>
 #include "Prototype.h"
+#include "Problem.h"
 
 namespace adef {
 
 class Configuration;
 class PrototypeManager;
+class Repository;
 class Individual;
 
 /**
@@ -24,6 +26,9 @@ public:
 /// The type of score
     using Score = double;
 
+    ScoringFunction() : problem_kind_(Problem::MIN) {}
+    ScoringFunction(const ScoringFunction& rhs) = default;
+    ScoringFunction& operator=(const ScoringFunction& rhs) = delete;
     virtual ~ScoringFunction() = default;
 
 /**
@@ -50,10 +55,26 @@ its configuration should be
     virtual void setup(const Configuration& config,
                        const PrototypeManager& pm) override = 0;
 /**
+@brief Initialize direction-aware state from @p repos.
+
+Reads Problem::problem_type() when @p repos and @c repos->problem() are
+non-null, defaulting to Problem::MIN otherwise.
+*/
+    virtual void init(std::shared_ptr<Repository> repos);
+/**
+@brief Return the configured optimization direction.
+*/
+    Problem::ProblemKind problem_kind() const noexcept { return problem_kind_; }
+/**
 @brief Calculate the score by the given function.
 */
     virtual Score calculate_score(std::shared_ptr<const Individual> parent,
                                   std::shared_ptr<const Individual> offspring) const = 0;
+
+protected:
+
+/// The optimization direction used when scoring parent/offspring pairs.
+    Problem::ProblemKind problem_kind_;
 
 private:
 

@@ -10,6 +10,7 @@ set(func_src cm/cf/func/BaseFunction.cpp
              cm/cf/func/SdeFFunction.cpp
              cm/cf/func/WeightedAverageFunction.cpp
              cm/cf/func/sf/ImprovedPercentageScoringFunction.cpp
+             cm/cf/func/sf/ScoringFunction.cpp
              cm/cf/func/sf/SuccessScoringFunction.cpp
 )
 
@@ -21,6 +22,7 @@ set(cs_src cm/cs/NonInfoControlSelection.cpp
 )
 
 set(cu_src cm/cu/AverageFitnessControlUpdate.cpp
+           cm/cu/BestFitnessControlUpdate.cpp
            cm/cu/CurrentFitnessControlUpdate.cpp
            cm/cu/GenerationControlUpdate.cpp
            cm/cu/MaxFitnessControlUpdate.cpp

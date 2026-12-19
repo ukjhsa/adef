@@ -12,7 +12,9 @@ class Individual;
 
 /**
 @brief SuccessScoringFunction calculates the score by
-the comparison of inputs.
+comparing offspring and parent fitness according to Problem::problem_type()
+(1 if offspring is better than or equal to parent, 0 otherwise; defaults to
+Problem::MIN before init()).
 
 @par The configuration
 ScoringFunction has no extra configurations.@n

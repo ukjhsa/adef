@@ -188,6 +188,21 @@ The statistics
 - FEs, error, and best fitness on each experiment. See `ExperimentalStatistics`.
 - fitness so far, and items on each run. See `Statistics`.
 
+Optimization direction (`Problem::ProblemKind`: `MIN` / `MAX`)
+- `Problem` parses optional JSON field `"kind"` (`"min"` [default when omitted or `null`] or `"max"`; invalid types or unknown values throw `std::domain_error` without mutating prior state) and exposes `Problem::problem_type()` along with direction-aware comparison and optimality helpers (`is_better()`, `is_better_or_equal()`, `improvement()`, `worst_fitness()`, `is_optimal_reached()`, `error_to_optimal()`).
+- **Per-run statistics & termination (`Statistics`, `Evolution`)**:
+  - `Statistics::init()` initializes `best_fitness_so_far()` to `std::numeric_limits<double>::max()` for `MIN` and `std::numeric_limits<double>::lowest()` for `MAX`, and resets observed-fitness tracking.
+  - `Statistics::take_statistics()` and `Statistics::update_best_fitness_so_far()` track the generation best and best-so-far according to `Problem::problem_type()` (minimum for `MIN`, maximum for `MAX`).
+  - `Statistics::is_evolve_success()` returns `false` before any fitness has been recorded, and otherwise checks `best_fitness_so_far < optimal || |best_fitness_so_far - optimal| < success_error` for `MIN` and `best_fitness_so_far > optimal || |best_fitness_so_far - optimal| < success_error` for `MAX`.
+  - `Statistics::evolve_error()` returns `0.0` on success and the non-negative gap to `optimal_solution()` otherwise (`best_fitness_so_far - optimal` for `MIN`, `optimal - best_fitness_so_far` for `MAX`).
+- **System-level summary aggregation (`SystemStatistics`)**:
+  - `FEs` (`_FEs.csv`) and non-negative `Error` (`_Error.csv`) always treat smaller values as `best` and larger values as `worst`.
+  - `best_fitness` (`_Fitness_so_far.csv`) treats smaller values as `best` and larger values as `worst` for `MIN`, and larger values as `best` and smaller values as `worst` for `MAX`.
+- **Selection and parameter-control feedback**:
+  - `DEEnvironmentalSelection::select()`, `BetterOffspringControlSelection::select()`, and `SuccessScoringFunction::calculate_score()` share a single acceptance predicate driven by `Problem::problem_type()` (`offspring <= parent` for `MIN`, `offspring >= parent` for `MAX`; defaulting to `MIN` in standalone usage without a `Problem`).
+  - `ImprovedPercentageScoringFunction::calculate_score()` computes `parent - offspring` for `MIN` and `offspring - parent` for `MAX`.
+  - `ScoringFunction::init(repos)` syncs `Problem::problem_type()` and is automatically propagated through `ScoredFunction::init(repos)` (including `WeightedAverageFunction` and `RouletteWheelSelectionFunction`).
+
 Configurable output ordering in `SystemStatistics`
 - `SystemStatistics` writes four summary CSV files (`<prefix>_FEs.csv`, `<prefix>_Error.csv`, `<prefix>_Fitness_so_far.csv`, and `<prefix>_success_performance.csv`) with problems along the vertical axis (rows) and algorithms along the horizontal axis (columns, including each `NFE,SRun,SRate,SP` group in `_success_performance.csv`).
 - Two optional, independent JSON fields — `"problem_order"` and `"algorithm_order"` — control the ordering of each axis (also configurable programmatically via `SystemStatistics::OrderMode`, `set_problem_order_mode()`, `set_problem_order()`, `set_algorithm_order_mode()`, and `set_algorithm_order()`):
@@ -657,6 +672,7 @@ Each `ControlUpdate` declares both its lifecycle **phase** (`UpdatePhase`) and i
 - `UpdatePhase::PreReproduction` (default for custom `ControlUpdate` subclasses; executed before parameter generation in generation $G \ge 1$):
     - Generation-scoped (`UpdateScope::Generation`, invariant across individuals within a generation):
         - the average fitness: `AverageFitnessControlUpdate` (reads `Repository::population_fitness_summary()`)
+        - the best fitness according to `Problem::problem_type()`: `BestFitnessControlUpdate` (reads `Repository::population_fitness_summary()`, recording `summary.min` for `MIN` and `summary.max` for `MAX` under `"best"`)
         - the maximum fitness: `MaxFitnessControlUpdate` (reads `Repository::population_fitness_summary()`)
         - the minimum fitness: `MinFitnessControlUpdate` (reads `Repository::population_fitness_summary()`)
     - Individual-scoped (`UpdateScope::Individual`, varies per individual or has per-individual side effects / RNG draws; also the safe default for custom `ControlUpdate` subclasses):
@@ -901,6 +917,15 @@ Probability floor (`RouletteWheelSelectionFunction`):
 - Optional JSON field `"probability_floor"` (non-negative finite `double`, default `0.0`; also accessible via `set_probability_floor()` / `probability_floor()`) specifies an additive floor $\varepsilon$ applied to each candidate's non-negative raw score prior to normalization.
 - When omitted or `0.0`, strict zero-weight normalization is preserved (matching `SaNSDE` 2008).
 - When $\varepsilon > 0$, each candidate receives pre-normalization weight $\max(\text{raw score}_k, 0) + \varepsilon$ (with zero-trial candidates treated as $0.0 + \varepsilon = \varepsilon$, never `NaN`), preventing candidate starvation after zero-win periods (matching `SaDE` 2009). Negative or non-finite values fail fast with `std::invalid_argument`.
+
+Direction-aware `ISADE` functions (`IsadeFFunction`, `IsadeCrFunction`):
+- Both `IsadeFFunction` and `IsadeCrFunction` require exactly one best-fitness child input among:
+  - `"best"` (direction-agnostic; pair with `BestFitnessControlUpdate` to support both `Problem::MIN` and `Problem::MAX`).
+  - `"min"` (backward-compatible minimization-only input; pair with `MinFitnessControlUpdate`).
+  - `"max"` (maximization-only input; pair with `MaxFitnessControlUpdate`).
+- Omitting all three or configuring more than one fails fast with `std::invalid_argument` during `setup()` without mutating prior state.
+- During `init(repos)`, pairing `"min"` with `Problem::MAX` or `"max"` with `Problem::MIN` fails fast with `std::invalid_argument`.
+- For `Problem::MAX`, both functions compare `current > average` and scale by `(best - current) / (best - average)` (with the same overflow-safe half-scaling used for `MIN`), preserving exact negation duality with `Problem::MIN`.
 
 ##### Design issue
 What the use does `BaseFunction` have?

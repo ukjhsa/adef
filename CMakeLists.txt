@@ -221,4 +221,17 @@ if(BUILD_TESTING)
              COMMAND test_system_statistics_ordering
              WORKING_DIRECTORY $<TARGET_FILE_DIR:test_system_statistics_ordering>)
     set_tests_properties(test_system_statistics_ordering PROPERTIES TIMEOUT 120)
+
+    add_executable(test_problem_kind
+                   test/test_problem_kind.cpp)
+    target_link_libraries(test_problem_kind PRIVATE adef::adef)
+    target_compile_definitions(test_problem_kind PRIVATE
+                               ADEF_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
+    set_target_properties(test_problem_kind PROPERTIES
+                          RUNTIME_OUTPUT_DIRECTORY ${PROJECT_BINARY_DIR}
+                          CXX_EXTENSIONS OFF)
+    add_test(NAME test_problem_kind
+             COMMAND test_problem_kind
+             WORKING_DIRECTORY $<TARGET_FILE_DIR:test_problem_kind>)
+    set_tests_properties(test_problem_kind PROPERTIES TIMEOUT 120)
 endif()
