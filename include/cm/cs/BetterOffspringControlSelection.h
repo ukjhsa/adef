@@ -10,6 +10,9 @@
 #include "Configuration.h"
 #include "PrototypeManager.h"
 #include "Repository.h"
+#include "Problem.h"
+#include "Parameters.h"
+#include "Individual.h"
 #include "cm/cp/BaseControlParameter.h"
 #include "cm/cp/ControlParameter.h"
 #include "cm/cf/func/BaseFunction.h"
@@ -20,7 +23,9 @@ namespace adef {
 
 /**
 @brief BetterOffspringControlSelection updates internal states by
-the condition that offspring is better than or equal to parent.
+the condition that offspring is better than or equal to parent according
+to Problem::problem_type() (<= for MIN, >= for MAX; defaults to MIN when
+Repository::problem() is null).
 
 @par Requirement
 Take out parameters from Parameters:
@@ -63,7 +68,7 @@ its configuration should be
 @endcode
 .
 */
-    void setup(const Configuration& config, const PrototypeManager& pm) override
+    void setup(const Configuration& /*config*/, const PrototypeManager& /*pm*/) override
     {
     }
 
@@ -71,12 +76,27 @@ its configuration should be
                 std::shared_ptr<BaseControlParameter> parameter,
                 std::shared_ptr<BaseFunction> function) const override
     {
+        if (!repos || !repos->parameters() || !repos->population() || !repos->offspring()) {
+            throw std::invalid_argument(
+                "BetterOffspringControlSelection received an incomplete Repository");
+        }
         auto param = std::dynamic_pointer_cast<ControlParameter<Object>>(parameter);
+        if (!param) {
+            throw std::runtime_error(
+                "BetterOffspringControlSelection received an incompatible ControlParameter");
+        }
+        if (!function) {
+            throw std::runtime_error(
+                "BetterOffspringControlSelection received a null BaseFunction");
+        }
 
         auto index = repos->parameters()->take_out<std::size_t>("target_index");
         auto parent = repos->population()->at(index);
         auto offspring = repos->offspring()->at(index);
-        if (offspring->fitness() <= parent->fitness()) {
+        const auto kind = repos->problem()
+                              ? repos->problem()->problem_type()
+                              : Problem::MIN;
+        if (Problem::is_better_or_equal(kind, offspring->fitness(), parent->fitness())) {
 
             auto succ = function->record({param->load(index)},
                                          parent, offspring, "object");

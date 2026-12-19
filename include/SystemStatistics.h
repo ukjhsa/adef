@@ -7,6 +7,7 @@
 #include <string>
 #include <vector>
 #include "Prototype.h"
+#include "Problem.h"
 
 namespace adef {
 
@@ -202,9 +203,17 @@ protected:
 /// The statistics of the best fitness.
     ProblemAlgorithmItemMap map_best_fitness_;
 /**
-@brief Calculate the statistical items.
+@brief Calculate the statistical items assuming smaller values are better (Problem::MIN).
 */
     Item calculate_statistics_items(const std::vector<double>& data) const;
+/**
+@brief Calculate the statistical items according to @p kind.
+
+For Problem::MIN, @c best_ is the minimum and @c worst_ is the maximum.
+For Problem::MAX, @c best_ is the maximum and @c worst_ is the minimum.
+*/
+    Item calculate_statistics_items(const std::vector<double>& data,
+                                    Problem::ProblemKind kind) const;
 /**
 @brief Output the statistical item.
 */

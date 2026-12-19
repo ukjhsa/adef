@@ -135,6 +135,7 @@ void register_type(PrototypeManager& pm)
     pm.register_type("RealControlBetterOffspringControlSelection", std::make_shared<RealControlBetterOffspringControlSelection>());
 
     pm.register_type("AverageFitnessControlUpdate", std::make_shared<AverageFitnessControlUpdate>());
+    pm.register_type("BestFitnessControlUpdate", std::make_shared<BestFitnessControlUpdate>());
     pm.register_type("CurrentFitnessControlUpdate", std::make_shared<CurrentFitnessControlUpdate>());
     pm.register_type("GenerationControlUpdate", std::make_shared<GenerationControlUpdate>());
     pm.register_type("MaxFitnessControlUpdate", std::make_shared<MaxFitnessControlUpdate>());

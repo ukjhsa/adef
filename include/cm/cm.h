@@ -70,6 +70,7 @@ please see the documentation of each class.
 #include "cs/NonInfoControlSelection.h"
 
 #include "cu/AverageFitnessControlUpdate.h"
+#include "cu/BestFitnessControlUpdate.h"
 #include "cu/CurrentFitnessControlUpdate.h"
 #include "cu/GenerationControlUpdate.h"
 #include "cu/MaxFitnessControlUpdate.h"

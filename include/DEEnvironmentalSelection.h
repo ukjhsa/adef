@@ -3,6 +3,7 @@
 
 #include <memory>
 #include "EnvironmentalSelection.h"
+#include "Problem.h"
 
 namespace adef {
 
@@ -56,11 +57,15 @@ DEEnvironmentalSelection's configuration should be
 private:
 
 /**
-@brief Select which individual can survive.
+@brief Select which individual can survive according to @p kind.
+@param lhs The parent individual.
+@param rhs The offspring individual.
+@param kind The optimization direction (Problem::MIN or Problem::MAX).
 */
     std::shared_ptr<Individual> select(
                                 std::shared_ptr<const Individual> lhs,
-                                std::shared_ptr<const Individual> rhs) const;
+                                std::shared_ptr<const Individual> rhs,
+                                Problem::ProblemKind kind) const;
 
 private:
 

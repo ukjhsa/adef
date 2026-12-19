@@ -136,6 +136,107 @@ Evaluate the individual and increase the Problem::number_of_fitness_evaluations.
     ProblemKind problem_type() const { return problem_kind_; }
 
 /**
+@name optimization direction helpers
+*/
+///@{
+/**
+@brief Return whether @p lhs is strictly better than @p rhs for @p kind.
+@exception std::domain_error if @p kind is not MIN or MAX.
+*/
+    static bool is_better(ProblemKind kind, Object lhs, Object rhs);
+/**
+@brief Return whether @p lhs is better than or equal to @p rhs for @p kind.
+@exception std::domain_error if @p kind is not MIN or MAX.
+*/
+    static bool is_better_or_equal(ProblemKind kind, Object lhs, Object rhs);
+/**
+@brief Return signed improvement of @p offspring_fitness over @p parent_fitness for @p kind.
+
+Positive when offspring improves over parent, zero on tie, and negative when worse.
+@exception std::domain_error if @p kind is not MIN or MAX.
+*/
+    static Object improvement(ProblemKind kind,
+                              Object parent_fitness,
+                              Object offspring_fitness);
+/**
+@brief Return the initial worst finite fitness sentinel for @p kind.
+
+Returns @c std::numeric_limits<Object>::max() for MIN and
+@c std::numeric_limits<Object>::lowest() for MAX.
+@exception std::domain_error if @p kind is not MIN or MAX.
+*/
+    static Object worst_fitness(ProblemKind kind);
+/**
+@brief Return whether @p fitness has reached or surpassed @p optimal within @p success_error for @p kind.
+@exception std::domain_error if @p kind is not MIN or MAX.
+*/
+    static bool is_optimal_reached(ProblemKind kind,
+                                   Object fitness,
+                                   Object optimal,
+                                   Object success_error);
+/**
+@brief Return the non-negative error between @p fitness and @p optimal for @p kind.
+
+Returns @c 0.0 when is_optimal_reached() holds; otherwise returns
+@p fitness - @p optimal for MIN and @p optimal - @p fitness for MAX.
+@exception std::domain_error if @p kind is not MIN or MAX.
+*/
+    static Object error_to_optimal(ProblemKind kind,
+                                   Object fitness,
+                                   Object optimal,
+                                   Object success_error);
+
+/**
+@brief Return whether @p lhs is strictly better than @p rhs for this problem.
+*/
+    bool is_better(Object lhs, Object rhs) const
+    {
+        return is_better(problem_kind_, lhs, rhs);
+    }
+/**
+@brief Return whether @p lhs is better than or equal to @p rhs for this problem.
+*/
+    bool is_better_or_equal(Object lhs, Object rhs) const
+    {
+        return is_better_or_equal(problem_kind_, lhs, rhs);
+    }
+/**
+@brief Return signed improvement of @p offspring_fitness over @p parent_fitness for this problem.
+*/
+    Object improvement(Object parent_fitness, Object offspring_fitness) const
+    {
+        return improvement(problem_kind_, parent_fitness, offspring_fitness);
+    }
+/**
+@brief Return the initial worst finite fitness sentinel for this problem.
+*/
+    Object worst_fitness() const
+    {
+        return worst_fitness(problem_kind_);
+    }
+/**
+@brief Return whether @p fitness has reached or surpassed optimal_solution() within @p success_error.
+*/
+    bool is_optimal_reached(Object fitness, Object success_error) const
+    {
+        return is_optimal_reached(problem_kind_,
+                                  fitness,
+                                  optimal_solution_,
+                                  success_error);
+    }
+/**
+@brief Return the non-negative error between @p fitness and optimal_solution().
+*/
+    Object error_to_optimal(Object fitness, Object success_error) const
+    {
+        return error_to_optimal(problem_kind_,
+                                fitness,
+                                optimal_solution_,
+                                success_error);
+    }
+///@}
+
+/**
 @name decision space access
 */
 ///@{
@@ -192,6 +293,7 @@ protected:
         Boundary() = default;
         Boundary(Object lb, Object ub) : lower_bound_(lb), upper_bound_(ub) {}
         Boundary(const Boundary& rhs) = default;
+        Boundary& operator=(const Boundary& rhs) = default;
         Object lower_bound_;  ///< The lower bound
         Object upper_bound_;  ///< The upper bound
     };

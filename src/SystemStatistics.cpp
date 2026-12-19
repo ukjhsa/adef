@@ -281,15 +281,24 @@ void SystemStatistics::validate_order(
 void SystemStatistics::take_statistics(
                                 std::shared_ptr<const Experiment> experiment)
 {
-    auto key = experiment->repository()->problem()->name();
+    if (!experiment || !experiment->repository() ||
+        !experiment->repository()->problem() || !experiment->statistics()) {
+        throw std::invalid_argument(
+            "SystemStatistics::take_statistics received an incomplete Experiment");
+    }
+
+    const auto problem = experiment->repository()->problem();
+    const auto problem_kind = problem->problem_type();
+    auto key = problem->name();
     auto value_key = experiment->repository()->algorithm_name();
 
     auto fes_item =
-        calculate_statistics_items(experiment->statistics()->fes());
+        calculate_statistics_items(experiment->statistics()->fes(), Problem::MIN);
     auto error_item =
-        calculate_statistics_items(experiment->statistics()->error());
+        calculate_statistics_items(experiment->statistics()->error(), Problem::MIN);
     auto best_fitness_item =
-        calculate_statistics_items(experiment->statistics()->best_fitness());
+        calculate_statistics_items(experiment->statistics()->best_fitness(),
+                                   problem_kind);
     auto sp_item =
         calculate_statistics_sp(experiment->statistics()->fes(),
                                 experiment->statistics()->error());
@@ -347,13 +356,26 @@ void SystemStatistics::output_statistics(const std::string& prefix) const
 SystemStatistics::Item SystemStatistics::calculate_statistics_items(
                                 const std::vector<double>& data) const
 {
+    return calculate_statistics_items(data, Problem::MIN);
+}
+
+SystemStatistics::Item SystemStatistics::calculate_statistics_items(
+                                const std::vector<double>& data,
+                                Problem::ProblemKind kind) const
+{
+    (void)Problem::worst_fitness(kind);
+    if (data.empty()) {
+        throw std::invalid_argument(
+            "SystemStatistics::calculate_statistics_items received empty data");
+    }
+
     Item item;
     item.best_ = data.front();
     item.worst_ = data.front();
     item.mean_ = 0.0;
     for (auto&& run : data) {
-        if (run < item.best_) { item.best_ = run; }
-        if (item.worst_ < run) { item.worst_ = run; }
+        if (Problem::is_better(kind, run, item.best_)) { item.best_ = run; }
+        if (Problem::is_better(kind, item.worst_, run)) { item.worst_ = run; }
         item.mean_ += run;
     }
     item.mean_ /= data.size();

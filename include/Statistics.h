@@ -7,6 +7,7 @@
 #include <string>
 #include "Prototype.h"
 #include "EvolutionaryState.h"
+#include "Problem.h"
 
 namespace adef {
 
@@ -122,12 +123,17 @@ its configuration should be
 */
     virtual void output_statistics(const std::string& prefix) const;
 /**
-@brief Check whether the evolution success.
-@return True if the evolution success.
+@brief Check whether the evolution success according to Problem::problem_type().
+@return True if at least one fitness has been observed and best_fitness_so_far()
+        has reached or surpassed Problem::optimal_solution() within success_error.
 */
     bool is_evolve_success(std::shared_ptr<const Repository> repos) const;
 /**
-@brief Return the error between the experimental data and the optimal value.
+@brief Return the non-negative error between best_fitness_so_far() and the optimal value.
+
+Returns 0 when is_evolve_success() is true; otherwise returns
+best_fitness_so_far() - optimal_solution() for Problem::MIN and
+optimal_solution() - best_fitness_so_far() for Problem::MAX.
 */
     double evolve_error(std::shared_ptr<const Repository> repos) const;
 /**
@@ -209,6 +215,10 @@ protected:
     GenerationList<double> best_fitness_;
 /// The best fitness so far.
     double best_fitness_so_far_;
+/// The optimization direction used when tracking best fitness.
+    Problem::ProblemKind problem_kind_;
+/// Whether at least one fitness value has been recorded into best_fitness_so_far_.
+    bool has_best_fitness_so_far_;
 /// The number of the fitness evaluations.
     unsigned int number_of_fitness_evaluations_;
 
