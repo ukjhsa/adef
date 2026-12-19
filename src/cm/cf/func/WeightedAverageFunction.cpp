@@ -5,6 +5,7 @@
 #include <any>
 #include <cmath>
 #include "cm/cf/func/WeightedAverageFunction.h"
+#include "cm/cf/func/MemoryRetention.h"
 #include "Configuration.h"
 #include "PrototypeManager.h"
 #include "Individual.h"
@@ -70,18 +71,34 @@ void update_weighted_average_from_entries(WeightedAverageFunction::Object& weigh
 
 void WeightedAverageFunction::setup(const Configuration & config, const PrototypeManager & pm)
 {
+    const auto parsed_retention = parse_memory_retention(config, "WeightedAverageFunction");
+    const unsigned int parsed_object_size = config.get_uint_value("object_size");
+    const Object parsed_initial_value = config.get_double_value("initial_value");
+    std::vector<ValuedObject> parsed_objects;
+    parsed_objects.reserve(parsed_object_size);
     ScoredFunction<T>::setup(config, pm);
 
-    object_size_ = config.get_uint_value("object_size");
-    valued_objects_.clear();
-    valued_objects_.reserve(object_size_);
+    object_size_ = parsed_object_size;
+    memory_retention_ = parsed_retention;
+    valued_objects_.swap(parsed_objects);
 
     valued_object_counter_ = 0;
-    weighted_average_ = config.get_double_value("initial_value");
+    weighted_average_ = parsed_initial_value;
 
     generation_window_mode_ = false;
     active_generation_ = 1;
     windowed_buckets_.clear();
+}
+
+void WeightedAverageFunction::set_memory_retention(MemoryRetention retention)
+{
+    validate_memory_retention(retention, "WeightedAverageFunction", generation_window_mode_);
+    memory_retention_ = retention;
+}
+
+MemoryRetention WeightedAverageFunction::memory_retention() const noexcept
+{
+    return memory_retention_;
 }
 
 WeightedAverageFunction::Object WeightedAverageFunction::generate()
@@ -123,6 +140,7 @@ bool WeightedAverageFunction::record(const std::vector<std::any>& params, std::s
 
 void WeightedAverageFunction::set_generation_window_mode(bool enabled)
 {
+    validate_generation_window_mode(enabled, memory_retention_, "WeightedAverageFunction");
     generation_window_mode_ = enabled;
     reset_generation_window();
 }
@@ -175,8 +193,10 @@ void WeightedAverageFunction::consolidate()
             }
         });
 
-    valued_objects_.clear();
-    valued_object_counter_ = 0;
+    if (memory_retention_ == MemoryRetention::Reset) {
+        valued_objects_.clear();
+        valued_object_counter_ = 0;
+    }
 }
 
 unsigned int WeightedAverageFunction::number_of_parameters() const

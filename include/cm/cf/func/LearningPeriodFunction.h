@@ -8,6 +8,7 @@
 #include <vector>
 #include <string>
 #include "Function.h"
+#include "MemoryRetention.h"
 #include "Configuration.h"
 #include "PrototypeManager.h"
 #include "Individual.h"
@@ -59,7 +60,10 @@ LearningPeriodFunction has extra configurations:
     - value: <tt>unsigned int</tt>
 - member (optional)
     - name: "mode"
-    - value: <tt>"fixed_period"</tt> (default) or <tt>"sliding_window"</tt>
+    - value: <tt>"fixed_period"</tt> (default) or <tt>"sliding_window"</tt>.
+             <tt>"sliding_window"</tt> uses generation-age windowing and cannot
+             be combined with a wrapped @c object configured with
+             <tt>"memory_retention": "rolling"</tt>.
 .
 It has default configurations:
 - member
@@ -161,6 +165,13 @@ its configuration should be
         auto object_config = config.get_config("object");
         auto object = make_and_setup_type<BaseFunction>(object_config, pm);
         object->set_function_name("object");
+        if (parsed_mode == LearningPeriodMode::SlidingWindow &&
+            object->memory_retention() == MemoryRetention::Rolling) {
+            throw std::invalid_argument(
+                "Invalid LearningPeriodFunction configuration: \"mode\": \"sliding_window\" "
+                "uses generation-age windowing and cannot be combined with a wrapped object "
+                "using \"memory_retention\": \"rolling\".");
+        }
         object->set_generation_window_mode(
             parsed_mode == LearningPeriodMode::SlidingWindow && parsed_learning_period > 0);
 

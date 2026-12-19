@@ -199,4 +199,15 @@ if(BUILD_TESTING)
              COMMAND test_two_phase_update_lifecycle
              WORKING_DIRECTORY $<TARGET_FILE_DIR:test_two_phase_update_lifecycle>)
     set_tests_properties(test_two_phase_update_lifecycle PROPERTIES TIMEOUT 120)
+
+    add_executable(test_memory_retention
+                   test/test_memory_retention.cpp)
+    target_link_libraries(test_memory_retention PRIVATE adef::adef)
+    set_target_properties(test_memory_retention PROPERTIES
+                          RUNTIME_OUTPUT_DIRECTORY ${PROJECT_BINARY_DIR}
+                          CXX_EXTENSIONS OFF)
+    add_test(NAME test_memory_retention
+             COMMAND test_memory_retention
+             WORKING_DIRECTORY $<TARGET_FILE_DIR:test_memory_retention>)
+    set_tests_properties(test_memory_retention PROPERTIES TIMEOUT 120)
 endif()

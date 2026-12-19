@@ -87,6 +87,7 @@ please see the documentation of each class.
 #include "cf/func/JdeFFunction.h"
 #include "cf/func/LearningPeriodFunction.h"
 #include "cf/func/MedianFunction.h"
+#include "cf/func/MemoryRetention.h"
 #include "cf/func/NormalDisFunction.h"
 #include "cf/func/RandomSelectionFunction.h"
 #include "cf/func/RouletteWheelSelectionFunction.h"
