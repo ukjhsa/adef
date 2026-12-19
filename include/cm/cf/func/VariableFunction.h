@@ -110,19 +110,8 @@ its configuration should be
             parsed_object = CO::create(Object());
         }
         else {
-            if constexpr (is_shared_ptr<Object>::value) {
-                if (!object_config.is_object()) {
-                    throw std::invalid_argument(
-                        "VariableFunction \"object\" must be a valid Function or null.");
-                }
-            }
-            parsed_object = CO::create(object_config, pm);
-            if constexpr (is_shared_ptr<Object>::value) {
-                if (!parsed_object.object) {
-                    throw std::invalid_argument(
-                        "VariableFunction \"object\" must be a compatible Function.");
-                }
-            }
+            parsed_object = Function<T>::parse_controlled_object(
+                object_config, pm, "VariableFunction", "\"object\"");
         }
         object_ = std::move(parsed_object);
     }

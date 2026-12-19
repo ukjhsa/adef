@@ -162,17 +162,8 @@ its configuration should be
 
         const unsigned int parsed_learning_period = config.get_uint_value("learning_period");
 
-        auto object_config = config.get_config("object");
-        if (!object_config.is_object()) {
-            throw std::invalid_argument(
-                "LearningPeriodFunction requires a valid \"object\" Function.");
-        }
-        auto object = make_and_setup_type<Function<Object>>(object_config, pm);
-        if (!object) {
-            throw std::invalid_argument(
-                "LearningPeriodFunction requires a compatible \"object\" Function.");
-        }
-        object->set_function_name("object");
+        auto object = Function<T>::parse_required_child(
+            config, pm, "object", "LearningPeriodFunction");
         if (parsed_mode == LearningPeriodMode::SlidingWindow &&
             object->memory_retention() == MemoryRetention::Rolling) {
             throw std::invalid_argument(

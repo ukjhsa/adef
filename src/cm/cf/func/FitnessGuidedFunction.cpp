@@ -51,40 +51,8 @@ void FitnessGuidedFunction::setup_impl(const Configuration& config,
                                        const PrototypeManager& pm,
                                        bool allow_bound_config)
 {
-    const std::string cls = class_name();
-
-    auto parse_required_child = [&](const Configuration& child_config,
-                                    const char* key) -> FunctionPtr {
-        if (!child_config.is_object()) {
-            throw std::invalid_argument(
-                cls + " requires a valid \"" + key + "\" Function.");
-        }
-        auto fn = make_and_setup_type<Function<Object>>(child_config, pm);
-        if (!fn) {
-            throw std::invalid_argument(
-                cls + " requires a valid \"" + key + "\" Function.");
-        }
-        fn->set_function_name(key);
-        return fn;
-    };
-
-    auto parse_optional_child = [&](const char* key) -> FunctionPtr {
-        auto child_config = config.get_config(key);
-        if (child_config.is_null()) {
-            return nullptr;
-        }
-        if (!child_config.is_object()) {
-            throw std::invalid_argument(
-                cls + " optional \"" + key + "\" must be a valid Function or null.");
-        }
-        auto fn = make_and_setup_type<Function<Object>>(child_config, pm);
-        if (!fn) {
-            throw std::invalid_argument(
-                cls + " optional \"" + key + "\" must be a valid Function or null.");
-        }
-        fn->set_function_name(key);
-        return fn;
-    };
+    const char* cls_cstr = class_name();
+    const std::string cls = cls_cstr;
 
     auto best_config = config.get_config("best");
     auto min_config = config.get_config("min");
@@ -105,29 +73,26 @@ void FitnessGuidedFunction::setup_impl(const Configuration& config,
 
     BestInputMode parsed_mode = BestInputMode::Min;
     const char* parsed_best_name = "min";
-    Configuration best_input_config = min_config;
     if (!best_config.is_null()) {
         parsed_mode = BestInputMode::Best;
         parsed_best_name = "best";
-        best_input_config = best_config;
     }
     else if (!max_config.is_null()) {
         parsed_mode = BestInputMode::Max;
         parsed_best_name = "max";
-        best_input_config = max_config;
     }
 
-    auto object = parse_required_child(config.get_config("object"), "object");
-    auto best_fn = parse_required_child(best_input_config, parsed_best_name);
-    auto average = parse_required_child(config.get_config("average"), "average");
-    auto current = parse_required_child(config.get_config("current"), "current");
-    auto tau = parse_required_child(config.get_config("tau"), "tau");
+    auto object = parse_required_child(config, pm, "object", cls_cstr);
+    auto best_fn = parse_required_child(config, pm, parsed_best_name, cls_cstr);
+    auto average = parse_required_child(config, pm, "average", cls_cstr);
+    auto current = parse_required_child(config, pm, "current", cls_cstr);
+    auto tau = parse_required_child(config, pm, "tau", cls_cstr);
 
     FunctionPtr lower_bound_fn = nullptr;
     FunctionPtr upper_bound_fn = nullptr;
     if (allow_bound_config) {
-        lower_bound_fn = parse_optional_child("lower_bound");
-        upper_bound_fn = parse_optional_child("upper_bound");
+        lower_bound_fn = parse_optional_child(config, pm, "lower_bound", cls_cstr);
+        upper_bound_fn = parse_optional_child(config, pm, "upper_bound", cls_cstr);
     }
 
     functions_.clear();
@@ -196,6 +161,14 @@ FitnessGuidedFunction::Object FitnessGuidedFunction::generate()
         throw std::logic_error(
             std::string(class_name()) + " random generator is not initialized.");
     }
+    if (!std::isfinite(lower_bound_) ||
+        !std::isfinite(upper_bound_) ||
+        lower_bound_ > upper_bound_ ||
+        !std::isfinite(upper_bound_ - lower_bound_)) {
+        throw std::invalid_argument(
+            std::string(class_name()) +
+            " requires finite bounds with lower_bound <= upper_bound and finite span.");
+    }
 
     std::uniform_real_distribution<> uniform;
     auto random = random_->generate(uniform);
@@ -212,24 +185,12 @@ FitnessGuidedFunction::Object FitnessGuidedFunction::generate()
         else if (denom > 0.0 && std::isfinite(current_)) {
             ratio = Problem::improvement(problem_kind_, current_, best_) / denom;
         }
-        if (!std::isfinite(lower_bound_)) {
-            throw std::invalid_argument(
-                std::string(class_name()) + " requires finite lower_bound.");
-        }
         if (lower_bound_ == 0.0) {
             return object_ * ratio;
         }
         return lower_bound_ + (object_ - lower_bound_) * ratio;
     }
     else if (random < tau_ && Problem::is_better_or_equal(problem_kind_, average_, current_)) {
-        if (!std::isfinite(lower_bound_) ||
-            !std::isfinite(upper_bound_) ||
-            lower_bound_ > upper_bound_ ||
-            !std::isfinite(upper_bound_ - lower_bound_)) {
-            throw std::invalid_argument(
-                std::string(class_name()) +
-                " requires finite bounds with lower_bound <= upper_bound and finite span.");
-        }
         if (lower_bound_ == upper_bound_) {
             return lower_bound_;
         }
@@ -243,27 +204,18 @@ FitnessGuidedFunction::Object FitnessGuidedFunction::generate()
 
 void FitnessGuidedFunction::prepare()
 {
-    auto prepare_and_generate = [&](const char* key) -> Object {
-        auto fn = get_function(key);
-        if (!fn) {
-            throw std::logic_error(
-                std::string(class_name()) + " is missing \"" + key + "\" Function.");
-        }
-        fn->prepare();
-        return fn->generate();
-    };
-
-    object_ = prepare_and_generate("object");
-    best_ = prepare_and_generate(best_input_name());
-    average_ = prepare_and_generate("average");
-    current_ = prepare_and_generate("current");
-    tau_ = prepare_and_generate("tau");
+    const char* cls = class_name();
+    object_ = prepare_and_generate_child("object", cls);
+    best_ = prepare_and_generate_child(best_input_name(), cls);
+    average_ = prepare_and_generate_child("average", cls);
+    current_ = prepare_and_generate_child("current", cls);
+    tau_ = prepare_and_generate_child("tau", cls);
 
     lower_bound_ = has_lower_bound_child_
-        ? prepare_and_generate("lower_bound")
+        ? prepare_and_generate_child("lower_bound", cls)
         : default_lower_bound_;
     upper_bound_ = has_upper_bound_child_
-        ? prepare_and_generate("upper_bound")
+        ? prepare_and_generate_child("upper_bound", cls)
         : default_upper_bound_;
 }
 

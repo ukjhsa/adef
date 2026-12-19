@@ -1,7 +1,11 @@
 #ifndef FUNCTION_H
 #define FUNCTION_H
 
+#include <cmath>
+#include <limits>
 #include <memory>
+#include <stdexcept>
+#include <type_traits>
 #include <vector>
 #include <string>
 #include <any>
@@ -146,6 +150,110 @@ its configuration should be
     {
         auto func = BaseFunction::get_function(name);
         return std::dynamic_pointer_cast<Function<Object>>(func);
+    }
+
+protected:
+
+    template<typename ChildObject = Object>
+    static std::shared_ptr<Function<ChildObject>> parse_required_child(
+        const Configuration& config,
+        const PrototypeManager& pm,
+        const char* key,
+        const char* owner)
+    {
+        auto child_config = config.get_config(key);
+        if (!child_config.is_object()) {
+            throw std::invalid_argument(
+                std::string(owner) + " requires a valid \"" + key + "\" Function.");
+        }
+        auto fn = make_and_setup_type<Function<ChildObject>>(child_config, pm);
+        if (!fn) {
+            throw std::invalid_argument(
+                std::string(owner) + " requires a compatible \"" + key + "\" Function.");
+        }
+        fn->set_function_name(key);
+        return fn;
+    }
+
+    template<typename ChildObject = Object>
+    static std::shared_ptr<Function<ChildObject>> parse_optional_child(
+        const Configuration& config,
+        const PrototypeManager& pm,
+        const char* key,
+        const char* owner)
+    {
+        auto child_config = config.get_config(key);
+        if (child_config.is_null()) {
+            return nullptr;
+        }
+        if (!child_config.is_object()) {
+            throw std::invalid_argument(
+                std::string(owner) + " optional \"" + key + "\" must be a valid Function or null.");
+        }
+        auto fn = make_and_setup_type<Function<ChildObject>>(child_config, pm);
+        if (!fn) {
+            throw std::invalid_argument(
+                std::string(owner) + " optional \"" + key + "\" must be a compatible Function or null.");
+        }
+        fn->set_function_name(key);
+        return fn;
+    }
+
+    template<typename ChildObject = Object>
+    ChildObject prepare_and_generate_child(const char* key, const char* owner) const
+    {
+        auto fn = std::dynamic_pointer_cast<Function<ChildObject>>(
+            BaseFunction::get_function(key));
+        if (!fn) {
+            throw std::logic_error(
+                std::string(owner) + " is missing \"" + key + "\" Function.");
+        }
+        fn->prepare();
+        return fn->generate();
+    }
+
+    static CO parse_controlled_object(const Configuration& value_config,
+                                      const PrototypeManager& pm,
+                                      const char* owner,
+                                      const char* field_desc)
+    {
+        if constexpr (is_shared_ptr<Object>::value) {
+            if (!value_config.is_object()) {
+                throw std::invalid_argument(
+                    std::string(owner) + " requires a valid " + field_desc + " Function.");
+            }
+            auto parsed = CO::create(value_config, pm);
+            if (!parsed.object) {
+                throw std::invalid_argument(
+                    std::string(owner) + " requires a compatible " + field_desc + " Function.");
+            }
+            return parsed;
+        }
+        else if constexpr (std::is_integral_v<Object>) {
+            if (!value_config.is_number_integer()) {
+                throw std::invalid_argument(
+                    std::string(owner) + " requires an integer value for " + field_desc + ".");
+            }
+            const double raw = value_config.get_double_value();
+            if (!std::isfinite(raw) ||
+                raw < static_cast<double>(std::numeric_limits<Object>::min()) ||
+                raw > static_cast<double>(std::numeric_limits<Object>::max())) {
+                throw std::invalid_argument(
+                    std::string(owner) + " integer value for " + field_desc +
+                    " is out of representable range.");
+            }
+            return CO::create(value_config, pm);
+        }
+        else if constexpr (std::is_floating_point_v<Object>) {
+            if (!value_config.is_number()) {
+                throw std::invalid_argument(
+                    std::string(owner) + " requires a numeric value for " + field_desc + ".");
+            }
+            return CO::create(value_config, pm);
+        }
+        else {
+            return CO::create(value_config, pm);
+        }
     }
 
 private:

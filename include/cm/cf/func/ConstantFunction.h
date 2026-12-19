@@ -91,20 +91,8 @@ its configuration should be
 */
     void setup(const Configuration& config, const PrototypeManager& pm) override
     {
-        auto object_config = config.get_config("object");
-        if constexpr (is_shared_ptr<Object>::value) {
-            if (!object_config.is_object()) {
-                throw std::invalid_argument(
-                    "ConstantFunction requires a valid \"object\" Function.");
-            }
-        }
-        auto parsed_object = CO::create(object_config, pm);
-        if constexpr (is_shared_ptr<Object>::value) {
-            if (!parsed_object.object) {
-                throw std::invalid_argument(
-                    "ConstantFunction requires a compatible \"object\" Function.");
-            }
-        }
+        auto parsed_object = Function<T>::parse_controlled_object(
+            config.get_config("object"), pm, "ConstantFunction", "\"object\"");
         object_ = std::move(parsed_object);
     }
 

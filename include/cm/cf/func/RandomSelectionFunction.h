@@ -133,21 +133,11 @@ its configuration should be
         std::vector<CO> parsed_objects;
         parsed_objects.reserve(object_size);
         for (decltype(object_size) idx = 0; idx < object_size; ++idx) {
-            auto element_config = object_config.get_config(idx);
-            if constexpr (is_shared_ptr<Object>::value) {
-                if (!element_config.is_object()) {
-                    throw std::invalid_argument(
-                        "RandomSelectionFunction \"object\" elements must be valid Function objects.");
-                }
-            }
-            auto element = CO::create(element_config, pm);
-            if constexpr (is_shared_ptr<Object>::value) {
-                if (!element.object) {
-                    throw std::invalid_argument(
-                        "RandomSelectionFunction \"object\" elements must be compatible Function objects.");
-                }
-            }
-            parsed_objects.push_back(std::move(element));
+            parsed_objects.push_back(Function<T>::parse_controlled_object(
+                object_config.get_config(idx),
+                pm,
+                "RandomSelectionFunction",
+                "\"object\" element"));
         }
 
         objects_ = std::move(parsed_objects);

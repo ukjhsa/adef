@@ -121,41 +121,12 @@ Example JSON configuration reproducing jDE F:
 */
     void setup(const Configuration& config, const PrototypeManager& pm) override
     {
-        auto object_config = config.get_config("object");
-        if (!object_config.is_object()) {
-            throw std::invalid_argument(
-                "ProbabilisticSwitchFunction requires a valid \"object\" Function.");
-        }
-        auto object = make_and_setup_type<Function<Object>>(object_config, pm);
-        if (!object) {
-            throw std::invalid_argument(
-                "ProbabilisticSwitchFunction requires a compatible \"object\" Function.");
-        }
-        object->set_function_name("object");
-
-        auto candidate_config = config.get_config("candidate");
-        if (!candidate_config.is_object()) {
-            throw std::invalid_argument(
-                "ProbabilisticSwitchFunction requires a valid \"candidate\" Function.");
-        }
-        auto candidate = make_and_setup_type<Function<Object>>(candidate_config, pm);
-        if (!candidate) {
-            throw std::invalid_argument(
-                "ProbabilisticSwitchFunction requires a compatible \"candidate\" Function.");
-        }
-        candidate->set_function_name("candidate");
-
-        auto probability_config = config.get_config("probability");
-        if (!probability_config.is_object()) {
-            throw std::invalid_argument(
-                "ProbabilisticSwitchFunction requires a valid \"probability\" Function.");
-        }
-        auto probability = make_and_setup_type<Function<double>>(probability_config, pm);
-        if (!probability) {
-            throw std::invalid_argument(
-                "ProbabilisticSwitchFunction requires a real-valued \"probability\" Function.");
-        }
-        probability->set_function_name("probability");
+        auto object = Function<T>::parse_required_child(
+            config, pm, "object", "ProbabilisticSwitchFunction");
+        auto candidate = Function<T>::parse_required_child(
+            config, pm, "candidate", "ProbabilisticSwitchFunction");
+        auto probability = Function<T>::template parse_required_child<double>(
+            config, pm, "probability", "ProbabilisticSwitchFunction");
 
         BaseFunction::functions_.clear();
         Function<T>::add_function(object);
@@ -205,14 +176,8 @@ Example JSON configuration reproducing jDE F:
         }
         candidate->prepare();
 
-        auto probability = std::dynamic_pointer_cast<Function<double>>(
-            BaseFunction::get_function("probability"));
-        if (!probability) {
-            throw std::logic_error(
-                "ProbabilisticSwitchFunction is missing \"probability\" Function.");
-        }
-        probability->prepare();
-        probability_ = probability->generate();
+        probability_ = Function<T>::template prepare_and_generate_child<double>(
+            "probability", "ProbabilisticSwitchFunction");
     }
 
     unsigned int number_of_parameters() const override

@@ -13,6 +13,11 @@
 
 namespace adef {
 
+DifferentialCombinationFunction::DifferentialCombinationFunction() :
+    scale_key_("scale")
+{
+}
+
 DifferentialCombinationFunction::DifferentialCombinationFunction(const char* scale_key) :
     scale_key_(scale_key ? scale_key : "scale")
 {
@@ -33,19 +38,10 @@ void DifferentialCombinationFunction::setup_impl(const Configuration& config,
                                                  const PrototypeManager& pm,
                                                  const char* scale_key)
 {
-    const std::string cls = class_name();
+    const char* cls_cstr = class_name();
+    const std::string cls = cls_cstr;
 
-    auto scale_config = config.get_config(scale_key);
-    if (!scale_config.is_object()) {
-        throw std::invalid_argument(
-            cls + " requires a valid \"" + scale_key + "\" Function.");
-    }
-    auto scale = make_and_setup_type<Function<Object>>(scale_config, pm);
-    if (!scale) {
-        throw std::invalid_argument(
-            cls + " requires a valid \"" + scale_key + "\" Function.");
-    }
-    scale->set_function_name(scale_key);
+    auto scale = parse_required_child(config, pm, scale_key, cls_cstr);
 
     auto num_config = config.get_config("number_of_parameters");
     if (!num_config.is_number_integer()) {
@@ -98,6 +94,11 @@ bool DifferentialCombinationFunction::record(const std::vector<std::any>& params
 {
     if (!name.empty()) {
         return Function<double>::record(params, name);
+    }
+
+    if (parameters_.size() < 3 || parameters_.size() % 2 == 0) {
+        throw std::logic_error(
+            std::string(class_name()) + " is not properly configured.");
     }
 
     if (params.size() == parameters_.size()) {

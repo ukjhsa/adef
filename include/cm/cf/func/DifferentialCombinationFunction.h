@@ -47,7 +47,7 @@ public:
 /// @copydoc Function::Object
     using Object = typename Function<T>::Object;
 
-    explicit DifferentialCombinationFunction(const char* scale_key = "scale");
+    DifferentialCombinationFunction();
     DifferentialCombinationFunction(const DifferentialCombinationFunction& rhs) = default;
 
 /**
@@ -97,6 +97,8 @@ Example JSON configuration reproducing SDE F:
     unsigned int number_of_parameters() const override;
 
 protected:
+
+    explicit DifferentialCombinationFunction(const char* scale_key);
 
     void setup_impl(const Configuration& config,
                     const PrototypeManager& pm,

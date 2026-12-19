@@ -11,23 +11,8 @@ namespace adef {
 
 void JdeCrFunction::setup(const Configuration& config, const PrototypeManager& pm)
 {
-    auto parse_required_child = [&](const char* key) -> FunctionPtr {
-        auto child_config = config.get_config(key);
-        if (!child_config.is_object()) {
-            throw std::invalid_argument(
-                std::string("JdeCrFunction requires a valid \"") + key + "\" Function.");
-        }
-        auto fn = make_and_setup_type<Function<Object>>(child_config, pm);
-        if (!fn) {
-            throw std::invalid_argument(
-                std::string("JdeCrFunction requires a valid \"") + key + "\" Function.");
-        }
-        fn->set_function_name(key);
-        return fn;
-    };
-
-    auto object = parse_required_child("object");
-    auto tau = parse_required_child("tau");
+    auto object = parse_required_child(config, pm, "object", "JdeCrFunction");
+    auto tau = parse_required_child(config, pm, "tau", "JdeCrFunction");
 
     functions_.clear();
     add_function(object);
@@ -54,18 +39,8 @@ JdeCrFunction::Object JdeCrFunction::generate()
 
 void JdeCrFunction::prepare()
 {
-    auto prepare_and_generate = [&](const char* key) -> Object {
-        auto fn = get_function(key);
-        if (!fn) {
-            throw std::logic_error(
-                std::string("JdeCrFunction is missing \"") + key + "\" Function.");
-        }
-        fn->prepare();
-        return fn->generate();
-    };
-
-    object_ = prepare_and_generate("object");
-    tau_ = prepare_and_generate("tau");
+    object_ = prepare_and_generate_child("object", "JdeCrFunction");
+    tau_ = prepare_and_generate_child("tau", "JdeCrFunction");
 }
 
 unsigned int JdeCrFunction::number_of_parameters() const

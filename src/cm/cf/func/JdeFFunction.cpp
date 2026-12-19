@@ -11,25 +11,10 @@ namespace adef {
 
 void JdeFFunction::setup(const Configuration& config, const PrototypeManager& pm)
 {
-    auto parse_required_child = [&](const char* key) -> FunctionPtr {
-        auto child_config = config.get_config(key);
-        if (!child_config.is_object()) {
-            throw std::invalid_argument(
-                std::string("JdeFFunction requires a valid \"") + key + "\" Function.");
-        }
-        auto fn = make_and_setup_type<Function<Object>>(child_config, pm);
-        if (!fn) {
-            throw std::invalid_argument(
-                std::string("JdeFFunction requires a valid \"") + key + "\" Function.");
-        }
-        fn->set_function_name(key);
-        return fn;
-    };
-
-    auto object = parse_required_child("object");
-    auto lower_bound = parse_required_child("lower_bound");
-    auto upper_bound = parse_required_child("upper_bound");
-    auto tau = parse_required_child("tau");
+    auto object = parse_required_child(config, pm, "object", "JdeFFunction");
+    auto lower_bound = parse_required_child(config, pm, "lower_bound", "JdeFFunction");
+    auto upper_bound = parse_required_child(config, pm, "upper_bound", "JdeFFunction");
+    auto tau = parse_required_child(config, pm, "tau", "JdeFFunction");
 
     functions_.clear();
     add_function(object);
@@ -61,20 +46,10 @@ JdeFFunction::Object JdeFFunction::generate()
 
 void JdeFFunction::prepare()
 {
-    auto prepare_and_generate = [&](const char* key) -> Object {
-        auto fn = get_function(key);
-        if (!fn) {
-            throw std::logic_error(
-                std::string("JdeFFunction is missing \"") + key + "\" Function.");
-        }
-        fn->prepare();
-        return fn->generate();
-    };
-
-    object_ = prepare_and_generate("object");
-    lower_bound_ = prepare_and_generate("lower_bound");
-    upper_bound_ = prepare_and_generate("upper_bound");
-    tau_ = prepare_and_generate("tau");
+    object_ = prepare_and_generate_child("object", "JdeFFunction");
+    lower_bound_ = prepare_and_generate_child("lower_bound", "JdeFFunction");
+    upper_bound_ = prepare_and_generate_child("upper_bound", "JdeFFunction");
+    tau_ = prepare_and_generate_child("tau", "JdeFFunction");
 }
 
 unsigned int JdeFFunction::number_of_parameters() const

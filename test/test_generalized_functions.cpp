@@ -9,6 +9,7 @@
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -459,6 +460,46 @@ bool test_fitness_guided_function(const adef::PrototypeManager& pm)
                     "FitnessGuidedFunction invalid bounds must throw std::invalid_argument")) {
                 return false;
             }
+        }
+
+        // Invalid bounds must fail fast unconditionally BEFORE consuming RNG,
+        // even when tau == 0.0 (branch 3) or current is better than average (branch 1).
+        auto fg_upfront_cfg = load_json_config(R"({
+            "classname": "FitnessGuidedFunction",
+            "object": { "classname": "RealVariableFunction", "object": 0.5 },
+            "best": { "classname": "RealVariableFunction" },
+            "average": { "classname": "RealVariableFunction" },
+            "current": { "classname": "RealVariableFunction" },
+            "tau": { "classname": "RealVariableFunction", "object": 0.0 },
+            "lower_bound": { "classname": "RealVariableFunction", "object": 2.0 }
+        })", "test_gf_fg_upfront.json");
+        auto fg_upfront = adef::make_and_setup_type<adef::FitnessGuidedFunction>(fg_upfront_cfg, pm);
+        auto counting_rng = std::make_shared<CountingRandom>(88u);
+        auto repos_counting = std::make_shared<TestRepository>();
+        repos_counting->set_problem(min_prob);
+        repos_counting->set_random(counting_rng);
+        fg_upfront->init(repos_counting);
+        fg_upfront->record({ 10.0 }, "best");
+        fg_upfront->record({ 50.0 }, "average");
+        fg_upfront->record({ 20.0 }, "current");
+        fg_upfront->prepare();
+        // Branch 3 (tau == 0.0) with lower_bound=2.0 > default upper_bound=1.0
+        if (!require_throws<std::invalid_argument>(
+                [&]() { (void)fg_upfront->generate(); },
+                "FitnessGuidedFunction inverted bounds must fail fast even when tau=0.0") ||
+            !require(counting_rng->draw_count() == 0,
+                     "FitnessGuidedFunction upfront bounds check must not consume RNG")) {
+            return false;
+        }
+        // Branch 1 (tau == 1.0, current better than average) with inverted bounds
+        fg_upfront->record({ 1.0 }, "tau");
+        fg_upfront->prepare();
+        if (!require_throws<std::invalid_argument>(
+                [&]() { (void)fg_upfront->generate(); },
+                "FitnessGuidedFunction inverted bounds must fail fast on branch 1") ||
+            !require(counting_rng->draw_count() == 0,
+                     "FitnessGuidedFunction branch 1 upfront bounds check must not consume RNG")) {
+            return false;
         }
 
         // Repeated setup() dropping optional bounds resets to defaults [0.0, 1.0]
@@ -1445,6 +1486,18 @@ bool test_differential_combination_function(const adef::PrototypeManager& pm)
             return false;
         }
 
+        // Unconfigured unnamed record({}) must throw std::logic_error
+        auto unconfigured_dc = std::make_shared<adef::DifferentialCombinationFunction>();
+        auto unconfigured_sde = std::make_shared<adef::SdeFFunction>();
+        if (!require_throws<std::logic_error>(
+                [&]() { unconfigured_dc->record({}); },
+                "Unconfigured DifferentialCombinationFunction::record({}) must throw std::logic_error") ||
+            !require_throws<std::logic_error>(
+                [&]() { unconfigured_sde->record({}); },
+                "Unconfigured SdeFFunction::record({}) must throw std::logic_error")) {
+            return false;
+        }
+
         // Reject invalid number_of_parameters (0, 1, 2, 4, -3, 3.5, "3", null) and preserve state
         const std::vector<std::string> bad_nums = {
             "0", "1", "2", "4", "-3", "3.5", "\"3\"", "null"
@@ -1626,9 +1679,35 @@ bool test_legacy_function_setup_hardening(const adef::PrototypeManager& pm)
                      "Repeated NormalDisFunction::setup must replace prior children")) {
             return false;
         }
+
+        // NormalDisFunction invalid parameters (negative stddev, NaN/Inf mean or stddev)
+        auto norm_var_cfg = load_json_config(R"({
+            "classname": "RealNormalDisFunction",
+            "mean": { "classname": "RealVariableFunction", "object": 0.0 },
+            "stddev": { "classname": "RealVariableFunction", "object": 0.0 }
+        })", "test_gf_norm_var.json");
+        auto norm_var = adef::make_and_setup_type<adef::RealNormalDisFunction>(norm_var_cfg, pm);
+        norm_var->init(repos);
+        const std::vector<std::pair<double, double>> bad_norm = {
+            { 0.0, -0.1 },
+            { std::numeric_limits<double>::quiet_NaN(), 1.0 },
+            { 0.0, std::numeric_limits<double>::quiet_NaN() },
+            { std::numeric_limits<double>::infinity(), 1.0 },
+            { 0.0, std::numeric_limits<double>::infinity() }
+        };
+        for (const auto& np : bad_norm) {
+            norm_var->record({ np.first }, "mean");
+            norm_var->record({ np.second }, "stddev");
+            norm_var->prepare();
+            if (!require_throws<std::invalid_argument>(
+                    [&]() { (void)norm_var->generate(); },
+                    "NormalDisFunction invalid mean/stddev must throw std::invalid_argument")) {
+                return false;
+            }
+        }
     }
 
-    // 5b. CauchyDisFunction: repeated setup() & invalid child type
+    // 5b. CauchyDisFunction: repeated setup(), invalid child type, invalid distribution params
     {
         auto cfg1 = load_json_config(R"({
             "classname": "RealCauchyDisFunction",
@@ -1660,6 +1739,33 @@ bool test_legacy_function_setup_hardening(const adef::PrototypeManager& pm)
                          approx_equal(fn->get_function("location")->generate(), 100.0),
                      "Repeated CauchyDisFunction::setup must replace prior children")) {
             return false;
+        }
+
+        // CauchyDisFunction invalid parameters (scale <= 0, NaN/Inf)
+        auto cauchy_var_cfg = load_json_config(R"({
+            "classname": "RealCauchyDisFunction",
+            "location": { "classname": "RealVariableFunction", "object": 0.0 },
+            "scale": { "classname": "RealVariableFunction", "object": 1.0 }
+        })", "test_gf_cauchy_var.json");
+        auto cauchy_var = adef::make_and_setup_type<adef::RealCauchyDisFunction>(cauchy_var_cfg, pm);
+        cauchy_var->init(repos);
+        const std::vector<std::pair<double, double>> bad_cauchy = {
+            { 0.0, 0.0 },
+            { 0.0, -1.0 },
+            { std::numeric_limits<double>::quiet_NaN(), 1.0 },
+            { 0.0, std::numeric_limits<double>::quiet_NaN() },
+            { std::numeric_limits<double>::infinity(), 1.0 },
+            { 0.0, std::numeric_limits<double>::infinity() }
+        };
+        for (const auto& cp : bad_cauchy) {
+            cauchy_var->record({ cp.first }, "location");
+            cauchy_var->record({ cp.second }, "scale");
+            cauchy_var->prepare();
+            if (!require_throws<std::invalid_argument>(
+                    [&]() { (void)cauchy_var->generate(); },
+                    "CauchyDisFunction invalid location/scale must throw std::invalid_argument")) {
+                return false;
+            }
         }
     }
 
@@ -1855,6 +1961,76 @@ bool test_legacy_function_setup_hardening(const adef::PrototypeManager& pm)
                      "Failed VariableFunction::setup must preserve prior state")) {
             return false;
         }
+
+        // Arithmetic validation for Integer/Real ConstantFunction, VariableFunction, RandomSelectionFunction
+        auto ic_ok = load_json_config(R"({ "classname": "IntegerConstantFunction", "object": 11 })",
+                                      "test_gf_ic_ok.json");
+        auto ic = adef::make_and_setup_type<adef::IntegerConstantFunction>(ic_ok, pm);
+        for (const std::string& bad_val : { "1.5", "2147483648", "-2147483649", "\"11\"", "true", "null" }) {
+            auto bad_ic = load_json_config(
+                R"({ "classname": "IntegerConstantFunction", "object": )" + bad_val + R"( })",
+                "test_gf_ic_bad.json");
+            if (!require_throws<std::invalid_argument>(
+                    [&]() { ic->setup(bad_ic, pm); },
+                    "IntegerConstantFunction invalid value " + bad_val + " must throw std::invalid_argument") ||
+                !require(ic->generate() == 11,
+                         "Failed IntegerConstantFunction::setup must preserve prior state")) {
+                return false;
+            }
+        }
+
+        auto rc_ok = load_json_config(R"({ "classname": "RealConstantFunction", "object": 2.25 })",
+                                      "test_gf_rc_ok.json");
+        auto rc = adef::make_and_setup_type<adef::RealConstantFunction>(rc_ok, pm);
+        for (const std::string& bad_val : { "\"2.25\"", "false", "null", "[]" }) {
+            auto bad_rc = load_json_config(
+                R"({ "classname": "RealConstantFunction", "object": )" + bad_val + R"( })",
+                "test_gf_rc_bad.json");
+            if (!require_throws<std::invalid_argument>(
+                    [&]() { rc->setup(bad_rc, pm); },
+                    "RealConstantFunction invalid value " + bad_val + " must throw std::invalid_argument") ||
+                !require(approx_equal(rc->generate(), 2.25),
+                         "Failed RealConstantFunction::setup must preserve prior state")) {
+                return false;
+            }
+        }
+
+        auto iv_ok = load_json_config(R"({ "classname": "IntegerVariableFunction", "object": 42 })",
+                                      "test_gf_iv_ok.json");
+        auto iv = adef::make_and_setup_type<adef::IntegerVariableFunction>(iv_ok, pm);
+        auto iv_bad = load_json_config(R"({ "classname": "IntegerVariableFunction", "object": 3.7 })",
+                                       "test_gf_iv_bad.json");
+        if (!require_throws<std::invalid_argument>(
+                [&]() { iv->setup(iv_bad, pm); },
+                "IntegerVariableFunction float value must throw std::invalid_argument") ||
+            !require(iv->generate() == 42,
+                     "Failed IntegerVariableFunction::setup must preserve prior state")) {
+            return false;
+        }
+
+        auto irs_ok = load_json_config(R"({ "classname": "IntegerRandomSelectionFunction", "object": [ 7 ] })",
+                                       "test_gf_irs_ok.json");
+        auto irs = adef::make_and_setup_type<adef::IntegerRandomSelectionFunction>(irs_ok, pm);
+        irs->init(repos);
+        auto irs_bad = load_json_config(R"({ "classname": "IntegerRandomSelectionFunction", "object": [ 1, 2.5 ] })",
+                                        "test_gf_irs_bad.json");
+        if (!require_throws<std::invalid_argument>(
+                [&]() { irs->setup(irs_bad, pm); },
+                "IntegerRandomSelectionFunction float element must throw std::invalid_argument") ||
+            !require(irs->generate() == 7,
+                     "Failed IntegerRandomSelectionFunction::setup must preserve prior state")) {
+            return false;
+        }
+
+        // ControlledObject<shared_ptr<T>> must be nothrow move-constructible and move-assignable
+        static_assert(
+            std::is_nothrow_move_constructible_v<
+                adef::ControlledObject<std::shared_ptr<adef::RealFunction>>>,
+            "ControlledObject<shared_ptr<T>> must be nothrow move-constructible");
+        static_assert(
+            std::is_nothrow_move_assignable_v<
+                adef::ControlledObject<std::shared_ptr<adef::RealFunction>>>,
+            "ControlledObject<shared_ptr<T>> must be nothrow move-assignable");
     }
 
     // 5g. BaseFunction::get_function() safely skips nullptr child entries

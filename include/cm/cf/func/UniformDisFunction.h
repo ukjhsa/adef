@@ -113,29 +113,10 @@ its configuration should be
 */
     void setup(const Configuration& config, const PrototypeManager& pm) override
     {
-        auto lower_bound_config = config.get_config("lower_bound");
-        if (!lower_bound_config.is_object()) {
-            throw std::invalid_argument(
-                "UniformDisFunction requires a valid \"lower_bound\" Function.");
-        }
-        auto lower_bound = make_and_setup_type<Function<Object>>(lower_bound_config, pm);
-        if (!lower_bound) {
-            throw std::invalid_argument(
-                "UniformDisFunction requires a compatible \"lower_bound\" Function.");
-        }
-        lower_bound->set_function_name("lower_bound");
-
-        auto upper_bound_config = config.get_config("upper_bound");
-        if (!upper_bound_config.is_object()) {
-            throw std::invalid_argument(
-                "UniformDisFunction requires a valid \"upper_bound\" Function.");
-        }
-        auto upper_bound = make_and_setup_type<Function<Object>>(upper_bound_config, pm);
-        if (!upper_bound) {
-            throw std::invalid_argument(
-                "UniformDisFunction requires a compatible \"upper_bound\" Function.");
-        }
-        upper_bound->set_function_name("upper_bound");
+        auto lower_bound = Function<T>::parse_required_child(
+            config, pm, "lower_bound", "UniformDisFunction");
+        auto upper_bound = Function<T>::parse_required_child(
+            config, pm, "upper_bound", "UniformDisFunction");
 
         BaseFunction::functions_.clear();
         Function<T>::add_function(lower_bound);
@@ -156,21 +137,10 @@ its configuration should be
 
     void prepare() override
     {
-        auto lower_bound = Function<T>::get_function("lower_bound");
-        if (!lower_bound) {
-            throw std::logic_error(
-                "UniformDisFunction is missing \"lower_bound\" Function.");
-        }
-        lower_bound->prepare();
-        lower_bound_ = lower_bound->generate();
-
-        auto upper_bound = Function<T>::get_function("upper_bound");
-        if (!upper_bound) {
-            throw std::logic_error(
-                "UniformDisFunction is missing \"upper_bound\" Function.");
-        }
-        upper_bound->prepare();
-        upper_bound_ = upper_bound->generate();
+        lower_bound_ = Function<T>::prepare_and_generate_child(
+            "lower_bound", "UniformDisFunction");
+        upper_bound_ = Function<T>::prepare_and_generate_child(
+            "upper_bound", "UniformDisFunction");
     }
 
     unsigned int number_of_parameters() const override

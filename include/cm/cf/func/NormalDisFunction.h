@@ -1,6 +1,7 @@
 #ifndef NORMAL_DIS_FUNCTION_H
 #define NORMAL_DIS_FUNCTION_H
 
+#include <cmath>
 #include <memory>
 #include <vector>
 #include <string>
@@ -107,29 +108,10 @@ its configuration should be
 */
     void setup(const Configuration& config, const PrototypeManager& pm) override
     {
-        auto mean_config = config.get_config("mean");
-        if (!mean_config.is_object()) {
-            throw std::invalid_argument(
-                "NormalDisFunction requires a valid \"mean\" Function.");
-        }
-        auto mean = make_and_setup_type<Function<Object>>(mean_config, pm);
-        if (!mean) {
-            throw std::invalid_argument(
-                "NormalDisFunction requires a compatible \"mean\" Function.");
-        }
-        mean->set_function_name("mean");
-
-        auto stddev_config = config.get_config("stddev");
-        if (!stddev_config.is_object()) {
-            throw std::invalid_argument(
-                "NormalDisFunction requires a valid \"stddev\" Function.");
-        }
-        auto stddev = make_and_setup_type<Function<Object>>(stddev_config, pm);
-        if (!stddev) {
-            throw std::invalid_argument(
-                "NormalDisFunction requires a compatible \"stddev\" Function.");
-        }
-        stddev->set_function_name("stddev");
+        auto mean = Function<T>::parse_required_child(
+            config, pm, "mean", "NormalDisFunction");
+        auto stddev = Function<T>::parse_required_child(
+            config, pm, "stddev", "NormalDisFunction");
 
         BaseFunction::functions_.clear();
         Function<T>::add_function(mean);
@@ -145,25 +127,21 @@ its configuration should be
             throw std::logic_error(
                 "NormalDisFunction random generator is not initialized.");
         }
+        if (!std::isfinite(mean_) || !std::isfinite(stddev_) || stddev_ < Object{0}) {
+            throw std::invalid_argument(
+                "NormalDisFunction requires finite mean and finite non-negative stddev.");
+        }
+        if (stddev_ == Object{0}) {
+            return mean_;
+        }
         std::normal_distribution<Object> normal(mean_, stddev_);
         return BaseFunction::random_->generate(normal);
     }
 
     void prepare() override
     {
-        auto mean = Function<T>::get_function("mean");
-        if (!mean) {
-            throw std::logic_error("NormalDisFunction is missing \"mean\" Function.");
-        }
-        mean->prepare();
-        mean_ = mean->generate();
-
-        auto stddev = Function<T>::get_function("stddev");
-        if (!stddev) {
-            throw std::logic_error("NormalDisFunction is missing \"stddev\" Function.");
-        }
-        stddev->prepare();
-        stddev_ = stddev->generate();
+        mean_ = Function<T>::prepare_and_generate_child("mean", "NormalDisFunction");
+        stddev_ = Function<T>::prepare_and_generate_child("stddev", "NormalDisFunction");
     }
 
     unsigned int number_of_parameters() const override
