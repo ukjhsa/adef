@@ -66,7 +66,7 @@ public:
 
     SystemStatistics() = default;
     SystemStatistics(const SystemStatistics& rhs) = default;
-    SystemStatistics& operator=(const SystemStatistics& rhs) = default;
+    SystemStatistics& operator=(const SystemStatistics& rhs) = delete;
     virtual ~SystemStatistics() = default;
 
 /**

@@ -985,10 +985,19 @@ bool test_exact_match_and_atomic_output()
     {
         auto s = make_populated();
         s.set_problem_order({});
+        const std::string p_empty = "test_ord_err_empty_nonempty";
+        guard.track_system_csvs(p_empty);
         if (!expect_invalid_argument(
-                [&]() { s.output_statistics("test_ord_err_empty_nonempty"); },
+                [&]() { s.output_statistics(p_empty); },
                 "empty custom list with recorded problems",
                 {"problem_order", "missing", "\"Bent Cigar\"", "\"Sphere\""})) {
+            return false;
+        }
+        if (!require(!file_exists(p_empty + "_FEs.csv") &&
+                         !file_exists(p_empty + "_Error.csv") &&
+                         !file_exists(p_empty + "_Fitness_so_far.csv") &&
+                         !file_exists(p_empty + "_success_performance.csv"),
+                     "empty custom list failure must not create any CSV file")) {
             return false;
         }
 
