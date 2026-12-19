@@ -938,7 +938,8 @@ Generalized semantically named `Function` components (and backward-compatible le
 - **`ProbabilisticSwitchFunction<T>`** (generalizing `JdeFFunction` and `JdeCrFunction`):
   - Registered under all four controlled-type aliases: `IntegerProbabilisticSwitchFunction`, `RealProbabilisticSwitchFunction`, `IntegerControlProbabilisticSwitchFunction`, and `RealControlProbabilisticSwitchFunction`.
   - Composes `"object"` (`Function<Object>`, default/retained branch compatible with `BetterOffspringControlSelection` / `AllOffspringControlSelection`), `"candidate"` (`Function<Object>`, replacement branch), and `"probability"` (`Function<double>`, always real-valued regardless of `T`).
-  - `prepare()` prepares all three children and caches only `probability` without eagerly calling `object->generate()` or `candidate->generate()`. `generate()` rejects non-finite `probability` with `std::invalid_argument`, draws $r \sim \mathcal{U}[0, 1)$, and lazily evaluates `candidate->generate()` when $r < \text{probability}$ or `object->generate()` otherwise—so unselected branches consume no RNG draws and stochastic mixtures work seamlessly with `"resample"` repair and `IndirectControlMechanism`.
+  - `prepare()` refreshes the cached `probability` and starts a new preparation cycle. `generate()` rejects non-finite probabilities with `std::invalid_argument`, draws $r \sim \mathcal{U}[0, 1)$, and selects `candidate` when $r < \text{probability}$ or `object` otherwise. Each branch runs `prepare()` on its first selection in that cycle and `generate()` on every selection. This keeps stochastic parameters stable across `"resample"` attempts and prevents unused branches from consuming random draws.
+  - The switch forwards generation-window updates to `object`, `candidate`, and `probability`, including unselected branches. A wrapping `LearningPeriodFunction` in `"sliding_window"` mode rejects `"memory_retention": "rolling"` on any of these children.
   - Legacy `JdeFFunction` (preserving its historical `lower_bound + u * upper_bound` span semantics) and `JdeCrFunction` remain 100% backward-compatible in both C++ and JSON.
   - Example (jDE $F$ using true interval endpoints $[0.1, 1.0)$):
     ```json
@@ -967,7 +968,7 @@ Generalized semantically named `Function` components (and backward-compatible le
     ```
 - **`DifferentialCombinationFunction`** (generalizing and fixing `SdeFFunction`):
   - Computes $p_0 + \text{scale}() \cdot \sum_{j=0}^{(m-1)/2 - 1} (p_{2j+1} - p_{2j+2})$ for odd `number_of_parameters` $m \ge 3$ (failing fast with `std::invalid_argument` during `setup()` on `0`, `1`, even, negative, or non-integer values).
-  - Unnamed `record(params)` records the parameter vector (throwing `std::logic_error` on size mismatch), while named `record(params, name)` routes to the matching child component (`"scale"` on `DifferentialCombinationFunction`, `"rand"` on legacy `SdeFFunction`), returning `false` if no child matches.
+  - Both `record` overloads accept the parameter vector when the name is empty or matches the function's own name, such as `"mean"` when nested in a normal distribution. A size mismatch throws `std::logic_error`. Other names route to the matching child (`"scale"` on `DifferentialCombinationFunction`, `"rand"` on legacy `SdeFFunction`), returning `false` if no child matches.
   - Legacy `SdeFFunction` remains 100% backward-compatible (retaining child name `"rand"`) while gaining odd-count validation and named `record(..., "rand")` forwarding.
   - Example (SDE $F$):
     ```json
@@ -983,6 +984,8 @@ Generalized semantically named `Function` components (and backward-compatible le
     ```
 
 Hardened `setup()` validation across `Function` classes:
+- Required and optional child functions and function-valued controlled objects must specify a non-empty, registered `classname` compatible with the expected type. The parser checks compatibility before invoking the child's `setup()`. Optional children may be omitted or `null`.
+- `RandomSelectionFunction` requires a non-empty `object` array. The `bool` specializations of `ConstantFunction`, `VariableFunction`, and `RandomSelectionFunction` accept JSON `true` and `false` and reject numeric substitutes.
 - `FitnessGuidedFunction`, `ProbabilisticSwitchFunction`, `ExtremumRatioFunction`, `DifferentialCombinationFunction`, their legacy counterparts (`IsadeFFunction`, `IsadeCrFunction`, `JdeFFunction`, `JdeCrFunction`, `DepdFFunction`, `SdeFFunction`), and existing composite/container functions (`NormalDisFunction`, `CauchyDisFunction`, `UniformDisFunction`, `RandomSelectionFunction`, `LearningPeriodFunction`, `ConstantFunction`, `VariableFunction`) validate child/element types and numeric domains fail-fast with `std::invalid_argument` (preserving prior valid state on failure) and atomically replace prior state on repeated `setup()` calls. `NormalDisFunction::generate()` (finite `mean` and `stddev >= 0`, returning `mean` directly when `stddev == 0`), `CauchyDisFunction::generate()` (finite `location` and `scale > 0`), `UniformDisFunction::generate()` (finite bounds/span with `lower_bound <= upper_bound`), and `FitnessGuidedFunction::generate()` (unconditional upfront finite bounds validation prior to RNG consumption) guard against invalid distribution parameters with `std::invalid_argument`.
 
 ##### Design issue

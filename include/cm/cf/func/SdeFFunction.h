@@ -19,8 +19,8 @@ new configurations, prefer DifferentialCombinationFunction.
 
 @par Requirement
 record parameters into Function:
-- unnamed record (@c name == ""): parameter vector size equals @c number_of_parameters
-- named record (@c name != ""): routed to the matching child component (e.g. "rand")
+- An empty name or this function's own name supplies @c number_of_parameters values.
+- The name "rand" routes an update to the scaling child.
 .
 
 @par The configuration

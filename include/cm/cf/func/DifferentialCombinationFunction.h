@@ -20,12 +20,12 @@ combination over recorded scalar parameters:
 
 DifferentialCombinationFunction generalizes SdeFFunction under a reusable
 semantic name, validates that @c number_of_parameters is an odd integer >= 3,
-and routes non-empty named record() calls to its child component.
+and distinguishes records addressed to itself from child updates.
 
 @par Requirement
 record parameters into Function:
-- unnamed record (@c name == ""): parameter vector size equals @c number_of_parameters
-- named record (@c name != ""): routed to the matching child component (e.g. "scale")
+- An empty name or this function's own name supplies @c number_of_parameters values.
+- Other names are routed to the matching child component (e.g. "scale").
 .
 
 @par The configuration

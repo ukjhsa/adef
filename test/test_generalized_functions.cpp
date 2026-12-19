@@ -186,6 +186,7 @@ public:
     void setup(const adef::Configuration& config,
                const adef::PrototypeManager& /*pm*/) override
     {
+        ++global_setup_count_;
         auto val_cfg = config.get_config("value");
         if (!val_cfg.is_null()) {
             value_ = val_cfg.get_double_value();
@@ -217,6 +218,7 @@ public:
         ++global_consolidate_count_;
     }
 
+    static int global_setup_count() { return global_setup_count_; }
     static void reset_global_consolidate_count() { global_consolidate_count_ = 0; }
     static int global_consolidate_count() { return global_consolidate_count_; }
 
@@ -252,6 +254,7 @@ private:
     int generate_count_ = 0;
     int consolidate_count_ = 0;
     int record_count_ = 0;
+    inline static int global_setup_count_ = 0;
     inline static int global_consolidate_count_ = 0;
 
     std::shared_ptr<adef::Prototype> clone_impl() const override
@@ -441,6 +444,17 @@ bool test_fitness_guided_function(const adef::PrototypeManager& pm)
         fg_custom->prepare();
         if (!require(fg_custom->generate() == 0.4,
                      "FitnessGuidedFunction equal bounds must return lower_bound")) {
+            return false;
+        }
+
+        // A retained object can lie outside the new bounds after they change.
+        fg_custom->record({ 30.0 }, "current"); // halfway from best to average
+        fg_custom->record({ -1e308 }, "lower_bound");
+        fg_custom->record({ 1.0 }, "upper_bound");
+        fg_custom->record({ 1e308 }, "object");
+        fg_custom->prepare();
+        if (!require(fg_custom->generate() == 0.0,
+                     "Interpolation across opposite signs must avoid overflowing the difference")) {
             return false;
         }
 
@@ -741,6 +755,108 @@ bool test_fitness_guided_function(const adef::PrototypeManager& pm)
 // ============================================================================
 // 2. ProbabilisticSwitchFunction<T> & JdeFFunction / JdeCrFunction compatibility
 // ============================================================================
+bool test_switch_stochastic_parameters(const adef::PrototypeManager& pm)
+{
+    auto cfg = load_json_config(R"({
+        "classname": "RealProbabilisticSwitchFunction",
+        "object": {
+            "classname": "RealUniformDisFunction",
+            "lower_bound": { "classname": "RealConstantFunction", "object": 0.0 },
+            "upper_bound": { "classname": "RealConstantFunction", "object": 1.0 }
+        },
+        "candidate": {
+            "classname": "RealNormalDisFunction",
+            "mean": {
+                "classname": "RealUniformDisFunction",
+                "lower_bound": { "classname": "RealConstantFunction", "object": 0.0 },
+                "upper_bound": { "classname": "RealConstantFunction", "object": 1.0 }
+            },
+            "stddev": { "classname": "RealConstantFunction", "object": 0.0 }
+        },
+        "probability": { "classname": "RealVariableFunction" }
+    })", "test_gf_ps_nested_rng.json");
+    auto ps = adef::make_and_setup_type<adef::RealProbabilisticSwitchFunction>(cfg, pm);
+    auto repos = std::make_shared<TestRepository>();
+    repos->set_random(std::make_shared<adef::Random>(42u));
+    ps->init(repos);
+
+    adef::Random reference(42u);
+    std::uniform_real_distribution<double> uniform;
+    for (double p : { 0.0, 1.0, 0.5, 1.0 }) {
+        ps->record({ p }, "probability");
+        ps->prepare();
+        bool sampled_mean = false;
+        double mean = 0.0;
+        for (int i = 0; i < 10; ++i) {
+            const bool candidate = reference.generate(uniform) < p;
+            if (candidate && !sampled_mean) {
+                mean = reference.generate(uniform);
+                sampled_mean = true;
+            }
+            const double expected = candidate ? mean : reference.generate(uniform);
+            if (!require(ps->generate() == expected,
+                         "Only the first selection per cycle may sample the candidate mean")) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+bool test_switch_generation_window(const adef::PrototypeManager& pm)
+{
+    auto cfg = load_json_config(R"({
+        "classname": "RealLearningPeriodFunction",
+        "learning_period": 2, "mode": "sliding_window",
+        "object": {
+            "classname": "RealProbabilisticSwitchFunction",
+            "object": { "classname": "RealMedianFunction", "initial_value": 0, "storage_size": 5 },
+            "candidate": { "classname": "RealMedianFunction", "initial_value": 0, "storage_size": 5 },
+            "probability": { "classname": "RealMedianFunction", "initial_value": 0, "storage_size": 5 }
+        }
+    })", "test_gf_ps_window.json");
+    auto lp = adef::make_and_setup_type<adef::RealLearningPeriodFunction>(cfg, pm);
+    auto repos = std::make_shared<TestRepository>();
+    repos->set_random(std::make_shared<adef::Random>(42u));
+    lp->init(repos);
+    auto ps = lp->get_function("object");
+    for (int generation = 1; generation <= 3; ++generation) {
+        const double value = generation;
+        lp->record({ value }, "object");
+        ps->record({ 10 * value }, "candidate");
+        ps->record({ -value }, "probability");
+        lp->record({ generation }, "generation");
+        lp->consolidate();
+    }
+    lp->prepare();
+    if (!require(lp->generate() == 2.5 &&
+                     ps->get_function("candidate")->generate() == 25.0 &&
+                     ps->get_function("probability")->generate() == -2.5,
+                 "All switch children must retain the trailing two generations")) {
+        return false;
+    }
+    ps->reset_generation_window();
+    ps->record({ 9.0 }, "object");
+    ps->consolidate();
+    if (!require(ps->get_function("object")->generate() == 9.0,
+                 "Resetting the switch window must clear retained child samples")) {
+        return false;
+    }
+
+    auto rolling = load_json_config(R"({
+        "learning_period": 2, "mode": "sliding_window",
+        "object": {
+            "classname": "RealProbabilisticSwitchFunction",
+            "object": { "classname": "RealConstantFunction", "object": 1.0 },
+            "candidate": { "classname": "RealMedianFunction", "initial_value": 0,
+                           "storage_size": 5, "memory_retention": "rolling" },
+            "probability": { "classname": "RealConstantFunction", "object": 0.0 }
+        }
+    })", "test_gf_ps_rolling.json");
+    return require_throws<std::invalid_argument>(
+        [&]() { lp->setup(rolling, pm); }, "Sliding windows must reject even unselected rolling children");
+}
+
 bool test_probabilistic_switch_function(adef::PrototypeManager pm)
 {
     pm.register_type("SpyRealFunction", std::make_shared<SpyRealFunction>());
@@ -762,10 +878,10 @@ bool test_probabilistic_switch_function(adef::PrototypeManager pm)
         auto obj_spy = std::dynamic_pointer_cast<SpyRealFunction>(ps->get_function("object"));
         auto cand_spy = std::dynamic_pointer_cast<SpyRealFunction>(ps->get_function("candidate"));
 
-        // prepare() must NOT invoke object->generate() or candidate->generate() or draw RNG
+        // Even prepare() can draw random parameters in a composite branch.
         ps->prepare();
-        if (!require(obj_spy->prepare_count() == 1 &&
-                         cand_spy->prepare_count() == 1 &&
+        if (!require(obj_spy->prepare_count() == 0 &&
+                         cand_spy->prepare_count() == 0 &&
                          obj_spy->generate_count() == 0 &&
                          cand_spy->generate_count() == 0 &&
                          rng->draw_count() == 0,
@@ -781,8 +897,9 @@ bool test_probabilistic_switch_function(adef::PrototypeManager pm)
                 return false;
             }
         }
-        if (!require(obj_spy->generate_count() == 5 && cand_spy->generate_count() == 0,
-                     "Unselected candidate branch must never be invoked")) {
+        if (!require(obj_spy->prepare_count() == 1 && cand_spy->prepare_count() == 0 &&
+                         obj_spy->generate_count() == 5 && cand_spy->generate_count() == 0,
+                     "Resampling must prepare only the selected object, exactly once")) {
             return false;
         }
 
@@ -796,8 +913,9 @@ bool test_probabilistic_switch_function(adef::PrototypeManager pm)
                 return false;
             }
         }
-        if (!require(obj_spy->generate_count() == 5 && cand_spy->generate_count() == 5,
-                     "Unselected object branch must not be invoked when probability=1.0")) {
+        if (!require(obj_spy->prepare_count() == 1 && cand_spy->prepare_count() == 1 &&
+                         obj_spy->generate_count() == 5 && cand_spy->generate_count() == 5,
+                     "Resampling must prepare only the selected candidate, exactly once")) {
             return false;
         }
 
@@ -808,7 +926,8 @@ bool test_probabilistic_switch_function(adef::PrototypeManager pm)
         ps->record({ 1.5 }, "probability");
         ps->prepare();
         const double v_gt1 = ps->generate();
-        if (!require(v_neg >= 10.0 && v_neg < 11.0 && v_gt1 >= 20.0 && v_gt1 < 21.0,
+        if (!require(obj_spy->prepare_count() == 2 && cand_spy->prepare_count() == 2 &&
+                         v_neg >= 10.0 && v_neg < 11.0 && v_gt1 >= 20.0 && v_gt1 < 21.0,
                      "Finite probabilities <= 0 and >= 1 must deterministically pick object/candidate")) {
             return false;
         }
@@ -1523,6 +1642,38 @@ bool test_differential_combination_function(const adef::PrototypeManager& pm)
         }
     }
 
+    // A parent forwards the name it used to address its differential child.
+    {
+        auto cfg = load_json_config(R"({
+            "classname": "RealNormalDisFunction",
+            "mean": {
+                "classname": "SdeFFunction",
+                "rand": { "classname": "RealVariableFunction", "object": 0.5 },
+                "number_of_parameters": 3
+            },
+            "stddev": { "classname": "RealConstantFunction", "object": 0.0 }
+        })", "test_gf_nested_sde.json");
+        auto normal = adef::make_and_setup_type<adef::RealNormalDisFunction>(cfg, pm);
+        auto repos = std::make_shared<TestRepository>();
+        repos->set_random(std::make_shared<adef::Random>(101u));
+        normal->init(repos);
+        if (!require(normal->record({ 0.4, 0.9, 0.1 }, "mean"),
+                     "Nested SdeFFunction must accept parameters addressed to mean")) {
+            return false;
+        }
+        normal->prepare();
+        if (!require(approx_equal(normal->generate(), 0.8), "Incorrect nested SDE mean") ||
+            !require(normal->record({ 0.2, 0.9, 0.1 }, nullptr, nullptr, "mean") &&
+                         normal->get_function("mean")->record({ 0.25 }, nullptr, nullptr, "rand"),
+                     "Nested SDE feedback must distinguish mean from rand")) {
+            return false;
+        }
+        normal->prepare();
+        if (!require(approx_equal(normal->generate(), 0.4), "Incorrect updated SDE mean")) {
+            return false;
+        }
+    }
+
     // 4b. Legacy SdeFFunction fixes: odd >= 3 validation, named record("rand"), end-to-end parity
     {
         auto sde_cfg = load_json_config(R"({
@@ -1632,6 +1783,72 @@ bool test_differential_combination_function(const adef::PrototypeManager& pm)
 // ============================================================================
 // 5. Hardened setup() validation & atomic reset across legacy Functions
 // ============================================================================
+bool test_child_prototype_validation(adef::PrototypeManager pm)
+{
+    for (const std::string& child : { R"({})", R"({"classname":false})", R"({"classname":""})",
+                                      R"({"classname":"UnregisteredFunction"})",
+                                      R"({"classname":"RealMedianFunction"})" }) {
+        auto required = load_json_config(R"({
+            "object": { "classname": "RealVariableFunction" },
+            "candidate": )" + child + R"(,
+            "probability": { "classname": "RealVariableFunction" }
+        })", "test_gf_required_child.json");
+        auto optional = load_json_config(R"({
+            "min": { "classname": "RealVariableFunction" },
+            "max": { "classname": "RealVariableFunction" },
+            "lower_bound": )" + child + "}", "test_gf_optional_child.json");
+        auto controlled = load_json_config(
+            R"({"object":[)" + child + "]}", "test_gf_controlled_child.json");
+        if (!require_throws<std::invalid_argument>(
+                [&]() { adef::RealProbabilisticSwitchFunction().setup(required, pm); },
+                "Invalid required child " + child) ||
+            !require_throws<std::invalid_argument>(
+                [&]() { adef::ExtremumRatioFunction().setup(optional, pm); },
+                "Invalid optional child " + child) ||
+            !require_throws<std::invalid_argument>(
+                [&]() { adef::RealControlRandomSelectionFunction().setup(controlled, pm); },
+                "Invalid controlled object " + child)) {
+            return false;
+        }
+    }
+
+    pm.register_type("SpyRealFunction", std::make_shared<SpyRealFunction>());
+    const auto before = SpyRealFunction::global_setup_count();
+    auto wrong_type = load_json_config(R"({
+        "learning_period": 2,
+        "object": { "classname": "SpyRealFunction" }
+    })", "test_gf_wrong_prototype.json");
+    return require_throws<std::invalid_argument>(
+               [&]() { adef::IntegerLearningPeriodFunction().setup(wrong_type, pm); },
+               "An integer learning period must reject a real child") &&
+           require_throws<std::invalid_argument>(
+               [&]() { adef::IntegerControlConstantFunction().setup(wrong_type, pm); },
+               "A real prototype cannot supply an integer function") &&
+           require(SpyRealFunction::global_setup_count() == before,
+                   "An incompatible prototype must never run setup");
+}
+
+bool test_boolean_controlled_objects(const adef::PrototypeManager& pm)
+{
+    auto yes = load_json_config(R"({"object":true})", "test_gf_bool_true.json");
+    auto no = load_json_config(R"({"object":false})", "test_gf_bool_false.json");
+    auto choices = load_json_config(R"({"object":[true]})", "test_gf_bool_choices.json");
+    auto numeric = load_json_config(R"({"object":1})", "test_gf_bool_number.json");
+    adef::ConstantFunction<bool> constant;
+    adef::VariableFunction<bool> variable;
+    adef::RandomSelectionFunction<bool> selection;
+    constant.setup(yes, pm);
+    variable.setup(no, pm);
+    selection.setup(choices, pm);
+    auto repos = std::make_shared<TestRepository>();
+    repos->set_random(std::make_shared<adef::Random>(42u));
+    selection.init(repos);
+    return require_throws<std::invalid_argument>(
+               [&]() { constant.setup(numeric, pm); }, "Boolean objects must reject integers") &&
+           require(constant.generate() && !variable.generate() && selection.generate(),
+                   "Boolean templates must preserve JSON true and false");
+}
+
 bool test_legacy_function_setup_hardening(const adef::PrototypeManager& pm)
 {
     auto repos = std::make_shared<TestRepository>();
@@ -1867,6 +2084,13 @@ bool test_legacy_function_setup_hardening(const adef::PrototypeManager& pm)
             }
         }
 
+        auto empty = load_json_config(R"({ "object": [] })", "test_gf_rs_empty.json");
+        if (!require_throws<std::invalid_argument>(
+                [&]() { rs->setup(empty, pm); }, "Random selection must reject empty arrays") ||
+            !require(rs->generate() == 9.0, "Empty array must preserve the previous selection")) {
+            return false;
+        }
+
         auto rs_ctrl_ok = load_json_config(R"({
             "classname": "RealControlRandomSelectionFunction",
             "object": [ { "classname": "RealConstantFunction", "object": 3.0 } ]
@@ -2060,9 +2284,13 @@ int main()
     bool ok = true;
     ok = test_fitness_guided_function(pm) && ok;
     ok = test_probabilistic_switch_function(pm) && ok;
+    ok = test_switch_stochastic_parameters(pm) && ok;
+    ok = test_switch_generation_window(pm) && ok;
     ok = test_extremum_ratio_function(pm) && ok;
     ok = test_differential_combination_function(pm) && ok;
     ok = test_legacy_function_setup_hardening(pm) && ok;
+    ok = test_child_prototype_validation(pm) && ok;
+    ok = test_boolean_controlled_objects(pm) && ok;
 
     if (!ok) {
         return 1;

@@ -39,7 +39,7 @@ Now ADEF support many kinds of RandomSelectionFunction:
 RandomSelectionFunction has extra configurations:
 - member:
     - name: "object"
-    - value: array configurations
+    - value: non-empty array configurations
         - element: number configurations or object configurations
                    depends on RandomSelectionFunction::Object
 .
@@ -124,12 +124,12 @@ its configuration should be
     void setup(const Configuration& config, const PrototypeManager& pm) override
     {
         auto object_config = config.get_config("object");
-        if (!object_config.is_array()) {
+        auto object_size = object_config.is_array() ? object_config.get_array_size() : 0u;
+        if (object_size == 0) {
             throw std::invalid_argument(
-                "RandomSelectionFunction requires an \"object\" array.");
+                "RandomSelectionFunction requires a non-empty \"object\" array.");
         }
 
-        auto object_size = object_config.get_array_size();
         std::vector<CO> parsed_objects;
         parsed_objects.reserve(object_size);
         for (decltype(object_size) idx = 0; idx < object_size; ++idx) {

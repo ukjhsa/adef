@@ -25,11 +25,11 @@ ProbabilisticSwitchFunction has the following feature:
   and returns @c object->generate().
 - record(): delegates named records to child components (@c "object",
   @c "candidate", or @c "probability").
-- prepare(): prepares @c "object", @c "candidate", and @c "probability", and
-  synchronizes the cached probability value without eagerly evaluating
-  @c object->generate() or @c candidate->generate().
+- prepare(): refreshes @c "probability". Each branch is prepared on its first
+  selection and reuses its prepared parameters until the next prepare().
 - consolidate(): propagates post-selection feedback consolidation to all child
   components.
+- Generation-window updates apply to both branches and the probability child.
 
 Now ADEF supports four kinds of ProbabilisticSwitchFunction:
 - ::IntegerProbabilisticSwitchFunction
@@ -69,18 +69,11 @@ public:
 /**
 @brief The default constructor.
 */
-    ProbabilisticSwitchFunction() :
-        probability_(0.0)
-    {
-    }
+    ProbabilisticSwitchFunction() = default;
 /**
 @brief The copy constructor.
 */
-    ProbabilisticSwitchFunction(const ProbabilisticSwitchFunction& rhs) :
-        Function<T>(rhs),
-        probability_(rhs.probability_)
-    {
-    }
+    ProbabilisticSwitchFunction(const ProbabilisticSwitchFunction& rhs) = default;
 
 /**
 @brief Clone the current class.
@@ -133,6 +126,7 @@ Example JSON configuration reproducing jDE F:
         Function<T>::add_function(candidate);
         BaseFunction::add_function(probability);
         probability_ = 0.0;
+        object_prepared_ = candidate_prepared_ = false;
     }
 
     Object generate() override
@@ -154,30 +148,61 @@ Example JSON configuration reproducing jDE F:
         }
 
         std::uniform_real_distribution<double> uniform;
-        if (BaseFunction::random_->generate(uniform) < probability_) {
-            return candidate->generate();
+        const bool use_candidate = BaseFunction::random_->generate(uniform) < probability_;
+        const auto& branch = use_candidate ? candidate : object;
+        bool& prepared = use_candidate ? candidate_prepared_ : object_prepared_;
+        if (!prepared) {
+            branch->prepare();
+            prepared = true;
         }
-        return object->generate();
+        return branch->generate();
     }
 
     void prepare() override
     {
-        auto object = Function<T>::get_function("object");
-        if (!object) {
-            throw std::logic_error(
-                "ProbabilisticSwitchFunction is missing \"object\" Function.");
-        }
-        object->prepare();
-
-        auto candidate = Function<T>::get_function("candidate");
-        if (!candidate) {
-            throw std::logic_error(
-                "ProbabilisticSwitchFunction is missing \"candidate\" Function.");
-        }
-        candidate->prepare();
-
         probability_ = Function<T>::template prepare_and_generate_child<double>(
             "probability", "ProbabilisticSwitchFunction");
+        object_prepared_ = candidate_prepared_ = false;
+    }
+
+    MemoryRetention memory_retention() const noexcept override
+    {
+        for (const auto& child : BaseFunction::functions_) {
+            if (child && child->memory_retention() == MemoryRetention::Rolling) {
+                return MemoryRetention::Rolling;
+            }
+        }
+        return MemoryRetention::Reset;
+    }
+
+    void set_generation_window_mode(bool enabled) override
+    {
+        // Check all children before any child resets its window.
+        validate_generation_window_mode(enabled, memory_retention(), "ProbabilisticSwitchFunction");
+        for (const auto& child : BaseFunction::functions_) {
+            if (child) { child->set_generation_window_mode(enabled); }
+        }
+    }
+
+    void reset_generation_window() override
+    {
+        for (const auto& child : BaseFunction::functions_) {
+            if (child) { child->reset_generation_window(); }
+        }
+    }
+
+    void set_active_generation(int generation) override
+    {
+        for (const auto& child : BaseFunction::functions_) {
+            if (child) { child->set_active_generation(generation); }
+        }
+    }
+
+    void evict_before_generation(int min_generation) override
+    {
+        for (const auto& child : BaseFunction::functions_) {
+            if (child) { child->evict_before_generation(min_generation); }
+        }
     }
 
     unsigned int number_of_parameters() const override
@@ -188,7 +213,9 @@ Example JSON configuration reproducing jDE F:
 private:
 
 /// The cached switch probability refreshed during prepare().
-    double probability_;
+    double probability_ = 0.0;
+    bool object_prepared_ = false;
+    bool candidate_prepared_ = false;
 
 private:
 

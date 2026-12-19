@@ -161,17 +161,11 @@ protected:
         const char* key,
         const char* owner)
     {
-        auto child_config = config.get_config(key);
-        if (!child_config.is_object()) {
-            throw std::invalid_argument(
-                std::string(owner) + " requires a valid \"" + key + "\" Function.");
-        }
-        auto fn = make_and_setup_type<Function<ChildObject>>(child_config, pm);
+        auto fn = parse_optional_child<ChildObject>(config, pm, key, owner);
         if (!fn) {
             throw std::invalid_argument(
-                std::string(owner) + " requires a compatible \"" + key + "\" Function.");
+                std::string(owner) + " requires a \"" + key + "\" Function.");
         }
-        fn->set_function_name(key);
         return fn;
     }
 
@@ -186,15 +180,7 @@ protected:
         if (child_config.is_null()) {
             return nullptr;
         }
-        if (!child_config.is_object()) {
-            throw std::invalid_argument(
-                std::string(owner) + " optional \"" + key + "\" must be a valid Function or null.");
-        }
-        auto fn = make_and_setup_type<Function<ChildObject>>(child_config, pm);
-        if (!fn) {
-            throw std::invalid_argument(
-                std::string(owner) + " optional \"" + key + "\" must be a compatible Function or null.");
-        }
+        auto fn = parse_prototype<Function<ChildObject>>(child_config, pm, key, owner);
         fn->set_function_name(key);
         return fn;
     }
@@ -218,16 +204,17 @@ protected:
                                       const char* field_desc)
     {
         if constexpr (is_shared_ptr<Object>::value) {
-            if (!value_config.is_object()) {
-                throw std::invalid_argument(
-                    std::string(owner) + " requires a valid " + field_desc + " Function.");
-            }
-            auto parsed = CO::create(value_config, pm);
-            if (!parsed.object) {
-                throw std::invalid_argument(
-                    std::string(owner) + " requires a compatible " + field_desc + " Function.");
-            }
+            CO parsed;
+            parsed.object = parse_prototype<typename Object::element_type>(
+                value_config, pm, field_desc, owner);
             return parsed;
+        }
+        else if constexpr (std::is_same_v<Object, bool>) {
+            if (!value_config.is_boolean()) {
+                throw std::invalid_argument(
+                    std::string(owner) + " requires a boolean value for " + field_desc + ".");
+            }
+            return CO::create(value_config, pm);
         }
         else if constexpr (std::is_integral_v<Object>) {
             if (!value_config.is_number_integer()) {
@@ -257,6 +244,44 @@ protected:
     }
 
 private:
+
+    template<typename Expected>
+    static std::shared_ptr<Expected> parse_prototype(
+        const Configuration& config,
+        const PrototypeManager& pm,
+        const char* field,
+        const char* owner)
+    {
+        if (!config.is_object()) {
+            throw std::invalid_argument(std::string(owner) + " requires an object for " + field + ".");
+        }
+        const auto name_config = config.get_config("classname");
+        const auto classname = name_config.is_string() ? name_config.get_string_value() : std::string{};
+        if (classname.empty()) {
+            throw std::invalid_argument(
+                std::string(owner) + " requires a non-empty classname for " + field + ".");
+        }
+
+        // Check the clone's type before calling any user-defined setup code.
+        std::shared_ptr<Expected> child;
+        try {
+            child = pm.make_type<Expected>(classname);
+        }
+        catch (const std::logic_error& ex) {
+            throw std::invalid_argument(std::string(owner) + " invalid " + field + ": " + ex.what());
+        }
+        if (!child) {
+            throw std::invalid_argument(
+                std::string(owner) + " incompatible classname for " + field + ": " + classname);
+        }
+        try {
+            child->setup(config, pm);
+        }
+        catch (const std::domain_error& ex) {
+            throw std::invalid_argument(std::string(owner) + " invalid " + field + ": " + ex.what());
+        }
+        return child;
+    }
 
     virtual std::shared_ptr<Prototype> clone_impl() const override = 0;
 };

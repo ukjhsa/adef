@@ -92,7 +92,8 @@ DifferentialCombinationFunction::Object DifferentialCombinationFunction::generat
 bool DifferentialCombinationFunction::record(const std::vector<std::any>& params,
                                              const std::string& name)
 {
-    if (!name.empty()) {
+    // A parent forwards the routing name of this function unchanged.
+    if (!name.empty() && name != function_name()) {
         return Function<double>::record(params, name);
     }
 
@@ -119,7 +120,7 @@ bool DifferentialCombinationFunction::record(
     std::shared_ptr<const Individual> offspring,
     const std::string& name)
 {
-    if (!name.empty()) {
+    if (!name.empty() && name != function_name()) {
         return Function<double>::record(params, parent, offspring, name);
     }
     return record(params, name);

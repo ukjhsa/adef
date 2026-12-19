@@ -188,6 +188,11 @@ FitnessGuidedFunction::Object FitnessGuidedFunction::generate()
         if (lower_bound_ == 0.0) {
             return object_ * ratio;
         }
+        // A retained object can be outside the current bounds. Its difference
+        // from a lower bound of opposite sign may overflow even for a finite span.
+        if (std::signbit(lower_bound_) != std::signbit(object_)) {
+            return (1.0 - ratio) * lower_bound_ + ratio * object_;
+        }
         return lower_bound_ + (object_ - lower_bound_) * ratio;
     }
     else if (random < tau_ && Problem::is_better_or_equal(problem_kind_, average_, current_)) {
