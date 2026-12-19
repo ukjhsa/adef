@@ -6,6 +6,7 @@
 #include <string>
 #include <any>
 #include "ScoredFunction.h"
+#include "MemoryRetention.h"
 
 namespace adef {
 
@@ -34,6 +35,9 @@ WeightedAverageFunction has extra configurations:
     - name: "initial_value"
     - value: number configuration
              depends on WeightedAverageFunction::Object.
+- member (optional)
+    - name: "memory_retention"
+    - value: <tt>"reset"</tt> (default when omitted or @c null) or <tt>"rolling"</tt>
 .
 See setup() for the details.
 */
@@ -63,6 +67,7 @@ has the following configuration:
 - scoring_function: SuccessScoringFunction
 - object_size: 50
 - initial_value: 0.5
+- memory_retention: "reset" (optional; defaults to "reset"; also supports "rolling")
 .
 its configuration should be
 - JSON configuration
@@ -73,12 +78,21 @@ its configuration should be
         "classname" : "SuccessScoringFunction"
     },
     "object_size" : 50,
-    "initial_value" : 0.5
+    "initial_value" : 0.5,
+    "memory_retention" : "reset"
 }
 @endcode
 .
 */
     void setup(const Configuration& config, const PrototypeManager& pm) override;
+
+/**
+@brief Set the post-consolidation sample memory retention policy.
+@exception std::invalid_argument if @a retention is invalid or conflicts with active generation-window mode.
+*/
+    void set_memory_retention(MemoryRetention retention);
+
+    MemoryRetention memory_retention() const noexcept override;
 
     Object generate() override;
 
@@ -124,8 +138,10 @@ private:
     };
 /// The counter of the valued object.
     unsigned int valued_object_counter_ = 0;
-/// The list of valued objects (fixed-period mode).
+/// The list of valued objects (non-generation-window reset or rolling mode).
     std::vector<ValuedObject> valued_objects_;
+/// Post-consolidation retention policy for non-generation-window sample memory.
+    MemoryRetention memory_retention_ = MemoryRetention::Reset;
 /// Whether generation-tagged sliding-window retention is active.
     bool generation_window_mode_ = false;
 /// Current 1-indexed generation stamped onto recorded values in sliding-window mode.

@@ -12,7 +12,9 @@
 #include <stdexcept>
 #include <any>
 #include <algorithm>
+#include <utility>
 #include "ScoredFunction.h"
+#include "MemoryRetention.h"
 #include "Configuration.h"
 #include "PrototypeManager.h"
 #include "Random.h"
@@ -45,6 +47,9 @@ RouletteWheelSelectionFunction has extra configurations:
 - member (optional)
     - name: "probability_floor"
     - value: non-negative finite @c double (default: @c 0.0)
+- member (optional)
+    - name: "memory_retention"
+    - value: <tt>"reset"</tt> (default when omitted or @c null) or <tt>"rolling"</tt>
 - member:
     - name: "object"
     - value: array configurations
@@ -67,11 +72,13 @@ public:
 /**
 @brief The default constructor.
 
-The default value of the maximum of score size is 0 and probability floor is 0.0.
+The default value of the maximum of score size is 0, probability floor is 0.0,
+and memory retention is MemoryRetention::Reset.
 */
     RouletteWheelSelectionFunction() :
         score_size_(0),
         probability_floor_(Score{0}),
+        memory_retention_(MemoryRetention::Reset),
         generation_window_mode_(false),
         active_generation_(1)
     {
@@ -83,6 +90,7 @@ The default value of the maximum of score size is 0 and probability floor is 0.0
         ScoredFunction<T>(rhs),
         score_size_(rhs.score_size_),
         probability_floor_(rhs.probability_floor_),
+        memory_retention_(rhs.memory_retention_),
         generation_window_mode_(rhs.generation_window_mode_),
         active_generation_(rhs.active_generation_),
         valued_objects_(rhs.valued_objects_)
@@ -104,6 +112,7 @@ If @em SomeThing is the ::RealRouletteWheelSelectionFunction and
 has the following configuration:
 - scoring_function: SuccessScoringFunction
 - score_size: 50
+- memory_retention: "reset" (optional; defaults to "reset"; also supports "rolling")
 - object: 0.3, 0.5
 .
 its configuration should be
@@ -115,6 +124,7 @@ its configuration should be
         "classname" : "SuccessScoringFunction"
     },
     "score_size" : 50,
+    "memory_retention" : "reset",
     "object" : [
         0.3,
         0.5
@@ -154,16 +164,18 @@ its configuration should be
 */
     void setup(const Configuration& config, const PrototypeManager& pm) override
     {
-        ScoredFunction<T>::setup(config, pm);
+        const auto parsed_retention =
+            parse_memory_retention(config, "RouletteWheelSelectionFunction");
+        const unsigned int parsed_score_size = config.get_uint_value("score_size");
 
-        score_size_ = config.get_uint_value("score_size");
-
+        Score parsed_floor = Score{0};
         auto floor_config = config.get_config("probability_floor");
         if (floor_config.is_null()) {
-            probability_floor_ = Score{0};
+            parsed_floor = Score{0};
         }
         else if (floor_config.is_number()) {
-            set_probability_floor(floor_config.get_double_value());
+            parsed_floor = floor_config.get_double_value();
+            validate_probability_floor(parsed_floor);
         }
         else {
             throw std::invalid_argument(
@@ -171,11 +183,10 @@ its configuration should be
                 "expected a finite non-negative number.");
         }
 
-        valued_objects_.clear();
-        generation_window_mode_ = false;
-        active_generation_ = 1;
+        std::vector<ValuedObject> parsed_objects;
         auto object_config = config.get_config("object");
         auto object_size = object_config.get_array_size();
+        parsed_objects.reserve(object_size);
         for (decltype(object_size) idx = 0; idx < object_size; ++idx) {
 
             auto inner_config = object_config.get_config(idx);
@@ -185,8 +196,33 @@ its configuration should be
             v.score_counter_ = 0;
             v.score_ = 0;
             v.object_ = object;
-            valued_objects_.push_back(v);
+            parsed_objects.push_back(v);
         }
+
+        ScoredFunction<T>::setup(config, pm);
+
+        score_size_ = parsed_score_size;
+        probability_floor_ = parsed_floor;
+        memory_retention_ = parsed_retention;
+        valued_objects_ = std::move(parsed_objects);
+        generation_window_mode_ = false;
+        active_generation_ = 1;
+    }
+
+/**
+@brief Set the post-consolidation sample memory retention policy.
+@exception std::invalid_argument if @a retention is invalid or conflicts with active generation-window mode.
+*/
+    void set_memory_retention(MemoryRetention retention)
+    {
+        validate_memory_retention(
+            retention, "RouletteWheelSelectionFunction", generation_window_mode_);
+        memory_retention_ = retention;
+    }
+
+    MemoryRetention memory_retention() const noexcept override
+    {
+        return memory_retention_;
     }
 
 /**
@@ -195,11 +231,7 @@ its configuration should be
 */
     void set_probability_floor(Score floor)
     {
-        if (!std::isfinite(floor) || floor < Score{0}) {
-            throw std::invalid_argument(
-                "Invalid RouletteWheelSelectionFunction \"probability_floor\": "
-                "must be a finite non-negative number.");
-        }
+        validate_probability_floor(floor);
         probability_floor_ = floor;
     }
 
@@ -310,10 +342,11 @@ its configuration should be
             throw std::logic_error("RouletteWheelSelectionFunction accept wrong record parameter.");
         }
 
+        if (score_size_ == 0) {
+            return true;
+        }
+
         if (generation_window_mode_) {
-            if (score_size_ == 0) {
-                return true;
-            }
             const Score score = scoring_function_->calculate_score(parent, offspring);
             active_generation_bucket(*result).push_back(score);
             return true;
@@ -329,6 +362,8 @@ its configuration should be
 
     void set_generation_window_mode(bool enabled) override
     {
+        validate_generation_window_mode(
+            enabled, memory_retention_, "RouletteWheelSelectionFunction");
         generation_window_mode_ = enabled;
         reset_generation_window();
     }
@@ -390,8 +425,10 @@ its configuration should be
             if (!valued_object.scores_.empty()) {
                 valued_object.score_ /= static_cast<Score>(valued_object.scores_.size());
             }
-            // clear
-            valued_object.scores_.clear();
+            if (memory_retention_ == MemoryRetention::Reset) {
+                // clear
+                valued_object.scores_.clear();
+            }
         }
     }
 
@@ -421,6 +458,8 @@ private:
     unsigned int score_size_;
 /// Additive probability floor (epsilon >= 0) applied prior to normalization.
     Score probability_floor_;
+/// Post-consolidation retention policy for non-generation-window score memory.
+    MemoryRetention memory_retention_;
 /// Whether generation-tagged sliding-window retention is active.
     bool generation_window_mode_;
 /// Current 1-indexed generation stamped onto recorded scores in sliding-window mode.
@@ -441,7 +480,7 @@ its score, and scores.
 
 /// The counter of the score.
         unsigned int score_counter_;
-/// The list of scores of the object (fixed-period mode).
+/// The list of scores of the object (non-generation-window reset or rolling mode).
         std::list<Score> scores_;
 /// Generation-tagged score buckets (sliding-window mode).
         std::vector<GenerationScoreBucket> windowed_scores_;
@@ -457,6 +496,15 @@ its score, and scores.
     using ScoredFunction<T>::scoring_function_;
 
 private:
+
+    static void validate_probability_floor(Score floor)
+    {
+        if (!std::isfinite(floor) || floor < Score{0}) {
+            throw std::invalid_argument(
+                "Invalid RouletteWheelSelectionFunction \"probability_floor\": "
+                "must be a finite non-negative number.");
+        }
+    }
 
     std::vector<Score>& active_generation_bucket(ValuedObject& valued_object)
     {

@@ -7,6 +7,7 @@
 #include <string>
 #include <any>
 #include "Prototype.h"
+#include "MemoryRetention.h"
 
 namespace adef {
 
@@ -98,6 +99,16 @@ Defaults to a no-op for functions without generation-window memory.
 */
     virtual void set_generation_window_mode(bool /*enabled*/)
     {
+    }
+/**
+@brief Return the configured post-consolidation sample memory retention policy.
+
+Defaults to MemoryRetention::Reset for functions without configurable sample
+memory retention.
+*/
+    virtual MemoryRetention memory_retention() const noexcept
+    {
+        return MemoryRetention::Reset;
     }
 /**
 @brief Reset generation-window tracking and clear any retained windowed entries.

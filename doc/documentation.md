@@ -847,9 +847,42 @@ They are used in `ControlSelection::select(...)` and `ControlUpdate::update(...)
 
 Learning-period modes (`LearningPeriodFunction`):
 - Optional JSON field `"mode"` selects the learning-period consolidation schedule and memory windowing behavior (invalid values fail fast with `std::invalid_argument` during `setup()`):
-  - `"fixed_period"` (default when omitted): consolidates at the end of 1-indexed completed generations $G = LP, 2 \cdot LP, \dots$ ($G \ge 1 \text{ and } G \bmod LP == 0$) over outcomes recorded during the just-completed $LP$-generation block and clears period memory on each consolidation so generations $G + 1 \dots G + LP$ use the updated value (used by `SaDE_2005` and `SaNSDE`).
+  - `"fixed_period"` (default when omitted or `null`): consolidates at the end of 1-indexed completed generations $G = LP, 2 \cdot LP, \dots$ ($G \ge 1 \text{ and } G \bmod LP == 0$) over outcomes recorded during the just-completed $LP$-generation block and clears period memory on each consolidation (unless the wrapped function opts into `"memory_retention": "rolling"`, see below) so generations $G + 1 \dots G + LP$ use the updated value (used by `SaDE_2005` and `SaNSDE`).
   - `"sliding_window"`: performs no consolidation during warm-up generations $1 \dots LP - 1$, then consolidates at the end of every completed generation $G \ge LP$ over outcomes strictly from the trailing $LP$ completed generations $[G - LP + 1, G]$ and advances the active recording generation to $G + 1$ so generation $G + 1$ uses the updated value (used by `SaDE_2009`).
-- In `"sliding_window"` mode, `LearningPeriodFunction` drives generation-age windowing on its wrapped memory-backed `Function` (`MedianFunction`, `WeightedAverageFunction`, or `RouletteWheelSelectionFunction`) through `BaseFunction`'s generation-window hooks (`set_generation_window_mode()`, `reset_generation_window()`, `set_active_generation()`, `evict_before_generation()`). Eviction is strictly by generation age ($LP$ generations)—not fixed scalar entry count—so empty generations still advance the window and expire older records.
+- In `"sliding_window"` mode, `LearningPeriodFunction` drives generation-age windowing on its wrapped memory-backed `Function` (`MedianFunction`, `WeightedAverageFunction`, or `RouletteWheelSelectionFunction`) through `BaseFunction`'s generation-window hooks (`set_generation_window_mode()`, `reset_generation_window()`, `set_active_generation()`, `evict_before_generation()`). Eviction is strictly by generation age ($LP$ generations)—not fixed scalar entry count—so empty generations still advance the window and expire older records. Because generation-age windowing conflicts with sample-count rolling retention, `"sliding_window"` cannot be combined with a wrapped function configured with `"memory_retention": "rolling"` (fails fast with `std::invalid_argument` during `setup()`).
+
+Post-consolidation memory retention (`MedianFunction`, `WeightedAverageFunction`, `RouletteWheelSelectionFunction`):
+- Optional JSON field `"memory_retention"` (also accessible via `set_memory_retention()` / `memory_retention()` using `MemoryRetention` in `cm/cf/func/MemoryRetention.h`) controls whether recorded sample buffers are cleared or retained across `consolidate()` calls on `MedianFunction` (`IntegerMedianFunction`, `RealMedianFunction`), `WeightedAverageFunction`, and `RouletteWheelSelectionFunction` (`Integer`, `Real`, `IntegerControl`, `RealControl`):
+  - `"reset"` (default when omitted or `null`): clears the recorded sample buffer after each `consolidate()` call (batch / reset-on-consolidate semantics; 100% backward-compatible with all existing configurations).
+  - `"rolling"`: retains recorded entries across `consolidate()` calls as a trailing fixed-capacity sample window with strict FIFO eviction bounded by the function's configured capacity (`storage_size`, `object_size`, or per-candidate `score_size`). While fewer than $K$ entries have been recorded, all recorded entries are retained without zero-padding; once $K$ entries are stored, each new `record()` evicts the oldest entry.
+- Any other value (wrong type, unknown string, or wrong casing) fails fast with `std::invalid_argument` during `setup()` without mutating prior state.
+- Degenerate and lifecycle invariants in `"rolling"` mode:
+  - `MedianFunction`: preserves `initial_value` (or current median) while `0` entries have been recorded; `storage_size == 0` is a safe no-op.
+  - `WeightedAverageFunction`: preserves `initial_value` (or current weighted average) whenever no positive-score entry exists in the retained buffer; `object_size == 0` is a safe no-op.
+  - `RouletteWheelSelectionFunction`: recomputes each candidate's mean score from its retained trailing `score_size` scores (preserving uniform fallback when all candidate scores are non-positive, and still applying optional `"probability_floor"`); `score_size == 0` safely discards scores without invoking `ScoringFunction::calculate_score()` while still rejecting unknown candidates.
+  - Repeated `setup()` calls reset retained buffers, counters, and active generation-window state cleanly (and revert `"memory_retention"` to `"reset"` if omitted/`null`).
+  - `Prototype::clone()` preserves deep-copy isolation of retained buffers, FIFO write cursors, and configured `MemoryRetention`.
+- Example (standalone rolling median recomputed every generation over the 50 most recent samples without wrapping in `LearningPeriodFunction`):
+  ```json
+  {
+      "classname": "RealMedianFunction",
+      "storage_size": 50,
+      "initial_value": 0.5,
+      "memory_retention": "rolling"
+  }
+  ```
+- Interaction with `LearningPeriodFunction`:
+  - Standalone (no `LearningPeriodFunction`): consolidates every generation over the trailing $K$ samples.
+  - Inside `LearningPeriodFunction` with `"mode": "fixed_period"`: valid; consolidates every $LP$ completed generations over the trailing $K$ samples retained across period boundaries.
+  - Inside `LearningPeriodFunction` with `"mode": "sliding_window"`: disallowed (throws `std::invalid_argument` during `setup()`). Programmatically, `set_generation_window_mode(true)` and `set_memory_retention(MemoryRetention::Rolling)` are likewise mutually exclusive.
+
+Comparison of memory/window policies:
+
+| Policy | Configuration | When `consolidate()` runs | What is evicted | Effect of empty generations |
+| --- | --- | --- | --- | --- |
+| Reset-on-consolidate (default) | `"memory_retention": "reset"` (or omitted/`null`), standalone or in `LearningPeriodFunction` `"fixed_period"` | Every generation (standalone) or every $LP$ generations (`fixed_period`) | Entire buffer cleared after each `consolidate()` (FIFO-capped at $K$ within a single batch) | Empty batch leaves prior `MedianFunction` / `WeightedAverageFunction` value unchanged and resets `RouletteWheelSelectionFunction` scores to `0` (uniform fallback) |
+| Sample-count rolling retention | `"memory_retention": "rolling"`, standalone or in `LearningPeriodFunction` `"fixed_period"` | Every generation (standalone) or every $LP$ generations (`fixed_period`) | Only the oldest sample when recorded count exceeds capacity $K$ (`storage_size` / `object_size` / per-candidate `score_size`) | Does **not** evict older samples; the same trailing $\le K$ samples remain retained |
+| Generation-age sliding window | `LearningPeriodFunction` `"mode": "sliding_window"` (with inner `"memory_retention"` omitted/`null`/`"reset"`) | Every generation $G \ge LP$ after warm-up ($1 \dots LP - 1$) | All generation-tagged buckets older than $G - LP + 1$ (strictly by generation age, not scalar sample count) | Counts as an elapsed generation and expires records older than $LP$ generations |
 
 Probability floor (`RouletteWheelSelectionFunction`):
 - Optional JSON field `"probability_floor"` (non-negative finite `double`, default `0.0`; also accessible via `set_probability_floor()` / `probability_floor()`) specifies an additive floor $\varepsilon$ applied to each candidate's non-negative raw score prior to normalization.

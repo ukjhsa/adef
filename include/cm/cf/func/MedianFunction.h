@@ -10,6 +10,7 @@
 #include <cstddef>
 #include <type_traits>
 #include "GatherInfoFunction.h"
+#include "MemoryRetention.h"
 #include "Configuration.h"
 #include "PrototypeManager.h"
 #include "cm/ControlledObject.h"
@@ -37,6 +38,9 @@ MedianFunction has extra configurations:
 - member
     - name: "initial_value"
     - value: number configuration
+- member (optional)
+    - name: "memory_retention"
+    - value: <tt>"reset"</tt> (default when omitted or @c null) or <tt>"rolling"</tt>
 .
 See setup() for the details.
 */
@@ -66,6 +70,7 @@ If @em SomeThing is the ::RealMedianFunction and
 has the following configuration:
 - storage_size: 50
 - initial_value: 0.5
+- memory_retention: "reset" (optional; defaults to "reset"; also supports "rolling")
 .
 its configuration should be
 - JSON configuration
@@ -73,24 +78,45 @@ its configuration should be
 "SomeThing" : {
     "classname" : "RealMedianFunction",
     "storage_size" : 50,
-    "initial_value" : 0.5
+    "initial_value" : 0.5,
+    "memory_retention" : "reset"
 }
 @endcode
 .
 */
     void setup(const Configuration& config, const PrototypeManager& pm) override
     {
+        const auto parsed_retention = parse_memory_retention(config, "MedianFunction");
+        const auto parsed_initial_value = config.get_config("initial_value").get_value<Object>();
+        const unsigned int parsed_storage_size = config.get_uint_value("storage_size");
+        std::vector<Object> parsed_storage;
+        parsed_storage.reserve(parsed_storage_size);
         GatherInfoFunction<T>::setup(config, pm);
 
-        median_ = config.get_config("initial_value").get_value<Object>();
+        median_ = parsed_initial_value;
+        memory_retention_ = parsed_retention;
 
         storage_counter_ = 0;
-        storage_.clear();
-        storage_.reserve(storage_size_);
+        storage_.swap(parsed_storage);
 
         generation_window_mode_ = false;
         active_generation_ = 1;
         windowed_storage_.clear();
+    }
+
+/**
+@brief Set the post-consolidation sample memory retention policy.
+@exception std::invalid_argument if @a retention is invalid or conflicts with active generation-window mode.
+*/
+    void set_memory_retention(MemoryRetention retention)
+    {
+        validate_memory_retention(retention, "MedianFunction", generation_window_mode_);
+        memory_retention_ = retention;
+    }
+
+    MemoryRetention memory_retention() const noexcept override
+    {
+        return memory_retention_;
     }
 
     Object generate() override
@@ -137,6 +163,7 @@ its configuration should be
 
     void set_generation_window_mode(bool enabled) override
     {
+        validate_generation_window_mode(enabled, memory_retention_, "MedianFunction");
         generation_window_mode_ = enabled;
         reset_generation_window();
     }
@@ -195,8 +222,10 @@ its configuration should be
         auto sorted_storage = storage_;
         update_median_from_values(sorted_storage);
 
-        storage_.clear();
-        storage_counter_ = 0;
+        if (memory_retention_ == MemoryRetention::Reset) {
+            storage_.clear();
+            storage_counter_ = 0;
+        }
     }
 /**
 @brief Return the number of parameters to be recorded.
@@ -220,8 +249,10 @@ private:
     using GatherInfoFunction<T>::storage_size_;
 /// The counter of the storage.
     unsigned int storage_counter_ = 0;
-/// The storage for fixed-period (reset-on-update) mode.
+/// The storage for non-generation-window mode (reset or rolling retention).
     std::vector<Object> storage_;
+/// Post-consolidation retention policy for non-generation-window sample memory.
+    MemoryRetention memory_retention_ = MemoryRetention::Reset;
 /// Whether generation-tagged sliding-window retention is active.
     bool generation_window_mode_ = false;
 /// Current 1-indexed generation stamped onto recorded values in sliding-window mode.
