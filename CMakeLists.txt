@@ -210,4 +210,15 @@ if(BUILD_TESTING)
              COMMAND test_memory_retention
              WORKING_DIRECTORY $<TARGET_FILE_DIR:test_memory_retention>)
     set_tests_properties(test_memory_retention PROPERTIES TIMEOUT 120)
+
+    add_executable(test_system_statistics_ordering
+                   test/test_system_statistics_ordering.cpp)
+    target_link_libraries(test_system_statistics_ordering PRIVATE adef::adef)
+    set_target_properties(test_system_statistics_ordering PROPERTIES
+                          RUNTIME_OUTPUT_DIRECTORY ${PROJECT_BINARY_DIR}
+                          CXX_EXTENSIONS OFF)
+    add_test(NAME test_system_statistics_ordering
+             COMMAND test_system_statistics_ordering
+             WORKING_DIRECTORY $<TARGET_FILE_DIR:test_system_statistics_ordering>)
+    set_tests_properties(test_system_statistics_ordering PROPERTIES TIMEOUT 120)
 endif()

@@ -188,6 +188,19 @@ The statistics
 - FEs, error, and best fitness on each experiment. See `ExperimentalStatistics`.
 - fitness so far, and items on each run. See `Statistics`.
 
+Configurable output ordering in `SystemStatistics`
+- `SystemStatistics` writes four summary CSV files (`<prefix>_FEs.csv`, `<prefix>_Error.csv`, `<prefix>_Fitness_so_far.csv`, and `<prefix>_success_performance.csv`) with problems along the vertical axis (rows) and algorithms along the horizontal axis (columns, including each `NFE,SRun,SRate,SP` group in `_success_performance.csv`).
+- Two optional, independent JSON fields — `"problem_order"` and `"algorithm_order"` — control the ordering of each axis (also configurable programmatically via `SystemStatistics::OrderMode`, `set_problem_order_mode()`, `set_problem_order()`, `set_algorithm_order_mode()`, and `set_algorithm_order()`):
+  - **omitted, `null`, or `"name"`** (default): ascending `std::string` lexicographical (byte) order (for example, uppercase `"SaDE"` precedes lowercase `"jDE"`), preserving exact backward compatibility with existing configurations.
+  - **`"input"`**: order of first appearance as recorded by `take_statistics()` (matching the `"Experiment"` array order when run through `System::run()`). Re-recording a name or `(problem, algorithm)` pair preserves its original first-appearance position without duplication.
+  - **array of strings (`string[]`)**: explicit custom order.
+- Matching is exact and case-sensitive against `Problem::name()` (display name, **not** the `PrototypeManager` JSON `classname` — for example, `"Bent Cigar"` rather than `"BentCigar"`) and `Repository::algorithm_name()`.
+- Custom `string[]` lists must be an **exact permutation** of the distinct names present on that axis:
+  - Duplicates, invalid types, unknown mode strings, and non-string array elements throw `std::invalid_argument` during `SystemStatistics::setup()` (leaving prior state unchanged on failure).
+  - Missing or unexpected names (including `classname` vs. `Problem::name()` mismatches) throw `std::invalid_argument` naming the axis and offending entries. An empty list `[]` is valid only when `0` distinct names exist on that axis. Sparse `(problem, algorithm)` matrices remain valid as long as the distinct problem and algorithm sets match their custom lists.
+  - Through `System`, custom lists are validated during `System::setup()` (after all `Experiment` entries are initialized) and at the start of `System::run()`, before any experiment executes. In standalone `SystemStatistics::output_statistics()`, validation runs before any of the four CSV files is created, opened, or truncated.
+- Repeated `SystemStatistics::setup()` calls replace any prior ordering configuration and clear recorded statistics and first-appearance tracking; `Prototype::clone()` preserves deep-copy isolation.
+
 Read-only population fitness summary scope
 - `enter_read_only_population_scope()` returns a re-entrant RAII guard (`Repository::ReadOnlyPopulationScope`) bounding a phase during which `population()` is invariant (for example, `DEReproduction::reproduce()`, `DEMutation::mutate()`, `DECrossover::crossover()`, and `Repository::consolidate_control_mechanisms()`, excluding `repair()`).
 - `has_read_only_population_scope()` reports whether a read-only scope is currently active.
