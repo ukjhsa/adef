@@ -5,6 +5,7 @@
 #include <vector>
 #include <string>
 #include <random>
+#include <stdexcept>
 #include "Function.h"
 #include "Configuration.h"
 #include "PrototypeManager.h"
@@ -107,13 +108,31 @@ its configuration should be
     void setup(const Configuration& config, const PrototypeManager& pm) override
     {
         auto mean_config = config.get_config("mean");
-        auto mean = make_and_setup_type<BaseFunction>(mean_config, pm);
+        if (!mean_config.is_object()) {
+            throw std::invalid_argument(
+                "NormalDisFunction requires a valid \"mean\" Function.");
+        }
+        auto mean = make_and_setup_type<Function<Object>>(mean_config, pm);
+        if (!mean) {
+            throw std::invalid_argument(
+                "NormalDisFunction requires a compatible \"mean\" Function.");
+        }
         mean->set_function_name("mean");
-        Function<T>::add_function(mean);
 
         auto stddev_config = config.get_config("stddev");
-        auto stddev = make_and_setup_type<BaseFunction>(stddev_config, pm);
+        if (!stddev_config.is_object()) {
+            throw std::invalid_argument(
+                "NormalDisFunction requires a valid \"stddev\" Function.");
+        }
+        auto stddev = make_and_setup_type<Function<Object>>(stddev_config, pm);
+        if (!stddev) {
+            throw std::invalid_argument(
+                "NormalDisFunction requires a compatible \"stddev\" Function.");
+        }
         stddev->set_function_name("stddev");
+
+        BaseFunction::functions_.clear();
+        Function<T>::add_function(mean);
         Function<T>::add_function(stddev);
 
         mean_ = 0;
@@ -122,6 +141,10 @@ its configuration should be
 
     Object generate() override
     {
+        if (!BaseFunction::random_) {
+            throw std::logic_error(
+                "NormalDisFunction random generator is not initialized.");
+        }
         std::normal_distribution<Object> normal(mean_, stddev_);
         return BaseFunction::random_->generate(normal);
     }
@@ -129,10 +152,16 @@ its configuration should be
     void prepare() override
     {
         auto mean = Function<T>::get_function("mean");
+        if (!mean) {
+            throw std::logic_error("NormalDisFunction is missing \"mean\" Function.");
+        }
         mean->prepare();
         mean_ = mean->generate();
 
         auto stddev = Function<T>::get_function("stddev");
+        if (!stddev) {
+            throw std::logic_error("NormalDisFunction is missing \"stddev\" Function.");
+        }
         stddev->prepare();
         stddev_ = stddev->generate();
     }

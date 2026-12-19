@@ -7,6 +7,7 @@
 #include <any>
 #include <cstddef>
 #include <stdexcept>
+#include <utility>
 #include "Function.h"
 #include "Configuration.h"
 #include "PrototypeManager.h"
@@ -35,7 +36,7 @@ Now ADEF support many kinds of RandomSelectionFunction:
 - ::RealControlRandomSelectionFunction.
 
 @par The configuration
-ConstantFunction has extra configurations:
+RandomSelectionFunction has extra configurations:
 - member:
     - name: "object"
     - value: array configurations
@@ -123,13 +124,33 @@ its configuration should be
     void setup(const Configuration& config, const PrototypeManager& pm) override
     {
         auto object_config = config.get_config("object");
-        auto object_size = object_config.get_array_size();
-        for (decltype(object_size) idx = 0; idx < object_size; ++idx) {
-
-            auto element_config = object_config.get_config(idx);
-            auto element = CO::create(element_config, pm);
-            objects_.push_back(element);
+        if (!object_config.is_array()) {
+            throw std::invalid_argument(
+                "RandomSelectionFunction requires an \"object\" array.");
         }
+
+        auto object_size = object_config.get_array_size();
+        std::vector<CO> parsed_objects;
+        parsed_objects.reserve(object_size);
+        for (decltype(object_size) idx = 0; idx < object_size; ++idx) {
+            auto element_config = object_config.get_config(idx);
+            if constexpr (is_shared_ptr<Object>::value) {
+                if (!element_config.is_object()) {
+                    throw std::invalid_argument(
+                        "RandomSelectionFunction \"object\" elements must be valid Function objects.");
+                }
+            }
+            auto element = CO::create(element_config, pm);
+            if constexpr (is_shared_ptr<Object>::value) {
+                if (!element.object) {
+                    throw std::invalid_argument(
+                        "RandomSelectionFunction \"object\" elements must be compatible Function objects.");
+                }
+            }
+            parsed_objects.push_back(std::move(element));
+        }
+
+        objects_ = std::move(parsed_objects);
     }
 
     void init(std::shared_ptr<Repository> repos) override
@@ -150,6 +171,10 @@ its configuration should be
     {
         if (objects_.empty()) {
             throw std::logic_error("RandomSelectionFunction has no objects.");
+        }
+        if (!BaseFunction::random_) {
+            throw std::logic_error(
+                "RandomSelectionFunction random generator is not initialized.");
         }
         auto index = BaseFunction::random_->uniform_index(objects_.size());
 

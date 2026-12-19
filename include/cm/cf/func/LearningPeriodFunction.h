@@ -115,7 +115,7 @@ The default value of learning period is 0 and mode is LearningPeriodMode::FixedP
 
 If @em SomeThing is the ::RealLearningPeriodFunction and
 has the following configuration:
-- object: ::RealConstantFunction of value 0.5
+- object: ::RealConstantFunction of object 0.5
 - learning_period: 50
 - mode: "fixed_period" (optional; defaults to "fixed_period"; also supports "sliding_window")
 .
@@ -126,7 +126,7 @@ its configuration should be
     "classname" : "RealLearningPeriodFunction",
     "object" : {
         "classname" : "RealConstantFunction",
-        "value" : 0.5
+        "object" : 0.5
     },
     "learning_period" : 50,
     "mode" : "fixed_period"
@@ -163,7 +163,15 @@ its configuration should be
         const unsigned int parsed_learning_period = config.get_uint_value("learning_period");
 
         auto object_config = config.get_config("object");
-        auto object = make_and_setup_type<BaseFunction>(object_config, pm);
+        if (!object_config.is_object()) {
+            throw std::invalid_argument(
+                "LearningPeriodFunction requires a valid \"object\" Function.");
+        }
+        auto object = make_and_setup_type<Function<Object>>(object_config, pm);
+        if (!object) {
+            throw std::invalid_argument(
+                "LearningPeriodFunction requires a compatible \"object\" Function.");
+        }
         object->set_function_name("object");
         if (parsed_mode == LearningPeriodMode::SlidingWindow &&
             object->memory_retention() == MemoryRetention::Rolling) {
@@ -175,7 +183,11 @@ its configuration should be
         object->set_generation_window_mode(
             parsed_mode == LearningPeriodMode::SlidingWindow && parsed_learning_period > 0);
 
-        auto generation = pm.make_type<BaseFunction>("IntegerVariableFunction");
+        auto generation = pm.make_type<Function<int>>("IntegerVariableFunction");
+        if (!generation) {
+            throw std::invalid_argument(
+                "LearningPeriodFunction requires registered \"IntegerVariableFunction\".");
+        }
         generation->set_function_name("generation");
 
         BaseFunction::functions_.clear();

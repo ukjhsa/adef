@@ -70,7 +70,7 @@ BaseFunction::BaseFunctionPtr BaseFunction::get_function(const std::string & nam
         functions_.begin(),
         functions_.end(),
         [&](const BaseFunctionPtr& target) {
-        if (target->function_name() == name) { return true; }
+        if (target && target->function_name() == name) { return true; }
         else { return false; }
     });
     if (it != functions_.end()) {

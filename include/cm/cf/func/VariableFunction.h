@@ -5,6 +5,8 @@
 #include <vector>
 #include <string>
 #include <any>
+#include <stdexcept>
+#include <utility>
 #include "Function.h"
 #include "cm/ControlledObject.h"
 #include "Configuration.h"
@@ -103,12 +105,26 @@ its configuration should be
         using CO = typename Function<T>::CO;
 
         auto object_config = config.get_config("object");
+        CO parsed_object{};
         if (object_config.is_null()) {
-            object_ = CO::create(Object());
+            parsed_object = CO::create(Object());
         }
         else {
-            object_ = CO::create(object_config, pm);
+            if constexpr (is_shared_ptr<Object>::value) {
+                if (!object_config.is_object()) {
+                    throw std::invalid_argument(
+                        "VariableFunction \"object\" must be a valid Function or null.");
+                }
+            }
+            parsed_object = CO::create(object_config, pm);
+            if constexpr (is_shared_ptr<Object>::value) {
+                if (!parsed_object.object) {
+                    throw std::invalid_argument(
+                        "VariableFunction \"object\" must be a compatible Function.");
+                }
+            }
         }
+        object_ = std::move(parsed_object);
     }
 
     void init(std::shared_ptr<Repository> repos) override

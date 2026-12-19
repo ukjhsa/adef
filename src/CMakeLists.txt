@@ -3,6 +3,9 @@
 # add source file
 set(func_src cm/cf/func/BaseFunction.cpp
              cm/cf/func/DepdFFunction.cpp
+             cm/cf/func/DifferentialCombinationFunction.cpp
+             cm/cf/func/ExtremumRatioFunction.cpp
+             cm/cf/func/FitnessGuidedFunction.cpp
              cm/cf/func/IsadeCrFunction.cpp
              cm/cf/func/IsadeFFunction.cpp
              cm/cf/func/JdeCrFunction.cpp

@@ -227,7 +227,7 @@ The object is deep copied.
     static ControlledObject<Object> create(const Object& object)
     {
         ControlledObject<Object> c;
-        c.object = object->clone();
+        if (object) { c.object = object->clone(); }
         return c;
     }
 /**

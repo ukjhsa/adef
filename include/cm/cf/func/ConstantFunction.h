@@ -5,6 +5,8 @@
 #include <vector>
 #include <string>
 #include <any>
+#include <stdexcept>
+#include <utility>
 #include "Function.h"
 #include "cm/ControlledObject.h"
 #include "Configuration.h"
@@ -90,7 +92,20 @@ its configuration should be
     void setup(const Configuration& config, const PrototypeManager& pm) override
     {
         auto object_config = config.get_config("object");
-        object_ = CO::create(object_config, pm);
+        if constexpr (is_shared_ptr<Object>::value) {
+            if (!object_config.is_object()) {
+                throw std::invalid_argument(
+                    "ConstantFunction requires a valid \"object\" Function.");
+            }
+        }
+        auto parsed_object = CO::create(object_config, pm);
+        if constexpr (is_shared_ptr<Object>::value) {
+            if (!parsed_object.object) {
+                throw std::invalid_argument(
+                    "ConstantFunction requires a compatible \"object\" Function.");
+            }
+        }
+        object_ = std::move(parsed_object);
     }
 
     void init(std::shared_ptr<Repository> repos) override
