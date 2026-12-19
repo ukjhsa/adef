@@ -934,7 +934,9 @@ bool test_system_statistics_min_and_max()
                          "ScriptedMax", adef::Problem::MAX, 100.0, max_run_idx, kPop,
                          std::vector<double>{ 100.0, 99.8, 90.0, 70.0 }));
 
-    auto make_exp_json = [](const std::string& prob_cls) {
+    auto make_exp_json = [](const std::string& prob_cls,
+                            std::size_t pop_size,
+                            unsigned int max_gen) {
         std::ostringstream oss;
         oss << R"({
             "classname": "Experiment",
@@ -944,7 +946,7 @@ bool test_system_statistics_min_and_max()
             "Repository": {
                 "classname": "Repository",
                 "algorithm_name": "DE",
-                "Evolution": { "classname": "Evolution", "max_generation": 4 },
+                "Evolution": { "classname": "Evolution", "max_generation": )" << max_gen << R"( },
                 "Problem": { "classname": ")" << prob_cls << R"(" },
                 "Statistics": { "classname": "Statistics", "success_error": 0.5, "item": [] },
                 "Parameters": { "classname": "Parameters" },
@@ -952,7 +954,7 @@ bool test_system_statistics_min_and_max()
                 "Evaluator": { "classname": "Evaluator" },
                 "Population": {
                     "classname": "Population",
-                    "population_size": 5,
+                    "population_size": )" << pop_size << R"(,
                     "Individual": { "classname": "Individual" }
                 },
                 "Reproduction": { "classname": "DEReproduction" },
@@ -1011,8 +1013,8 @@ bool test_system_statistics_min_and_max()
         "classname": "System",
         "name": ")" + prefix + R"(",
         "SystemStatistics": { "classname": "SystemStatistics" },
-        "Experiment": [)" + make_exp_json("ScriptedMinProb") + "," +
-        make_exp_json("ScriptedMaxProb") + R"(]
+        "Experiment": [)" + make_exp_json("ScriptedMinProb", kPop, kMaxGen) + "," +
+        make_exp_json("ScriptedMaxProb", kPop, kMaxGen) + R"(]
     })";
     auto sys_cfg = load_json_config(sys_json, "test_pk_sys.json");
     auto sys = adef::make_and_setup_type<adef::System>(sys_cfg, pm);
@@ -1082,7 +1084,6 @@ bool test_system_statistics_min_and_max()
         return false;
     }
 
-    (void)kMaxGen;
     return true;
 }
 
