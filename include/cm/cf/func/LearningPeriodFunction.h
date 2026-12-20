@@ -115,7 +115,7 @@ The default value of learning period is 0 and mode is LearningPeriodMode::FixedP
 
 If @em SomeThing is the ::RealLearningPeriodFunction and
 has the following configuration:
-- object: ::RealConstantFunction of value 0.5
+- object: ::RealConstantFunction of object 0.5
 - learning_period: 50
 - mode: "fixed_period" (optional; defaults to "fixed_period"; also supports "sliding_window")
 .
@@ -126,7 +126,7 @@ its configuration should be
     "classname" : "RealLearningPeriodFunction",
     "object" : {
         "classname" : "RealConstantFunction",
-        "value" : 0.5
+        "object" : 0.5
     },
     "learning_period" : 50,
     "mode" : "fixed_period"
@@ -160,11 +160,16 @@ its configuration should be
                 "Invalid LearningPeriodFunction \"mode\": expected \"fixed_period\" or \"sliding_window\".");
         }
 
-        const unsigned int parsed_learning_period = config.get_uint_value("learning_period");
+        const unsigned int parsed_learning_period = Function<T>::parse_required_uint(
+            config, "learning_period", "LearningPeriodFunction");
 
-        auto object_config = config.get_config("object");
-        auto object = make_and_setup_type<BaseFunction>(object_config, pm);
-        object->set_function_name("object");
+        auto object = Function<T>::parse_required_child(
+            config, pm, "object", "LearningPeriodFunction");
+        if (object->contains_learning_period_in_consolidate_chain()) {
+            throw std::invalid_argument(
+                "Invalid LearningPeriodFunction configuration: nested LearningPeriodFunction "
+                "sharing the same consolidate() chain is not supported.");
+        }
         if (parsed_mode == LearningPeriodMode::SlidingWindow &&
             object->memory_retention() == MemoryRetention::Rolling) {
             throw std::invalid_argument(
@@ -175,7 +180,11 @@ its configuration should be
         object->set_generation_window_mode(
             parsed_mode == LearningPeriodMode::SlidingWindow && parsed_learning_period > 0);
 
-        auto generation = pm.make_type<BaseFunction>("IntegerVariableFunction");
+        auto generation = pm.make_type<Function<int>>("IntegerVariableFunction");
+        if (!generation) {
+            throw std::invalid_argument(
+                "LearningPeriodFunction requires registered \"IntegerVariableFunction\".");
+        }
         generation->set_function_name("generation");
 
         BaseFunction::functions_.clear();
@@ -247,6 +256,37 @@ its configuration should be
                 object->set_active_generation(current_generation + 1);
             }
         }
+    }
+
+    bool is_learning_period_function() const noexcept override
+    {
+        return true;
+    }
+
+    MemoryRetention memory_retention() const noexcept override
+    {
+        return MemoryRetention::Reset;
+    }
+
+    void set_generation_window_mode(bool enabled) override
+    {
+        if (enabled) {
+            throw std::invalid_argument(
+                "Invalid LearningPeriodFunction configuration: LearningPeriodFunction manages "
+                "its own learning-period schedule and cannot be placed under generation-window mode.");
+        }
+    }
+
+    void reset_generation_window() override
+    {
+    }
+
+    void set_active_generation(int /*generation*/) override
+    {
+    }
+
+    void evict_before_generation(int /*min_generation*/) override
+    {
     }
 
     unsigned int number_of_parameters() const override

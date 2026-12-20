@@ -208,6 +208,8 @@ The object is deep copied.
         std::swap(object, temp.object);
         return *this;
     }
+    ControlledObject(ControlledObject&&) noexcept = default;
+    ControlledObject& operator=(ControlledObject&&) noexcept = default;
 /**
 @brief Create a ControlledObject from the configuration file.
 @param config The Configuration to configure the object.
@@ -227,7 +229,7 @@ The object is deep copied.
     static ControlledObject<Object> create(const Object& object)
     {
         ControlledObject<Object> c;
-        c.object = object->clone();
+        if (object) { c.object = object->clone(); }
         return c;
     }
 /**

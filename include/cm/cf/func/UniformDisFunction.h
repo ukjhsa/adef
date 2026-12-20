@@ -1,10 +1,13 @@
 #ifndef UNIFORM_DIS_FUNCTION_H
 #define UNIFORM_DIS_FUNCTION_H
 
+#include <cmath>
 #include <memory>
 #include <vector>
 #include <string>
 #include <random>
+#include <stdexcept>
+#include <type_traits>
 #include "Function.h"
 #include "Configuration.h"
 #include "PrototypeManager.h"
@@ -89,8 +92,8 @@ The default value of the lower bound is 0, upper bound is 1.
 
 If @em SomeThing is the ::RealUniformDisFunction and
 has the following configuration:
-- lower_bound: ::RealConstantFunction of value 0.0
-- upper_bound: ::RealConstantFunction of value 1.0
+- lower_bound: ::RealConstantFunction of object 0.0
+- upper_bound: ::RealConstantFunction of object 1.0
 .
 its configuration should be
 - JSON configuration
@@ -99,11 +102,11 @@ its configuration should be
     "classname" : "RealUniformDisFunction",
     "lower_bound" : {
         "classname" : "RealConstantFunction",
-        "value" : 0.0
+        "object" : 0.0
     },
     "upper_bound" : {
         "classname" : "RealConstantFunction",
-        "value" : 1.0
+        "object" : 1.0
     }
 }
 @endcode
@@ -111,14 +114,13 @@ its configuration should be
 */
     void setup(const Configuration& config, const PrototypeManager& pm) override
     {
-        auto lower_bound_config = config.get_config("lower_bound");
-        auto lower_bound = make_and_setup_type<BaseFunction>(lower_bound_config, pm);
-        lower_bound->set_function_name("lower_bound");
-        Function<T>::add_function(lower_bound);
+        auto lower_bound = Function<T>::parse_required_child(
+            config, pm, "lower_bound", "UniformDisFunction");
+        auto upper_bound = Function<T>::parse_required_child(
+            config, pm, "upper_bound", "UniformDisFunction");
 
-        auto upper_bound_config = config.get_config("upper_bound");
-        auto upper_bound = make_and_setup_type<BaseFunction>(upper_bound_config, pm);
-        upper_bound->set_function_name("upper_bound");
+        BaseFunction::functions_.clear();
+        Function<T>::add_function(lower_bound);
         Function<T>::add_function(upper_bound);
 
         lower_bound_ = 0;
@@ -127,18 +129,19 @@ its configuration should be
 
     Object generate() override
     {
+        if (!BaseFunction::random_) {
+            throw std::logic_error(
+                "UniformDisFunction random generator is not initialized.");
+        }
         return generate_impl<>();
     }
 
     void prepare() override
     {
-        auto lower_bound = Function<T>::get_function("lower_bound");
-        lower_bound->prepare();
-        lower_bound_ = lower_bound->generate();
-
-        auto upper_bound = Function<T>::get_function("upper_bound");
-        upper_bound->prepare();
-        upper_bound_ = upper_bound->generate();
+        lower_bound_ = Function<T>::prepare_and_generate_child(
+            "lower_bound", "UniformDisFunction");
+        upper_bound_ = Function<T>::prepare_and_generate_child(
+            "upper_bound", "UniformDisFunction");
     }
 
     unsigned int number_of_parameters() const override
@@ -159,15 +162,37 @@ private:
     U generate_impl(
         std::enable_if_t<std::is_integral<U>::value>* = nullptr)
     {
-        std::uniform_int_distribution<> uniform(lower_bound_, upper_bound_);
-        return BaseFunction::random_->generate(uniform);
+        if (lower_bound_ > upper_bound_) {
+            throw std::invalid_argument(
+                "UniformDisFunction requires lower_bound <= upper_bound.");
+        }
+        using DistInt = std::conditional_t<
+            std::is_same_v<U, short> || std::is_same_v<U, int> ||
+                std::is_same_v<U, long> || std::is_same_v<U, long long> ||
+                std::is_same_v<U, unsigned short> || std::is_same_v<U, unsigned int> ||
+                std::is_same_v<U, unsigned long> || std::is_same_v<U, unsigned long long>,
+            U,
+            std::conditional_t<std::is_signed_v<U>, int, unsigned int>>;
+        std::uniform_int_distribution<DistInt> uniform(
+            static_cast<DistInt>(lower_bound_), static_cast<DistInt>(upper_bound_));
+        return static_cast<U>(BaseFunction::random_->generate(uniform));
     }
 
     template<typename U = Object>
     U generate_impl(
         std::enable_if_t<std::is_floating_point<U>::value>* = nullptr)
     {
-        std::uniform_real_distribution<> uniform(lower_bound_, upper_bound_);
+        if (!std::isfinite(lower_bound_) ||
+            !std::isfinite(upper_bound_) ||
+            lower_bound_ > upper_bound_ ||
+            !std::isfinite(upper_bound_ - lower_bound_)) {
+            throw std::invalid_argument(
+                "UniformDisFunction requires finite bounds with lower_bound <= upper_bound and finite span.");
+        }
+        if (lower_bound_ == upper_bound_) {
+            return lower_bound_;
+        }
+        std::uniform_real_distribution<U> uniform(lower_bound_, upper_bound_);
         return BaseFunction::random_->generate(uniform);
     }
 

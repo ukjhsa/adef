@@ -1,25 +1,21 @@
 #include <memory>
-#include <vector>
-#include <string>
 #include <random>
+#include <stdexcept>
+#include <string>
 #include "cm/cf/func/JdeCrFunction.h"
 #include "Configuration.h"
 #include "PrototypeManager.h"
 #include "Random.h"
-#include "Individual.h"
 
 namespace adef {
 
-void JdeCrFunction::setup(const Configuration & config, const PrototypeManager & pm)
+void JdeCrFunction::setup(const Configuration& config, const PrototypeManager& pm)
 {
-    auto object_config = config.get_config("object");
-    auto object = make_and_setup_type<BaseFunction>(object_config, pm);
-    object->set_function_name("object");
-    add_function(object);
+    auto object = parse_required_child(config, pm, "object", "JdeCrFunction");
+    auto tau = parse_required_child(config, pm, "tau", "JdeCrFunction");
 
-    auto tau_config = config.get_config("tau");
-    auto tau = make_and_setup_type<BaseFunction>(tau_config, pm);
-    tau->set_function_name("tau");
+    functions_.clear();
+    add_function(object);
     add_function(tau);
 
     object_ = 0.9;
@@ -28,6 +24,10 @@ void JdeCrFunction::setup(const Configuration & config, const PrototypeManager &
 
 JdeCrFunction::Object JdeCrFunction::generate()
 {
+    if (!random_) {
+        throw std::logic_error("JdeCrFunction random generator is not initialized.");
+    }
+
     std::uniform_real_distribution<> uniform;
     if (random_->generate(uniform) < tau_) {
         return random_->generate(uniform);
@@ -39,13 +39,8 @@ JdeCrFunction::Object JdeCrFunction::generate()
 
 void JdeCrFunction::prepare()
 {
-    auto object = get_function("object");
-    object->prepare();
-    object_ = object->generate();
-
-    auto tau = get_function("tau");
-    tau->prepare();
-    tau_ = tau->generate();
+    object_ = prepare_and_generate_child("object", "JdeCrFunction");
+    tau_ = prepare_and_generate_child("tau", "JdeCrFunction");
 }
 
 unsigned int JdeCrFunction::number_of_parameters() const
@@ -54,4 +49,3 @@ unsigned int JdeCrFunction::number_of_parameters() const
 }
 
 }
-

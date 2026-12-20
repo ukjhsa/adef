@@ -40,12 +40,10 @@ Function has the following class:
     - UniformDisFunction
     - NormalDisFunction
     - CauchyDisFunction
-    - DepdFFunction
-    - IsadeFFunction
-    - IsadeCrFunction
-    - JdeFFunction
-    - JdeCrFunction
-    - SdeFFunction
+    - FitnessGuidedFunction (legacy aliases: IsadeFFunction, IsadeCrFunction)
+    - ProbabilisticSwitchFunction (legacy aliases: JdeFFunction, JdeCrFunction)
+    - ExtremumRatioFunction (legacy alias: DepdFFunction)
+    - DifferentialCombinationFunction (legacy alias: SdeFFunction)
 
 For graphical representation of class inheritance and collaboration,
 please see the documentation of each class.
@@ -79,8 +77,11 @@ please see the documentation of each class.
 
 #include "cf/func/CauchyDisFunction.h"
 #include "cf/func/ConstantFunction.h"
-#include "cf/func/Function.h"
 #include "cf/func/DepdFFunction.h"
+#include "cf/func/DifferentialCombinationFunction.h"
+#include "cf/func/ExtremumRatioFunction.h"
+#include "cf/func/FitnessGuidedFunction.h"
+#include "cf/func/Function.h"
 #include "cf/func/GatherInfoFunction.h"
 #include "cf/func/IsadeCrFunction.h"
 #include "cf/func/IsadeFFunction.h"
@@ -90,11 +91,11 @@ please see the documentation of each class.
 #include "cf/func/MedianFunction.h"
 #include "cf/func/MemoryRetention.h"
 #include "cf/func/NormalDisFunction.h"
+#include "cf/func/ProbabilisticSwitchFunction.h"
 #include "cf/func/RandomSelectionFunction.h"
 #include "cf/func/RouletteWheelSelectionFunction.h"
 #include "cf/func/ScoredFunction.h"
 #include "cf/func/SdeFFunction.h"
-#include "cf/func/RouletteWheelSelectionFunction.h"
 #include "cf/func/UniformDisFunction.h"
 #include "cf/func/VariableFunction.h"
 #include "cf/func/WeightedAverageFunction.h"

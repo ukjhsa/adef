@@ -1,7 +1,11 @@
 #ifndef FUNCTION_H
 #define FUNCTION_H
 
+#include <cmath>
+#include <limits>
 #include <memory>
+#include <stdexcept>
+#include <type_traits>
 #include <vector>
 #include <string>
 #include <any>
@@ -146,6 +150,159 @@ its configuration should be
     {
         auto func = BaseFunction::get_function(name);
         return std::dynamic_pointer_cast<Function<Object>>(func);
+    }
+
+protected:
+
+    template<typename ChildObject = Object>
+    static std::shared_ptr<Function<ChildObject>> parse_required_child(
+        const Configuration& config,
+        const PrototypeManager& pm,
+        const char* key,
+        const char* owner)
+    {
+        auto fn = parse_optional_child<ChildObject>(config, pm, key, owner);
+        if (!fn) {
+            throw std::invalid_argument(
+                std::string(owner) + " requires a \"" + key + "\" Function.");
+        }
+        return fn;
+    }
+
+    template<typename ChildObject = Object>
+    static std::shared_ptr<Function<ChildObject>> parse_optional_child(
+        const Configuration& config,
+        const PrototypeManager& pm,
+        const char* key,
+        const char* owner)
+    {
+        auto child_config = config.get_config(key);
+        if (child_config.is_null()) {
+            return nullptr;
+        }
+        auto fn = parse_prototype<Function<ChildObject>>(child_config, pm, key, owner);
+        fn->set_function_name(key);
+        return fn;
+    }
+
+    template<typename ChildObject = Object>
+    ChildObject prepare_and_generate_child(const char* key, const char* owner) const
+    {
+        auto fn = std::dynamic_pointer_cast<Function<ChildObject>>(
+            BaseFunction::get_function(key));
+        if (!fn) {
+            throw std::logic_error(
+                std::string(owner) + " is missing \"" + key + "\" Function.");
+        }
+        fn->prepare();
+        return fn->generate();
+    }
+
+    static unsigned int parse_required_uint(
+        const Configuration& config,
+        const char* key,
+        const char* owner)
+    {
+        static_assert(std::numeric_limits<unsigned int>::digits <=
+                          std::numeric_limits<double>::digits,
+                      "double must losslessly represent unsigned int range");
+        auto value_config = config.get_config(key);
+        if (!value_config.is_number_integer()) {
+            throw std::invalid_argument(
+                std::string(owner) + " requires a non-negative integer for \"" + key + "\".");
+        }
+        const double raw = value_config.get_double_value();
+        if (!std::isfinite(raw) ||
+            raw < 0.0 ||
+            raw > static_cast<double>(std::numeric_limits<unsigned int>::max())) {
+            throw std::invalid_argument(
+                std::string(owner) + " integer value for \"" + key +
+                "\" is out of unsigned int range.");
+        }
+        return value_config.get_uint_value();
+    }
+
+    static CO parse_controlled_object(const Configuration& value_config,
+                                      const PrototypeManager& pm,
+                                      const char* owner,
+                                      const char* field_desc)
+    {
+        if constexpr (is_shared_ptr<Object>::value) {
+            CO parsed;
+            parsed.object = parse_prototype<typename Object::element_type>(
+                value_config, pm, field_desc, owner);
+            return parsed;
+        }
+        else if constexpr (std::is_same_v<Object, bool>) {
+            if (!value_config.is_boolean()) {
+                throw std::invalid_argument(
+                    std::string(owner) + " requires a boolean value for " + field_desc + ".");
+            }
+            return CO::create(value_config, pm);
+        }
+        else if constexpr (std::is_integral_v<Object>) {
+            if (!value_config.is_number_integer()) {
+                throw std::invalid_argument(
+                    std::string(owner) + " requires an integer value for " + field_desc + ".");
+            }
+            const double raw = value_config.get_double_value();
+            if (!std::isfinite(raw) ||
+                raw < static_cast<double>(std::numeric_limits<Object>::min()) ||
+                raw > static_cast<double>(std::numeric_limits<Object>::max())) {
+                throw std::invalid_argument(
+                    std::string(owner) + " integer value for " + field_desc +
+                    " is out of representable range.");
+            }
+            return CO::create(value_config, pm);
+        }
+        else if constexpr (std::is_floating_point_v<Object>) {
+            if (!value_config.is_number()) {
+                throw std::invalid_argument(
+                    std::string(owner) + " requires a numeric value for " + field_desc + ".");
+            }
+            return CO::create(value_config, pm);
+        }
+        else {
+            return CO::create(value_config, pm);
+        }
+    }
+
+    template<typename Expected>
+    static std::shared_ptr<Expected> parse_prototype(
+        const Configuration& config,
+        const PrototypeManager& pm,
+        const char* field,
+        const char* owner)
+    {
+        if (!config.is_object()) {
+            throw std::invalid_argument(std::string(owner) + " requires an object for " + field + ".");
+        }
+        const auto name_config = config.get_config("classname");
+        const auto classname = name_config.is_string() ? name_config.get_string_value() : std::string{};
+        if (classname.empty()) {
+            throw std::invalid_argument(
+                std::string(owner) + " requires a non-empty classname for " + field + ".");
+        }
+
+        // Check the clone's type before calling any user-defined setup code.
+        std::shared_ptr<Expected> child;
+        try {
+            child = pm.make_type<Expected>(classname);
+        }
+        catch (const std::logic_error& ex) {
+            throw std::invalid_argument(std::string(owner) + " invalid " + field + ": " + ex.what());
+        }
+        if (!child) {
+            throw std::invalid_argument(
+                std::string(owner) + " incompatible classname for " + field + ": " + classname);
+        }
+        try {
+            child->setup(config, pm);
+        }
+        catch (const std::domain_error& ex) {
+            throw std::invalid_argument(std::string(owner) + " invalid " + field + ": " + ex.what());
+        }
+        return child;
     }
 
 private:

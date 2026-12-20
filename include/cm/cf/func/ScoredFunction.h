@@ -2,6 +2,7 @@
 #define SCORED_FUNCTION_H
 
 #include <memory>
+#include <utility>
 #include <vector>
 #include <string>
 #include "Function.h"
@@ -77,7 +78,10 @@ its configuration should be
                        const PrototypeManager& pm) override
     {
         auto scoring_function_config = config.get_config("scoring_function");
-        scoring_function_ = make_and_setup_type<ScoringFunction>(scoring_function_config, pm);
+        auto parsed_scoring_function =
+            Function<T>::template parse_prototype<ScoringFunction>(
+                scoring_function_config, pm, "\"scoring_function\"", "ScoredFunction");
+        scoring_function_ = std::move(parsed_scoring_function);
     }
 
     virtual void init(std::shared_ptr<Repository> repos) override

@@ -148,6 +148,9 @@ void register_type(PrototypeManager& pm)
     pm.register_type("IntegerControlConstantFunction", std::make_shared<IntegerControlConstantFunction>());
     pm.register_type("RealControlConstantFunction", std::make_shared<RealControlConstantFunction>());
     pm.register_type("DepdFFunction", std::make_shared<DepdFFunction>());
+    pm.register_type("DifferentialCombinationFunction", std::make_shared<DifferentialCombinationFunction>());
+    pm.register_type("ExtremumRatioFunction", std::make_shared<ExtremumRatioFunction>());
+    pm.register_type("FitnessGuidedFunction", std::make_shared<FitnessGuidedFunction>());
     pm.register_type("IsadeCrFunction", std::make_shared<IsadeCrFunction>());
     pm.register_type("IsadeFFunction", std::make_shared<IsadeFFunction>());
     pm.register_type("JdeCrFunction", std::make_shared<JdeCrFunction>());
@@ -159,6 +162,10 @@ void register_type(PrototypeManager& pm)
     pm.register_type("IntegerMedianFunction", std::make_shared<IntegerMedianFunction>());
     pm.register_type("RealMedianFunction", std::make_shared<RealMedianFunction>());
     pm.register_type("RealNormalDisFunction", std::make_shared<RealNormalDisFunction>());
+    pm.register_type("IntegerProbabilisticSwitchFunction", std::make_shared<IntegerProbabilisticSwitchFunction>());
+    pm.register_type("RealProbabilisticSwitchFunction", std::make_shared<RealProbabilisticSwitchFunction>());
+    pm.register_type("IntegerControlProbabilisticSwitchFunction", std::make_shared<IntegerControlProbabilisticSwitchFunction>());
+    pm.register_type("RealControlProbabilisticSwitchFunction", std::make_shared<RealControlProbabilisticSwitchFunction>());
     pm.register_type("IntegerRandomSelectionFunction", std::make_shared<IntegerRandomSelectionFunction>());
     pm.register_type("RealRandomSelectionFunction", std::make_shared<RealRandomSelectionFunction>());
     pm.register_type("IntegerControlRandomSelectionFunction", std::make_shared<IntegerControlRandomSelectionFunction>());

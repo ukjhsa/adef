@@ -822,11 +822,10 @@ You can see that `Function` has tree structures caused by the Composite pattern.
     - `NormalDisFunction`
     - `UniformDisFunction`
     - `LearningPeriodFunction`
-    - `DepdFFunction`
-    - `IsadeCrFunction`
-    - `IsadeFFunction`
-    - `JdeCrFunction`
-    - `JdeFFunction`
+    - `FitnessGuidedFunction` (backward-compatible legacy specializations: `IsadeFFunction`, `IsadeCrFunction`)
+    - `ProbabilisticSwitchFunction` (backward-compatible legacy classes: `JdeFFunction`, `JdeCrFunction`)
+    - `ExtremumRatioFunction` (backward-compatible legacy alias: `DepdFFunction`)
+    - `DifferentialCombinationFunction` (backward-compatible legacy specialization: `SdeFFunction`)
 - Leaf Component
     - `ConstantFunction`
     - `VariableFunction`
@@ -836,7 +835,6 @@ You can see that `Function` has tree structures caused by the Composite pattern.
     - `ScoredFunction`
         - `RouletteWheelSelectionFunction`
         - `WeightedAverageFunction`
-    - `SdeFFunction` (it is incomplete to changing component `rand` flexibly)
 
 ##### Diagram
 See the API documentation.
@@ -878,7 +876,8 @@ Learning-period modes (`LearningPeriodFunction`):
 - Optional JSON field `"mode"` selects the learning-period consolidation schedule and memory windowing behavior (invalid values fail fast with `std::invalid_argument` during `setup()`):
   - `"fixed_period"` (default when omitted or `null`): consolidates at the end of 1-indexed completed generations $G = LP, 2 \cdot LP, \dots$ ($G \ge 1 \text{ and } G \bmod LP == 0$) over outcomes recorded during the just-completed $LP$-generation block and clears period memory on each consolidation (unless the wrapped function opts into `"memory_retention": "rolling"`, see below) so generations $G + 1 \dots G + LP$ use the updated value (used by `SaDE_2005` and `SaNSDE`).
   - `"sliding_window"`: performs no consolidation during warm-up generations $1 \dots LP - 1$, then consolidates at the end of every completed generation $G \ge LP$ over outcomes strictly from the trailing $LP$ completed generations $[G - LP + 1, G]$ and advances the active recording generation to $G + 1$ so generation $G + 1$ uses the updated value (used by `SaDE_2009`).
-- In `"sliding_window"` mode, `LearningPeriodFunction` drives generation-age windowing on its wrapped memory-backed `Function` (`MedianFunction`, `WeightedAverageFunction`, or `RouletteWheelSelectionFunction`) through `BaseFunction`'s generation-window hooks (`set_generation_window_mode()`, `reset_generation_window()`, `set_active_generation()`, `evict_before_generation()`). Eviction is strictly by generation age ($LP$ generations)—not fixed scalar entry count—so empty generations still advance the window and expire older records. Because generation-age windowing conflicts with sample-count rolling retention, `"sliding_window"` cannot be combined with a wrapped function configured with `"memory_retention": "rolling"` (fails fast with `std::invalid_argument` during `setup()`).
+- In `"sliding_window"` mode, `LearningPeriodFunction` drives generation-age windowing on wrapped memory-backed `Function` leaves (`MedianFunction`, `WeightedAverageFunction`, or `RouletteWheelSelectionFunction`) through `BaseFunction`'s generation-window hooks (`set_generation_window_mode()`, `reset_generation_window()`, `set_active_generation()`, `evict_before_generation()`), which propagate recursively across intermediate composite `Function` subtrees (such as `NormalDisFunction`, `CauchyDisFunction`, or `ProbabilisticSwitchFunction`). Eviction is strictly by generation age ($LP$ generations)—not fixed scalar entry count—so empty generations still advance the window and expire older records. Because generation-age windowing conflicts with sample-count rolling retention, `"sliding_window"` cannot be combined with any wrapped child component configured with `"memory_retention": "rolling"` (fails fast with `std::invalid_argument` during `setup()`).
+- Nested `LearningPeriodFunction` instances sharing the same `consolidate()` chain (directly or through intermediate composite `Function` children, regardless of whether the outer mode is `"fixed_period"` or `"sliding_window"`) are rejected during `setup()` with `std::invalid_argument`. Function-valued candidates held as controlled objects (such as candidate distributions inside `RealControlRouletteWheelSelectionFunction` or `RealControlRandomSelectionFunction` updated independently by `IndirectControlMechanism`) remain supported and may each wrap their own `LearningPeriodFunction`.
 
 Post-consolidation memory retention (`MedianFunction`, `WeightedAverageFunction`, `RouletteWheelSelectionFunction`):
 - Optional JSON field `"memory_retention"` (also accessible via `set_memory_retention()` / `memory_retention()` using `MemoryRetention` in `cm/cf/func/MemoryRetention.h`) controls whether recorded sample buffers are cleared or retained across `consolidate()` calls on `MedianFunction` (`IntegerMedianFunction`, `RealMedianFunction`), `WeightedAverageFunction`, and `RouletteWheelSelectionFunction` (`Integer`, `Real`, `IntegerControl`, `RealControl`):
@@ -918,14 +917,82 @@ Probability floor (`RouletteWheelSelectionFunction`):
 - When omitted or `0.0`, strict zero-weight normalization is preserved (matching `SaNSDE` 2008).
 - When $\varepsilon > 0$, each candidate receives pre-normalization weight $\max(\text{raw score}_k, 0) + \varepsilon$ (with zero-trial candidates treated as $0.0 + \varepsilon = \varepsilon$, never `NaN`), preventing candidate starvation after zero-win periods (matching `SaDE` 2009). Negative or non-finite values fail fast with `std::invalid_argument`.
 
-Direction-aware `ISADE` functions (`IsadeFFunction`, `IsadeCrFunction`):
-- Both `IsadeFFunction` and `IsadeCrFunction` require exactly one best-fitness child input among:
-  - `"best"` (direction-agnostic; pair with `BestFitnessControlUpdate` to support both `Problem::MIN` and `Problem::MAX`).
-  - `"min"` (backward-compatible minimization-only input; pair with `MinFitnessControlUpdate`).
-  - `"max"` (maximization-only input; pair with `MaxFitnessControlUpdate`).
-- Omitting all three or configuring more than one fails fast with `std::invalid_argument` during `setup()` without mutating prior state.
-- During `init(repos)`, pairing `"min"` with `Problem::MAX` or `"max"` with `Problem::MIN` fails fast with `std::invalid_argument`.
-- For `Problem::MAX`, both functions compare `current > average` and scale by `(best - current) / (best - average)` (with the same overflow-safe half-scaling used for `MIN`), preserving exact negation duality with `Problem::MIN`.
+Generalized semantically named `Function` components (and backward-compatible legacy aliases):
+- **`FitnessGuidedFunction`** (consolidating `IsadeFFunction` and `IsadeCrFunction`):
+  - Adapts a real-valued parameter with probability `"tau"`: when `"current"` is strictly better than `"average"` (per `Problem::problem_type()`), returns $\text{lower\_bound} + (\text{object} - \text{lower\_bound}) \cdot \text{ratio}$ (with the same overflow-safe half-scaling and exact `MIN`/`MAX` negation duality); when `"average"` is better than or equal to `"current"`, draws uniformly from $[\text{lower\_bound}, \text{upper\_bound})$ (returning `lower_bound` if equal, and rejecting non-finite or inverted bounds with `std::invalid_argument`); otherwise retains `"object"`.
+  - Requires `"object"`, `"average"`, `"current"`, `"tau"`, and exactly one of `"best"` (direction-agnostic, pair with `BestFitnessControlUpdate`), `"min"` (`MIN`-only), or `"max"` (`MAX`-only). Optional `"lower_bound"` (default `0.0`) and `"upper_bound"` (default `1.0`) accept any real-valued `Function` or `null`.
+  - During `init(repos)`, pairing `"min"` with `Problem::MAX` or `"max"` with `Problem::MIN` fails fast with `std::invalid_argument`.
+  - Legacy `IsadeFFunction` (fixed `[0.1, 1.0]`) and `IsadeCrFunction` (fixed `[0.0, 1.0]`) remain 100% backward-compatible in both C++ and JSON.
+  - Example (ISADE $F$ with customizable bounds and direction-agnostic `"best"`):
+    ```json
+    {
+        "classname": "FitnessGuidedFunction",
+        "object": { "classname": "RealVariableFunction", "object": 0.5 },
+        "best": { "classname": "RealVariableFunction" },
+        "average": { "classname": "RealVariableFunction" },
+        "current": { "classname": "RealVariableFunction" },
+        "tau": { "classname": "RealConstantFunction", "object": 0.1 },
+        "lower_bound": { "classname": "RealConstantFunction", "object": 0.1 },
+        "upper_bound": { "classname": "RealConstantFunction", "object": 1.0 }
+    }
+    ```
+- **`ProbabilisticSwitchFunction<T>`** (generalizing `JdeFFunction` and `JdeCrFunction`):
+  - Registered under all four controlled-type aliases: `IntegerProbabilisticSwitchFunction`, `RealProbabilisticSwitchFunction`, `IntegerControlProbabilisticSwitchFunction`, and `RealControlProbabilisticSwitchFunction`.
+  - Composes `"object"` (`Function<Object>`, default/retained branch compatible with `BetterOffspringControlSelection` / `AllOffspringControlSelection`), `"candidate"` (`Function<Object>`, replacement branch), and `"probability"` (`Function<double>`, always real-valued regardless of `T`).
+  - `prepare()` refreshes the cached `probability` and starts a new preparation cycle. `generate()` rejects non-finite probabilities with `std::invalid_argument`, draws $r \sim \mathcal{U}[0, 1)$, and selects `candidate` when $r < \text{probability}$ or `object` otherwise. Each branch runs `prepare()` on its first selection in that cycle and `generate()` on every selection. This keeps stochastic parameters stable across `"resample"` attempts and prevents unused branches from consuming random draws.
+  - Generation-window updates propagate recursively through `object`, `candidate`, and `probability` subtrees (via `BaseFunction`), including unselected and composite branches. A wrapping `LearningPeriodFunction` in `"sliding_window"` mode rejects `"memory_retention": "rolling"` anywhere in those child subtrees.
+  - Legacy `JdeFFunction` (preserving its historical `lower_bound + u * upper_bound` span semantics) and `JdeCrFunction` remain 100% backward-compatible in both C++ and JSON.
+  - Example (jDE $F$ using true interval endpoints $[0.1, 1.0)$):
+    ```json
+    {
+        "classname": "RealProbabilisticSwitchFunction",
+        "object": { "classname": "RealVariableFunction", "object": 0.5 },
+        "candidate": {
+            "classname": "RealUniformDisFunction",
+            "lower_bound": { "classname": "RealConstantFunction", "object": 0.1 },
+            "upper_bound": { "classname": "RealConstantFunction", "object": 1.0 }
+        },
+        "probability": { "classname": "RealConstantFunction", "object": 0.1 }
+    }
+    ```
+- **`ExtremumRatioFunction`** (generalizing `DepdFFunction`):
+  - Computes $\max(\text{lower\_bound}, 1 - \min(|\min|, |\max|) / \max(|\min|, |\max|))$ (returning `lower_bound` when `min == max`, and $\max(\text{lower\_bound}, 0.0)$ when $|\min| = |\max|$).
+  - Requires `"min"` and `"max"`; optional `"lower_bound"` defaults to `0.0` when omitted or `null`. Legacy `DepdFFunction` remains 100% backward-compatible (requiring `"lower_bound"`).
+  - Example (DEPD $F$):
+    ```json
+    {
+        "classname": "ExtremumRatioFunction",
+        "min": { "classname": "RealVariableFunction" },
+        "max": { "classname": "RealVariableFunction" },
+        "lower_bound": { "classname": "RealConstantFunction", "object": 0.4 }
+    }
+    ```
+- **`DifferentialCombinationFunction`** (generalizing and fixing `SdeFFunction`):
+  - Computes $p_0 + \text{scale}() \cdot \sum_{j=0}^{(m-1)/2 - 1} (p_{2j+1} - p_{2j+2})$ for odd `number_of_parameters` $m \ge 3$ (failing fast with `std::invalid_argument` during `setup()` on `0`, `1`, even, negative, or non-integer values).
+  - Both `record` overloads accept the parameter vector when the name is empty or matches the function's own name, such as `"mean"` when nested in a normal distribution. A size mismatch throws `std::logic_error`. Other names route to the matching child (`"scale"` on `DifferentialCombinationFunction`, `"rand"` on legacy `SdeFFunction`), returning `false` if no child matches. When mounted under a parent slot with the same name as its own scaling child (for example, `DifferentialCombinationFunction` in `RealCauchyDisFunction`'s `"scale"` slot), `cauchy->record(params, "scale")` updates the differential function itself; to update the inner `"scale"` child directly from C++, address the child instance explicitly:
+    ```cpp
+    auto dc = cauchy->get_function("scale");
+    cauchy->record({0.4, 0.9, 0.1}, "scale");  // updates dc (outputs 0.8 when inner scale is 0.5)
+    dc->get_function("scale")->record({0.25}); // updates inner scale child to 0.25 (dc now outputs 0.6)
+    ```
+  - Legacy `SdeFFunction` remains 100% backward-compatible (retaining child name `"rand"`) while gaining odd-count validation and named `record(..., "rand")` forwarding.
+  - Example (SDE $F$):
+    ```json
+    {
+        "classname": "DifferentialCombinationFunction",
+        "scale": {
+            "classname": "RealNormalDisFunction",
+            "mean": { "classname": "RealConstantFunction", "object": 0.0 },
+            "stddev": { "classname": "RealConstantFunction", "object": 0.5 }
+        },
+        "number_of_parameters": 3
+    }
+    ```
+
+Hardened `setup()` validation across `Function` classes:
+- Required and optional child functions, function-valued controlled objects, and `"scoring_function"` on `ScoredFunction` subclasses (`RouletteWheelSelectionFunction`, `WeightedAverageFunction`) must specify a non-empty, registered `classname` compatible with the expected type. The parser checks compatibility before invoking the child's `setup()`. Optional children may be omitted or `null`.
+- `RandomSelectionFunction` and `RouletteWheelSelectionFunction` require a non-empty `object` array during `setup()` (while preserving the `std::logic_error` guard in `generate()` for default-constructed instances). The `bool` specializations of `ConstantFunction`, `VariableFunction`, `RandomSelectionFunction`, and `RouletteWheelSelectionFunction` accept JSON `true` and `false` and reject numeric substitutes.
+- `FitnessGuidedFunction`, `ProbabilisticSwitchFunction`, `ExtremumRatioFunction`, `DifferentialCombinationFunction`, their legacy counterparts (`IsadeFFunction`, `IsadeCrFunction`, `JdeFFunction`, `JdeCrFunction`, `DepdFFunction`, `SdeFFunction`), and existing composite/container/scored/memory functions (`NormalDisFunction`, `CauchyDisFunction`, `UniformDisFunction`, `RandomSelectionFunction`, `RouletteWheelSelectionFunction`, `WeightedAverageFunction`, `MedianFunction`, `GatherInfoFunction`, `ScoredFunction`, `LearningPeriodFunction`, `ConstantFunction`, `VariableFunction`) validate child/element types and numeric formats—including non-negative integer capacity/period fields (`score_size`, `object_size`, `storage_size`, `learning_period`) within `unsigned int` range while still permitting explicit `0`—fail-fast with `std::invalid_argument` (preserving prior valid state on failure) and atomically replace prior state on repeated `setup()` calls. `NormalDisFunction::generate()` (finite `mean` and `stddev >= 0`, returning `mean` directly when `stddev == 0`), `CauchyDisFunction::generate()` (finite `location` and `scale > 0`), `UniformDisFunction::generate()` (finite bounds/span with `lower_bound <= upper_bound`), and `FitnessGuidedFunction::generate()` (unconditional upfront finite bounds validation prior to RNG consumption) guard against invalid distribution parameters with `std::invalid_argument`.
 
 ##### Design issue
 What the use does `BaseFunction` have?

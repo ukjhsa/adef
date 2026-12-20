@@ -87,8 +87,10 @@ its configuration should be
     void setup(const Configuration& config, const PrototypeManager& pm) override
     {
         const auto parsed_retention = parse_memory_retention(config, "MedianFunction");
-        const auto parsed_initial_value = config.get_config("initial_value").get_value<Object>();
-        const unsigned int parsed_storage_size = config.get_uint_value("storage_size");
+        const Object parsed_initial_value = Function<T>::parse_controlled_object(
+            config.get_config("initial_value"), pm, "MedianFunction", "\"initial_value\"").object;
+        const unsigned int parsed_storage_size = Function<T>::parse_required_uint(
+            config, "storage_size", "MedianFunction");
         std::vector<Object> parsed_storage;
         parsed_storage.reserve(parsed_storage_size);
         GatherInfoFunction<T>::setup(config, pm);

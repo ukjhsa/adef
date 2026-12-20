@@ -5,6 +5,8 @@
 #include <vector>
 #include <string>
 #include <any>
+#include <stdexcept>
+#include <utility>
 #include "Function.h"
 #include "cm/ControlledObject.h"
 #include "Configuration.h"
@@ -103,12 +105,15 @@ its configuration should be
         using CO = typename Function<T>::CO;
 
         auto object_config = config.get_config("object");
+        CO parsed_object{};
         if (object_config.is_null()) {
-            object_ = CO::create(Object());
+            parsed_object = CO::create(Object());
         }
         else {
-            object_ = CO::create(object_config, pm);
+            parsed_object = Function<T>::parse_controlled_object(
+                object_config, pm, "VariableFunction", "\"object\"");
         }
+        object_ = std::move(parsed_object);
     }
 
     void init(std::shared_ptr<Repository> repos) override

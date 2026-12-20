@@ -95,47 +95,53 @@ Defaults to propagating recursively through child components in functions_.
 @brief Configure whether this function retains generation-tagged sliding-window
 memory across consolidate() calls instead of clearing memory on consolidate().
 
-Defaults to a no-op for functions without generation-window memory.
+Defaults to validating against memory_retention() and propagating to all child
+components in functions_.
 */
-    virtual void set_generation_window_mode(bool /*enabled*/)
-    {
-    }
+    virtual void set_generation_window_mode(bool enabled);
 /**
 @brief Return the configured post-consolidation sample memory retention policy.
 
-Defaults to MemoryRetention::Reset for functions without configurable sample
-memory retention.
+Defaults to MemoryRetention::Rolling if any child component in functions_ uses
+MemoryRetention::Rolling, or MemoryRetention::Reset otherwise.
 */
-    virtual MemoryRetention memory_retention() const noexcept
-    {
-        return MemoryRetention::Reset;
-    }
+    virtual MemoryRetention memory_retention() const noexcept;
 /**
 @brief Reset generation-window tracking and clear any retained windowed entries.
 
-Defaults to a no-op for functions without generation-window memory.
+Defaults to propagating reset_generation_window() to all child components in
+functions_.
 */
-    virtual void reset_generation_window()
-    {
-    }
+    virtual void reset_generation_window();
 /**
 @brief Set the 1-indexed generation stamped onto subsequent record() entries
 when generation-window mode is enabled.
 
-Defaults to a no-op for functions without generation-window memory.
+Defaults to propagating set_active_generation() to all child components in
+functions_.
 */
-    virtual void set_active_generation(int /*generation*/)
-    {
-    }
+    virtual void set_active_generation(int generation);
 /**
 @brief Evict all generation-tagged entries recorded before @a min_generation
 when generation-window mode is enabled.
 
-Defaults to a no-op for functions without generation-window memory.
+Defaults to propagating evict_before_generation() to all child components in
+functions_.
 */
-    virtual void evict_before_generation(int /*min_generation*/)
+    virtual void evict_before_generation(int min_generation);
+/**
+@brief Return whether this instance is a LearningPeriodFunction gating its own
+consolidate() schedule.
+*/
+    virtual bool is_learning_period_function() const noexcept
     {
+        return false;
     }
+/**
+@brief Return whether this instance or any child component in its consolidate()
+chain (functions_) is a LearningPeriodFunction.
+*/
+    bool contains_learning_period_in_consolidate_chain() const noexcept;
 /**
 @brief Return the number of parameters to be recorded.
 */

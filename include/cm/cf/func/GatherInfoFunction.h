@@ -69,7 +69,8 @@ its configuration should be
     virtual void setup(const Configuration& config,
                        const PrototypeManager& pm) override
     {
-        storage_size_ = config.get_uint_value("storage_size");
+        storage_size_ = Function<T>::parse_required_uint(
+            config, "storage_size", "GatherInfoFunction");
     }
 
 protected:

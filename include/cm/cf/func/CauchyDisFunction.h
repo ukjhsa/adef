@@ -1,10 +1,12 @@
 #ifndef CAUCHY_DIS_FUNCTION_H
 #define CAUCHY_DIS_FUNCTION_H
 
+#include <cmath>
 #include <memory>
 #include <vector>
 #include <string>
 #include <random>
+#include <stdexcept>
 #include "Function.h"
 #include "Configuration.h"
 #include "PrototypeManager.h"
@@ -86,8 +88,8 @@ The default value of location is 0, scale is 1.
 
 If @em SomeThing is the ::RealCauchyDisFunction and
 has the following configuration:
-- location: ::RealConstantFunction of value 0.0
-- scale: ::RealConstantFunction of value 1.0
+- location: ::RealConstantFunction of object 0.0
+- scale: ::RealConstantFunction of object 1.0
 .
 its configuration should be
 - JSON configuration
@@ -96,11 +98,11 @@ its configuration should be
     "classname" : "RealCauchyDisFunction",
     "location" : {
         "classname" : "RealConstantFunction",
-        "value" : 0.0
+        "object" : 0.0
     },
     "scale" : {
         "classname" : "RealConstantFunction",
-        "value" : 1.0
+        "object" : 1.0
     }
 }
 @endcode
@@ -108,14 +110,13 @@ its configuration should be
 */
     void setup(const Configuration& config, const PrototypeManager& pm) override
     {
-        auto location_config = config.get_config("location");
-        auto location = make_and_setup_type<BaseFunction>(location_config, pm);
-        location->set_function_name("location");
-        Function<T>::add_function(location);
+        auto location = Function<T>::parse_required_child(
+            config, pm, "location", "CauchyDisFunction");
+        auto scale = Function<T>::parse_required_child(
+            config, pm, "scale", "CauchyDisFunction");
 
-        auto scale_config = config.get_config("scale");
-        auto scale = make_and_setup_type<BaseFunction>(scale_config, pm);
-        scale->set_function_name("scale");
+        BaseFunction::functions_.clear();
+        Function<T>::add_function(location);
         Function<T>::add_function(scale);
 
         location_ = 0;
@@ -124,19 +125,22 @@ its configuration should be
 
     Object generate() override
     {
+        if (!BaseFunction::random_) {
+            throw std::logic_error(
+                "CauchyDisFunction random generator is not initialized.");
+        }
+        if (!std::isfinite(location_) || !std::isfinite(scale_) || scale_ <= Object{0}) {
+            throw std::invalid_argument(
+                "CauchyDisFunction requires finite location and finite positive scale.");
+        }
         std::cauchy_distribution<Object> cauchy(location_, scale_);
         return BaseFunction::random_->generate(cauchy);
     }
 
     void prepare() override
     {
-        auto location = Function<T>::get_function("location");
-        location->prepare();
-        location_ = location->generate();
-
-        auto scale = Function<T>::get_function("scale");
-        scale->prepare();
-        scale_ = scale->generate();
+        location_ = Function<T>::prepare_and_generate_child("location", "CauchyDisFunction");
+        scale_ = Function<T>::prepare_and_generate_child("scale", "CauchyDisFunction");
     }
 
     unsigned int number_of_parameters() const override

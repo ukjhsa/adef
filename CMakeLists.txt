@@ -234,4 +234,15 @@ if(BUILD_TESTING)
              COMMAND test_problem_kind
              WORKING_DIRECTORY $<TARGET_FILE_DIR:test_problem_kind>)
     set_tests_properties(test_problem_kind PROPERTIES TIMEOUT 120)
+
+    add_executable(test_generalized_functions
+                   test/test_generalized_functions.cpp)
+    target_link_libraries(test_generalized_functions PRIVATE adef::adef)
+    set_target_properties(test_generalized_functions PROPERTIES
+                          RUNTIME_OUTPUT_DIRECTORY ${PROJECT_BINARY_DIR}
+                          CXX_EXTENSIONS OFF)
+    add_test(NAME test_generalized_functions
+             COMMAND test_generalized_functions
+             WORKING_DIRECTORY $<TARGET_FILE_DIR:test_generalized_functions>)
+    set_tests_properties(test_generalized_functions PROPERTIES TIMEOUT 120)
 endif()
