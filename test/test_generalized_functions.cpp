@@ -1,6 +1,7 @@
 #include <any>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <cstdio>
 #include <fstream>
 #include <iostream>
@@ -857,6 +858,562 @@ bool test_switch_generation_window(const adef::PrototypeManager& pm)
         [&]() { lp->setup(rolling, pm); }, "Sliding windows must reject even unselected rolling children");
 }
 
+class SequenceRealFunction : public adef::RealFunction
+{
+public:
+    explicit SequenceRealFunction(std::vector<double> values) :
+        values_(std::move(values))
+    {
+    }
+
+    void setup(const adef::Configuration& /*config*/,
+               const adef::PrototypeManager& /*pm*/) override
+    {
+    }
+
+    Object generate() override
+    {
+        if (values_.empty()) {
+            return 0.0;
+        }
+        const double val = values_[cursor_ % values_.size()];
+        ++cursor_;
+        return val;
+    }
+
+    bool record(const std::vector<std::any>& /*params*/,
+                const std::string& /*name*/ = "") override
+    {
+        return true;
+    }
+
+    bool record(const std::vector<std::any>& /*params*/,
+                std::shared_ptr<const adef::Individual> /*parent*/,
+                std::shared_ptr<const adef::Individual> /*offspring*/,
+                const std::string& /*name*/ = "") override
+    {
+        return true;
+    }
+
+    unsigned int number_of_parameters() const override
+    {
+        return 0;
+    }
+
+private:
+    std::vector<double> values_;
+    std::size_t cursor_ = 0;
+
+    std::shared_ptr<adef::Prototype> clone_impl() const override
+    {
+        return std::make_shared<SequenceRealFunction>(*this);
+    }
+};
+
+bool test_composite_generation_window_and_nested_lp(adef::PrototypeManager pm)
+{
+    auto repos = std::make_shared<TestRepository>();
+    repos->set_random(std::make_shared<adef::Random>(42u));
+
+    // 2A. Recursive generation-window propagation and rolling-conflict detection across
+    //     LP -> Switch -> Median, LP -> Switch -> Normal -> Median, and LP -> Normal -> Median.
+    auto make_window_config = [](const std::string& variant, const std::string& retention_clause) {
+        const std::string median_json =
+            R"({ "classname": "RealMedianFunction", "initial_value": 0.0, "storage_size": 5)" +
+            retention_clause + " }";
+        if (variant == "switch_median") {
+            return R"({
+                "classname": "RealLearningPeriodFunction",
+                "learning_period": 2,
+                "mode": "sliding_window",
+                "object": {
+                    "classname": "RealProbabilisticSwitchFunction",
+                    "object": { "classname": "RealConstantFunction", "object": 1.0 },
+                    "candidate": )" + median_json + R"(,
+                    "probability": { "classname": "RealConstantFunction", "object": 1.0 }
+                }
+            })";
+        }
+        if (variant == "switch_normal_median") {
+            return R"({
+                "classname": "RealLearningPeriodFunction",
+                "learning_period": 2,
+                "mode": "sliding_window",
+                "object": {
+                    "classname": "RealProbabilisticSwitchFunction",
+                    "object": { "classname": "RealConstantFunction", "object": 1.0 },
+                    "candidate": {
+                        "classname": "RealNormalDisFunction",
+                        "mean": )" + median_json + R"(,
+                        "stddev": { "classname": "RealConstantFunction", "object": 0.0 }
+                    },
+                    "probability": { "classname": "RealConstantFunction", "object": 1.0 }
+                }
+            })";
+        }
+        return R"({
+            "classname": "RealLearningPeriodFunction",
+            "learning_period": 2,
+            "mode": "sliding_window",
+            "object": {
+                "classname": "RealNormalDisFunction",
+                "mean": )" + median_json + R"(,
+                "stddev": { "classname": "RealConstantFunction", "object": 0.0 }
+            }
+        })";
+    };
+
+    for (const std::string& variant :
+         { std::string("switch_median"),
+           std::string("switch_normal_median"),
+           std::string("normal_median") }) {
+        auto cfg = load_json_config(
+            make_window_config(variant, ""),
+            "test_gf_win_" + variant + ".json");
+        auto lp = adef::make_and_setup_type<adef::RealLearningPeriodFunction>(cfg, pm);
+        lp->init(repos);
+
+        adef::Function<double>::FunctionPtr median_leaf;
+        if (variant == "switch_median") {
+            median_leaf = lp->get_function("object")->get_function("candidate");
+        }
+        else if (variant == "switch_normal_median") {
+            median_leaf = lp->get_function("object")
+                              ->get_function("candidate")
+                              ->get_function("mean");
+        }
+        else {
+            median_leaf = lp->get_function("object")->get_function("mean");
+        }
+
+        const std::vector<double> inputs = { 10.0, 20.0, 30.0 };
+        const std::vector<double> expected_outputs = { 0.0, 15.0, 25.0 };
+        for (int gen = 1; gen <= 3; ++gen) {
+            median_leaf->record({ inputs[static_cast<std::size_t>(gen - 1)] });
+            lp->record({ gen }, "generation");
+            lp->consolidate();
+            lp->prepare();
+            const double out = lp->generate();
+            if (!require(approx_equal(out, expected_outputs[static_cast<std::size_t>(gen - 1)]),
+                         variant + " gen " + std::to_string(gen) + " expected " +
+                             std::to_string(expected_outputs[static_cast<std::size_t>(gen - 1)]) +
+                             ", got " + std::to_string(out))) {
+                return false;
+            }
+        }
+
+        // Resetting generation window on intermediate composite clears leaf windowed storage.
+        lp->get_function("object")->reset_generation_window();
+        median_leaf->record({ 99.0 });
+        lp->get_function("object")->consolidate();
+        lp->prepare();
+        if (!require(approx_equal(lp->generate(), 99.0),
+                     variant + " reset_generation_window must propagate through composite")) {
+            return false;
+        }
+
+        // Rolling retention anywhere in the wrapped subtree must be rejected in sliding_window mode.
+        auto rolling_cfg = load_json_config(
+            make_window_config(variant, R"(, "memory_retention": "rolling")"),
+            "test_gf_win_roll_" + variant + ".json");
+        if (!require_throws<std::invalid_argument>(
+                [&]() {
+                    (void)adef::make_and_setup_type<adef::RealLearningPeriodFunction>(
+                        rolling_cfg, pm);
+                },
+                variant + " with rolling leaf must throw std::invalid_argument")) {
+            return false;
+        }
+    }
+
+    // Fixed-period outer LP wrapping Normal -> rolling Median remains valid.
+    {
+        auto fixed_rolling_cfg = load_json_config(R"({
+            "classname": "RealLearningPeriodFunction",
+            "learning_period": 2,
+            "mode": "fixed_period",
+            "object": {
+                "classname": "RealNormalDisFunction",
+                "mean": {
+                    "classname": "RealMedianFunction",
+                    "initial_value": 0.0,
+                    "storage_size": 5,
+                    "memory_retention": "rolling"
+                },
+                "stddev": { "classname": "RealConstantFunction", "object": 0.0 }
+            }
+        })", "test_gf_fixed_norm_rolling.json");
+        auto fixed_lp = adef::make_and_setup_type<adef::RealLearningPeriodFunction>(
+            fixed_rolling_cfg, pm);
+        fixed_lp->init(repos);
+        fixed_lp->prepare();
+        if (!require(approx_equal(fixed_lp->generate(), 0.0),
+                     "Fixed-period LP wrapping composite rolling Median must succeed")) {
+            return false;
+        }
+    }
+
+    // 2B. Reject nested LearningPeriodFunction sharing the same consolidate() chain
+    //     (direct or across intermediate composites, fixed_period or sliding_window, and cross-type),
+    //     while preserving prior valid state on failed repeated setup().
+    {
+        auto valid_lp_cfg = load_json_config(R"({
+            "classname": "RealLearningPeriodFunction",
+            "learning_period": 3,
+            "mode": "sliding_window",
+            "object": {
+                "classname": "RealMedianFunction",
+                "initial_value": 4.25,
+                "storage_size": 4
+            }
+        })", "test_gf_nested_lp_base.json");
+        auto lp = adef::make_and_setup_type<adef::RealLearningPeriodFunction>(valid_lp_cfg, pm);
+
+        const std::vector<std::string> nested_real_configs = {
+            // Direct fixed -> fixed
+            R"({
+                "classname": "RealLearningPeriodFunction",
+                "learning_period": 2,
+                "mode": "fixed_period",
+                "object": {
+                    "classname": "RealLearningPeriodFunction",
+                    "learning_period": 3,
+                    "mode": "fixed_period",
+                    "object": { "classname": "RealMedianFunction", "initial_value": 0.0, "storage_size": 5 }
+                }
+            })",
+            // Direct fixed -> sliding
+            R"({
+                "classname": "RealLearningPeriodFunction",
+                "learning_period": 2,
+                "mode": "fixed_period",
+                "object": {
+                    "classname": "RealLearningPeriodFunction",
+                    "learning_period": 3,
+                    "mode": "sliding_window",
+                    "object": { "classname": "RealMedianFunction", "initial_value": 0.0, "storage_size": 5 }
+                }
+            })",
+            // Direct sliding -> fixed
+            R"({
+                "classname": "RealLearningPeriodFunction",
+                "learning_period": 3,
+                "mode": "sliding_window",
+                "object": {
+                    "classname": "RealLearningPeriodFunction",
+                    "learning_period": 2,
+                    "mode": "fixed_period",
+                    "object": { "classname": "RealMedianFunction", "initial_value": 0.0, "storage_size": 5 }
+                }
+            })",
+            // Direct sliding -> sliding
+            R"({
+                "classname": "RealLearningPeriodFunction",
+                "learning_period": 3,
+                "mode": "sliding_window",
+                "object": {
+                    "classname": "RealLearningPeriodFunction",
+                    "learning_period": 2,
+                    "mode": "sliding_window",
+                    "object": { "classname": "RealMedianFunction", "initial_value": 0.0, "storage_size": 5 }
+                }
+            })",
+            // Across NormalDisFunction
+            R"({
+                "classname": "RealLearningPeriodFunction",
+                "learning_period": 2,
+                "mode": "fixed_period",
+                "object": {
+                    "classname": "RealNormalDisFunction",
+                    "mean": {
+                        "classname": "RealLearningPeriodFunction",
+                        "learning_period": 2,
+                        "mode": "sliding_window",
+                        "object": { "classname": "RealMedianFunction", "initial_value": 0.0, "storage_size": 5 }
+                    },
+                    "stddev": { "classname": "RealConstantFunction", "object": 0.0 }
+                }
+            })",
+            // Across ProbabilisticSwitchFunction
+            R"({
+                "classname": "RealLearningPeriodFunction",
+                "learning_period": 2,
+                "mode": "sliding_window",
+                "object": {
+                    "classname": "RealProbabilisticSwitchFunction",
+                    "object": { "classname": "RealConstantFunction", "object": 1.0 },
+                    "candidate": {
+                        "classname": "RealLearningPeriodFunction",
+                        "learning_period": 2,
+                        "mode": "fixed_period",
+                        "object": { "classname": "RealMedianFunction", "initial_value": 0.0, "storage_size": 5 }
+                    },
+                    "probability": { "classname": "RealConstantFunction", "object": 0.5 }
+                }
+            })"
+        };
+
+        for (std::size_t idx = 0; idx < nested_real_configs.size(); ++idx) {
+            auto bad_cfg = load_json_config(
+                nested_real_configs[idx],
+                "test_gf_nested_lp_bad_" + std::to_string(idx) + ".json");
+            if (!require_throws<std::invalid_argument>(
+                    [&]() { lp->setup(bad_cfg, pm); },
+                    "Nested LearningPeriodFunction case #" + std::to_string(idx) +
+                        " must throw std::invalid_argument")) {
+                return false;
+            }
+            if (!require(lp->learning_period() == 3u &&
+                             lp->mode() == adef::LearningPeriodMode::SlidingWindow &&
+                             approx_equal(lp->generate(), 4.25),
+                         "Failed nested LearningPeriodFunction::setup must preserve prior state")) {
+                return false;
+            }
+        }
+
+        // Cross-type nesting: IntegerLearningPeriodFunction -> IntegerProbabilisticSwitchFunction
+        // whose real-valued "probability" child is a RealLearningPeriodFunction.
+        auto cross_type_cfg = load_json_config(R"({
+            "classname": "IntegerLearningPeriodFunction",
+            "learning_period": 2,
+            "mode": "fixed_period",
+            "object": {
+                "classname": "IntegerProbabilisticSwitchFunction",
+                "object": { "classname": "IntegerConstantFunction", "object": 1 },
+                "candidate": { "classname": "IntegerConstantFunction", "object": 2 },
+                "probability": {
+                    "classname": "RealLearningPeriodFunction",
+                    "learning_period": 2,
+                    "mode": "sliding_window",
+                    "object": { "classname": "RealMedianFunction", "initial_value": 0.5, "storage_size": 5 }
+                }
+            }
+        })", "test_gf_nested_lp_crosstype.json");
+        if (!require_throws<std::invalid_argument>(
+                [&]() {
+                    (void)adef::make_and_setup_type<adef::IntegerLearningPeriodFunction>(
+                        cross_type_cfg, pm);
+                },
+                "Cross-type nested LearningPeriodFunction on probability branch must throw")) {
+            return false;
+        }
+
+        // Programmatic guard on set_generation_window_mode(true), including atomic rollback
+        // across earlier sibling children when a later sibling contains LearningPeriodFunction.
+        if (!require_throws<std::invalid_argument>(
+                [&]() { lp->set_generation_window_mode(true); },
+                "LearningPeriodFunction::set_generation_window_mode(true) must throw")) {
+            return false;
+        }
+
+        auto mixed_switch_cfg = load_json_config(R"({
+            "classname": "RealProbabilisticSwitchFunction",
+            "object": {
+                "classname": "RealMedianFunction",
+                "initial_value": 0.0,
+                "storage_size": 5
+            },
+            "candidate": {
+                "classname": "RealLearningPeriodFunction",
+                "learning_period": 2,
+                "mode": "fixed_period",
+                "object": {
+                    "classname": "RealMedianFunction",
+                    "initial_value": 0.0,
+                    "storage_size": 5
+                }
+            },
+            "probability": { "classname": "RealConstantFunction", "object": 0.0 }
+        })", "test_gf_mixed_switch_atomicity.json");
+        auto mixed_switch = adef::make_and_setup_type<adef::RealProbabilisticSwitchFunction>(
+            mixed_switch_cfg, pm);
+        auto first_median = mixed_switch->get_function("object");
+        first_median->record({ 10.0 });
+        if (!require_throws<std::invalid_argument>(
+                [&]() { mixed_switch->set_generation_window_mode(true); },
+                "Composite set_generation_window_mode(true) with nested LP sibling must throw")) {
+            return false;
+        }
+        // First sibling must remain in non-window reset mode (retaining its buffered 10.0 sample
+        // for the current batch and resetting cleanly afterward).
+        first_median->consolidate();
+        if (!require(approx_equal(first_median->generate(), 10.0),
+                     "Failed set_generation_window_mode(true) must not wipe first sibling's buffer")) {
+            return false;
+        }
+        first_median->record({ 30.0 });
+        first_median->consolidate();
+        if (!require(approx_equal(first_median->generate(), 30.0),
+                     "Failed set_generation_window_mode(true) must leave first sibling in reset mode")) {
+            return false;
+        }
+
+        // Direct in-place consolidate-chain inspection is noexcept and handles non-nested
+        // composite children (e.g., NormalDisFunction with mean/stddev) and nested trees cleanly.
+        static_assert(
+            noexcept(std::declval<const adef::BaseFunction&>()
+                         .contains_learning_period_in_consolidate_chain()),
+            "BaseFunction::contains_learning_period_in_consolidate_chain must be noexcept");
+        auto lp_norm_cfg = load_json_config(R"({
+            "classname": "RealLearningPeriodFunction",
+            "learning_period": 2,
+            "mode": "fixed_period",
+            "object": {
+                "classname": "RealNormalDisFunction",
+                "mean": { "classname": "RealConstantFunction", "object": 0.0 },
+                "stddev": { "classname": "RealConstantFunction", "object": 1.0 }
+            }
+        })", "test_gf_lp_normal_ok.json");
+        auto lp_norm = adef::make_and_setup_type<adef::RealLearningPeriodFunction>(
+            lp_norm_cfg, pm);
+        auto inner_norm = lp_norm->get_function("object");
+        if (!require(inner_norm != nullptr &&
+                         !inner_norm->contains_learning_period_in_consolidate_chain() &&
+                         lp_norm->contains_learning_period_in_consolidate_chain() &&
+                         mixed_switch->contains_learning_period_in_consolidate_chain(),
+                     "contains_learning_period_in_consolidate_chain must accurately classify subtrees")) {
+            return false;
+        }
+    }
+
+    // 2C. Independently consolidated controlled-object candidates (roulette wheel & random selection)
+    //     remain permitted and advance their own sliding windows accurately under IndirectControlMechanism.
+    {
+        auto rs_lp_cfg = load_json_config(R"({
+            "classname": "RealControlLearningPeriodFunction",
+            "learning_period": 1,
+            "object": {
+                "classname": "RealControlRandomSelectionFunction",
+                "object": [
+                    {
+                        "classname": "RealLearningPeriodFunction",
+                        "learning_period": 2,
+                        "mode": "sliding_window",
+                        "object": { "classname": "RealMedianFunction", "initial_value": 0.0, "storage_size": 6 }
+                    }
+                ]
+            }
+        })", "test_gf_rs_candidate_lp.json");
+        auto rs_lp = adef::make_and_setup_type<adef::RealControlLearningPeriodFunction>(
+            rs_lp_cfg, pm);
+        if (!require(rs_lp != nullptr,
+                     "RandomSelectionFunction candidate with LearningPeriodFunction must remain allowed")) {
+            return false;
+        }
+
+        pm.register_type("ToggleProbFunction",
+                         std::make_shared<SequenceRealFunction>(std::vector<double>{ 0.0, 1.0 }));
+        pm.register_type("SampleFeedFunction",
+                         std::make_shared<SequenceRealFunction>(
+                             std::vector<double>{ 10.0, 20.0, 30.0, 40.0 }));
+
+        auto icm_cfg = load_json_config(R"({
+            "classname": "RealIndirectControlMechanism",
+            "ControlRange": { "classname": "RealControlRange", "lower_bound": 0.0, "upper_bound": 200.0 },
+            "ControlParameter": { "classname": "RealMultipleControlParameter", "number_of_objects": 2 },
+            "ControlSelection": { "classname": "RealBetterOffspringControlSelection" },
+            "ControlUpdate": [ { "classname": "GenerationControlUpdate" } ],
+            "ControlMechanism": {
+                "classname": "RealControlControlMechanism",
+                "ControlRange": { "classname": "RealControlControlRange" },
+                "ControlParameter": { "classname": "RealControlMultipleControlParameter", "number_of_objects": 2 },
+                "ControlFunction": {
+                    "classname": "SingleControlFunction",
+                    "Function": {
+                        "classname": "RealControlLearningPeriodFunction",
+                        "learning_period": 1,
+                        "object": {
+                            "classname": "RealControlRouletteWheelSelectionFunction",
+                            "scoring_function": { "classname": "SuccessScoringFunction" },
+                            "score_size": 10,
+                            "object": [
+                                {
+                                    "classname": "RealLearningPeriodFunction",
+                                    "learning_period": 2,
+                                    "mode": "sliding_window",
+                                    "object": {
+                                        "classname": "RealProbabilisticSwitchFunction",
+                                        "object": {
+                                            "classname": "RealMedianFunction",
+                                            "initial_value": 0.0,
+                                            "storage_size": 6
+                                        },
+                                        "candidate": { "classname": "SampleFeedFunction" },
+                                        "probability": { "classname": "ToggleProbFunction" }
+                                    }
+                                }
+                            ]
+                        }
+                    }
+                },
+                "ControlSelection": { "classname": "RealControlAllOffspringControlSelection" },
+                "ControlUpdate": [ { "classname": "GenerationControlUpdate" } ]
+            }
+        })", "test_gf_icm_candidate_lp.json");
+        auto icm = adef::make_and_setup_type<adef::RealIndirectControlMechanism>(icm_cfg, pm);
+
+        auto pop_cfg = load_json_config(
+            R"({"classname":"Population","population_size":2,"Individual":{"classname":"Individual"}})",
+            "test_gf_icm_pop.json");
+        auto pop = adef::make_and_setup_type<adef::Population>(pop_cfg, pm);
+        auto off = adef::make_and_setup_type<adef::Population>(pop_cfg, pm);
+        // Individual 0 loses (reads current median without recording), individual 1 wins (records sample).
+        pop->at(0)->set_fitness_value(10.0);
+        off->at(0)->set_fitness_value(20.0);
+        pop->at(1)->set_fitness_value(10.0);
+        off->at(1)->set_fitness_value(5.0);
+
+        auto icm_repos = std::make_shared<TestRepository>();
+        icm_repos->set_random(std::make_shared<adef::Random>(123u));
+        icm_repos->set_population(pop);
+        icm_repos->set_offspring(off);
+        icm->init(icm_repos);
+
+        const std::vector<double> samples = { 10.0, 20.0, 30.0, 40.0 };
+        const std::vector<double> expected_after_gen = { 0.0, 15.0, 25.0, 35.0 };
+        for (unsigned int gen = 1; gen <= 4; ++gen) {
+            icm_repos->parameters()->store("generation", gen);
+            icm->prepare_generation(icm_repos);
+
+            // Individual 0: ToggleProbFunction yields 0.0 -> reads Median ("object" branch)
+            icm_repos->parameters()->store("target_index", std::size_t{ 0 });
+            icm->prepare_individual(icm_repos);
+            const double before_val = icm->generate(icm_repos);
+            const double expected_before = (gen == 1) ? 0.0 : expected_after_gen[gen - 2];
+            if (!require(approx_equal(before_val, expected_before),
+                         "Roulette candidate LP(2, sliding_window) pre-consolidate gen " +
+                             std::to_string(gen) + " expected " + std::to_string(expected_before) +
+                             ", got " + std::to_string(before_val))) {
+                return false;
+            }
+            icm->select(icm_repos);
+
+            // Individual 1: ToggleProbFunction yields 1.0 -> draws SampleFeedFunction and records into Median
+            icm_repos->parameters()->store("target_index", std::size_t{ 1 });
+            icm->prepare_individual(icm_repos);
+            const double fed_val = icm->generate(icm_repos);
+            if (!require(approx_equal(fed_val, samples[gen - 1]),
+                         "Expected SampleFeedFunction draw " + std::to_string(samples[gen - 1]))) {
+                return false;
+            }
+            icm->select(icm_repos);
+
+            icm->consolidate(icm_repos);
+        }
+
+        // Start of generation 5: ToggleProbFunction yields 0.0 -> observes generation 4 consolidated 35.0.
+        icm->prepare_generation(icm_repos);
+        icm_repos->parameters()->store("target_index", std::size_t{ 0 });
+        icm->prepare_individual(icm_repos);
+        if (!require(approx_equal(icm->generate(icm_repos), 35.0),
+                     "Roulette candidate LP(2, sliding_window) after gen 4 expected 35.0")) {
+            return false;
+        }
+    }
+
+    return true;
+}
+
 bool test_probabilistic_switch_function(adef::PrototypeManager pm)
 {
     pm.register_type("SpyRealFunction", std::make_shared<SpyRealFunction>());
@@ -1674,6 +2231,95 @@ bool test_differential_combination_function(const adef::PrototypeManager& pm)
         }
     }
 
+    // Same-name parent/child slot routing ("scale" on DifferentialCombinationFunction,
+    // "rand" on legacy SdeFFunction) across both record() overloads.
+    {
+        auto cauchy_cfg = load_json_config(R"({
+            "classname": "RealCauchyDisFunction",
+            "location": { "classname": "RealConstantFunction", "object": 0.0 },
+            "scale": {
+                "classname": "DifferentialCombinationFunction",
+                "scale": { "classname": "RealVariableFunction", "object": 0.5 },
+                "number_of_parameters": 3
+            }
+        })", "test_gf_same_name_scale.json");
+        auto cauchy = adef::make_and_setup_type<adef::RealCauchyDisFunction>(cauchy_cfg, pm);
+        auto dc = cauchy->get_function("scale");
+        auto inner_scale = dc->get_function("scale");
+
+        if (!require(cauchy->record({ 0.4, 0.9, 0.1 }, "scale") &&
+                         approx_equal(dc->generate(), 0.8) &&
+                         approx_equal(inner_scale->generate(), 0.5),
+                     "Same-name record(params, 'scale') must update outer DifferentialCombinationFunction")) {
+            return false;
+        }
+        if (!require(cauchy->record({ 0.2, 0.9, 0.1 }, nullptr, nullptr, "scale") &&
+                         approx_equal(dc->generate(), 0.6) &&
+                         approx_equal(inner_scale->generate(), 0.5),
+                     "4-arg record(params, parent, offspring, 'scale') must also update outer dc")) {
+            return false;
+        }
+        cauchy->record({ 0.4, 0.9, 0.1 }, "scale");
+
+        // Direct named "scale" call on dc matches dc->function_name() ("scale") and fails size check.
+        if (!require_throws<std::logic_error>(
+                [&]() { (void)dc->record({ 0.25 }, "scale"); },
+                "2-arg dc->record({0.25}, 'scale') must target dc itself and throw std::logic_error") ||
+            !require_throws<std::logic_error>(
+                [&]() { (void)dc->record({ 0.25 }, nullptr, nullptr, "scale"); },
+                "4-arg dc->record({0.25}, ..., 'scale') must target dc itself and throw std::logic_error")) {
+            return false;
+        }
+
+        // Updating the inner "scale" child explicitly via get_function("scale").
+        if (!require(dc->get_function("scale")->record({ 0.25 }) &&
+                         approx_equal(inner_scale->generate(), 0.25) &&
+                         approx_equal(dc->generate(), 0.6),
+                     "Explicit dc->get_function('scale')->record({0.25}) must update inner scale to 0.25") ||
+            !require(dc->get_function("scale")->record({ 0.125 }, nullptr, nullptr) &&
+                         approx_equal(inner_scale->generate(), 0.125) &&
+                         approx_equal(dc->generate(), 0.5),
+                     "Explicit 4-arg record on inner scale child must update inner scale to 0.125")) {
+            return false;
+        }
+
+        // Legacy SdeFFunction mounted under a parent slot also named "rand".
+        auto sde_cfg = load_json_config(R"({
+            "classname": "SdeFFunction",
+            "rand": { "classname": "RealVariableFunction", "object": 0.5 },
+            "number_of_parameters": 3
+        })", "test_gf_same_name_rand.json");
+        auto sde = adef::make_and_setup_type<adef::SdeFFunction>(sde_cfg, pm);
+        sde->set_function_name("rand");
+        auto parent_holder = std::make_shared<adef::RealNormalDisFunction>();
+        parent_holder->add_function(adef::RealFunction::FunctionPtr(sde));
+
+        if (!require(parent_holder->record({ 0.4, 0.9, 0.1 }, "rand") &&
+                         approx_equal(sde->generate(), 0.8) &&
+                         approx_equal(sde->get_function("rand")->generate(), 0.5),
+                     "Same-name 2-arg record(..., 'rand') must update SdeFFunction itself") ||
+            !require(parent_holder->record({ 0.3, 0.9, 0.1 }, nullptr, nullptr, "rand") &&
+                         approx_equal(sde->generate(), 0.7),
+                     "Same-name 4-arg record(..., 'rand') must update SdeFFunction itself")) {
+            return false;
+        }
+        if (!require_throws<std::logic_error>(
+                [&]() { (void)sde->record({ 0.25 }, "rand"); },
+                "2-arg sde->record({0.25}, 'rand') when named 'rand' must throw std::logic_error") ||
+            !require_throws<std::logic_error>(
+                [&]() { (void)sde->record({ 0.25 }, nullptr, nullptr, "rand"); },
+                "4-arg sde->record({0.25}, ..., 'rand') when named 'rand' must throw std::logic_error")) {
+            return false;
+        }
+        if (!require(sde->get_function("rand")->record({ 0.25 }) &&
+                         approx_equal(sde->generate(), 0.5) &&
+                         sde->get_function("rand")->record({ 0.5 }, nullptr, nullptr) &&
+                         approx_equal(sde->generate(), 0.7),
+                     "Explicit sde->get_function('rand')->record(...) must update inner rand child")) {
+            return false;
+        }
+    }
+
     // 4b. Legacy SdeFFunction fixes: odd >= 3 validation, named record("rand"), end-to-end parity
     {
         auto sde_cfg = load_json_config(R"({
@@ -1828,7 +2474,7 @@ bool test_child_prototype_validation(adef::PrototypeManager pm)
                    "An incompatible prototype must never run setup");
 }
 
-bool test_boolean_controlled_objects(const adef::PrototypeManager& pm)
+bool test_boolean_controlled_objects(adef::PrototypeManager pm)
 {
     auto yes = load_json_config(R"({"object":true})", "test_gf_bool_true.json");
     auto no = load_json_config(R"({"object":false})", "test_gf_bool_false.json");
@@ -1843,10 +2489,43 @@ bool test_boolean_controlled_objects(const adef::PrototypeManager& pm)
     auto repos = std::make_shared<TestRepository>();
     repos->set_random(std::make_shared<adef::Random>(42u));
     selection.init(repos);
+
+    // UniformDisFunction instantiation over bool and narrow integral types (int8_t / uint8_t / char)
+    pm.register_type("BoolConstantFunction", std::make_shared<adef::ConstantFunction<bool>>());
+    auto bool_uni_cfg = load_json_config(R"({
+        "lower_bound": { "classname": "BoolConstantFunction", "object": false },
+        "upper_bound": { "classname": "BoolConstantFunction", "object": true }
+    })", "test_gf_bool_uni.json");
+    adef::UniformDisFunction<bool> bool_uni;
+    bool_uni.setup(bool_uni_cfg, pm);
+    bool_uni.init(repos);
+    bool_uni.prepare();
+    bool saw_false = false;
+    bool saw_true = false;
+    for (int i = 0; i < 32; ++i) {
+        const bool drawn = bool_uni.generate();
+        saw_false = saw_false || !drawn;
+        saw_true = saw_true || drawn;
+    }
+
+    adef::UniformDisFunction<std::int8_t> i8_uni;
+    adef::UniformDisFunction<std::uint8_t> u8_uni;
+    adef::UniformDisFunction<char> char_uni;
+    i8_uni.init(repos);
+    u8_uni.init(repos);
+    char_uni.init(repos);
+    const std::int8_t i8_val = i8_uni.generate();
+    const std::uint8_t u8_val = u8_uni.generate();
+    const char c_val = char_uni.generate();
+
     return require_throws<std::invalid_argument>(
                [&]() { constant.setup(numeric, pm); }, "Boolean objects must reject integers") &&
            require(constant.generate() && !variable.generate() && selection.generate(),
-                   "Boolean templates must preserve JSON true and false");
+                   "Boolean templates must preserve JSON true and false") &&
+           require(saw_false && saw_true,
+                   "UniformDisFunction<bool> over [false, true] must sample both false and true") &&
+           require(i8_val >= 0 && i8_val <= 1 && u8_val <= 1u && c_val >= 0 && c_val <= 1,
+                   "UniformDisFunction over narrow integral types must sample within [0, 1]");
 }
 
 bool test_legacy_function_setup_hardening(const adef::PrototypeManager& pm)
@@ -2113,7 +2792,8 @@ bool test_legacy_function_setup_hardening(const adef::PrototypeManager& pm)
         }
     }
 
-    // 5e. LearningPeriodFunction: fail-fast on incompatible object type while preserving prior state
+    // 5e. LearningPeriodFunction & MedianFunction: fail-fast on incompatible object type
+    //     or invalid integer period/capacity formats while preserving prior state and explicit 0
     {
         auto lp_ok = load_json_config(R"({
             "classname": "RealLearningPeriodFunction",
@@ -2133,6 +2813,88 @@ bool test_legacy_function_setup_hardening(const adef::PrototypeManager& pm)
         }
         if (!require(approx_equal(lp->generate(), 0.6),
                      "Failed LearningPeriodFunction::setup must preserve prior state")) {
+            return false;
+        }
+
+        for (const std::string& bad_lp : { "0.5", "0.0", "-1", "4294967296", "\"5\"", "true", "null" }) {
+            auto bad_lp_cfg = load_json_config(
+                R"({
+                    "classname": "RealLearningPeriodFunction",
+                    "learning_period": )" + bad_lp + R"(,
+                    "object": { "classname": "RealConstantFunction", "object": 0.9 }
+                })",
+                "test_gf_lp_bad_num.json");
+            if (!require_throws<std::invalid_argument>(
+                    [&]() { lp->setup(bad_lp_cfg, pm); },
+                    "RealLearningPeriodFunction invalid learning_period " + bad_lp +
+                        " must throw std::invalid_argument") ||
+                !require(lp->learning_period() == 5u && approx_equal(lp->generate(), 0.6),
+                         "Failed LearningPeriodFunction::setup must preserve prior period and object")) {
+                return false;
+            }
+        }
+
+        auto lp_zero_cfg = load_json_config(R"({
+            "classname": "RealLearningPeriodFunction",
+            "learning_period": 0,
+            "object": { "classname": "RealConstantFunction", "object": 0.25 }
+        })", "test_gf_lp_zero.json");
+        lp->setup(lp_zero_cfg, pm);
+        if (!require(lp->learning_period() == 0u && approx_equal(lp->generate(), 0.25),
+                     "Explicit integer learning_period=0 must remain permitted")) {
+            return false;
+        }
+
+        auto med_ok = load_json_config(R"({
+            "classname": "IntegerMedianFunction",
+            "storage_size": 4,
+            "initial_value": 12
+        })", "test_gf_med_ok.json");
+        auto med = adef::make_and_setup_type<adef::IntegerMedianFunction>(med_ok, pm);
+        for (const std::string& bad_sz : { "0.5", "-1", "4294967296", "\"4\"", "true", "null" }) {
+            auto bad_med_sz = load_json_config(
+                R"({
+                    "classname": "IntegerMedianFunction",
+                    "storage_size": )" + bad_sz + R"(,
+                    "initial_value": 99
+                })",
+                "test_gf_med_bad_sz.json");
+            if (!require_throws<std::invalid_argument>(
+                    [&]() { med->setup(bad_med_sz, pm); },
+                    "IntegerMedianFunction invalid storage_size " + bad_sz +
+                        " must throw std::invalid_argument") ||
+                !require(med->number_of_parameters() == 4u && med->generate() == 12,
+                         "Failed MedianFunction::setup must preserve prior storage_size and value")) {
+                return false;
+            }
+        }
+        for (const std::string& bad_init : { "1.5", "2147483648", "\"12\"", "true", "null" }) {
+            auto bad_med_init = load_json_config(
+                R"({
+                    "classname": "IntegerMedianFunction",
+                    "storage_size": 2,
+                    "initial_value": )" + bad_init + R"(
+                })",
+                "test_gf_med_bad_init.json");
+            if (!require_throws<std::invalid_argument>(
+                    [&]() { med->setup(bad_med_init, pm); },
+                    "IntegerMedianFunction invalid initial_value " + bad_init +
+                        " must throw std::invalid_argument") ||
+                !require(med->number_of_parameters() == 4u && med->generate() == 12,
+                         "Failed MedianFunction::setup must preserve prior state on bad initial_value")) {
+                return false;
+            }
+        }
+        auto med_zero = load_json_config(R"({
+            "classname": "IntegerMedianFunction",
+            "storage_size": 0,
+            "initial_value": 7
+        })", "test_gf_med_zero.json");
+        med->setup(med_zero, pm);
+        med->record({ 99 });
+        med->consolidate();
+        if (!require(med->number_of_parameters() == 0u && med->generate() == 7,
+                     "Explicit integer storage_size=0 must remain a safe no-op")) {
             return false;
         }
     }
@@ -2286,6 +3048,7 @@ int main()
     ok = test_probabilistic_switch_function(pm) && ok;
     ok = test_switch_stochastic_parameters(pm) && ok;
     ok = test_switch_generation_window(pm) && ok;
+    ok = test_composite_generation_window_and_nested_lp(pm) && ok;
     ok = test_extremum_ratio_function(pm) && ok;
     ok = test_differential_combination_function(pm) && ok;
     ok = test_legacy_function_setup_hardening(pm) && ok;

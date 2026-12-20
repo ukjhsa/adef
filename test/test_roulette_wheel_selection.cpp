@@ -23,6 +23,8 @@
 #include "cm/cf/func/NormalDisFunction.h"
 #include "cm/cf/func/CauchyDisFunction.h"
 #include "cm/cf/func/RouletteWheelSelectionFunction.h"
+#include "cm/cf/func/WeightedAverageFunction.h"
+#include "cm/cf/func/sf/SuccessScoringFunction.h"
 
 namespace {
 
@@ -34,6 +36,109 @@ bool require(bool condition, const std::string& message)
     }
     return true;
 }
+
+template<typename ExceptionType, typename Callable>
+bool require_throws(Callable&& fn, const std::string& message)
+{
+    try {
+        fn();
+    }
+    catch (const ExceptionType&) {
+        return true;
+    }
+    catch (const std::exception& ex) {
+        std::cerr << "FAIL: " << message << " (unexpected exception: "
+                  << ex.what() << ")" << std::endl;
+        return false;
+    }
+    catch (...) {
+        std::cerr << "FAIL: " << message << " (unknown exception)" << std::endl;
+        return false;
+    }
+    std::cerr << "FAIL: " << message << " (no exception thrown)" << std::endl;
+    return false;
+}
+
+template<typename ValueType>
+class CountingTypedFunction : public adef::Function<ValueType>
+{
+public:
+    using Object = typename adef::Function<ValueType>::Object;
+
+    explicit CountingTypedFunction(std::shared_ptr<int> setup_counter,
+                                   Object value = Object{}) :
+        setup_counter_(std::move(setup_counter)),
+        value_(value)
+    {
+    }
+
+    void setup(const adef::Configuration& /*config*/,
+               const adef::PrototypeManager& /*pm*/) override
+    {
+        if (setup_counter_) {
+            ++(*setup_counter_);
+        }
+    }
+
+    Object generate() override
+    {
+        return value_;
+    }
+
+    bool record(const std::vector<std::any>& /*params*/,
+                const std::string& /*name*/ = "") override
+    {
+        return true;
+    }
+
+    bool record(const std::vector<std::any>& /*params*/,
+                std::shared_ptr<const adef::Individual> /*parent*/,
+                std::shared_ptr<const adef::Individual> /*offspring*/,
+                const std::string& /*name*/ = "") override
+    {
+        return true;
+    }
+
+    unsigned int number_of_parameters() const override
+    {
+        return 0;
+    }
+
+private:
+    std::shared_ptr<int> setup_counter_;
+    Object value_;
+
+    std::shared_ptr<adef::Prototype> clone_impl() const override
+    {
+        return std::make_shared<CountingTypedFunction>(*this);
+    }
+};
+
+class CountingSuccessScoringFunction : public adef::SuccessScoringFunction
+{
+public:
+    explicit CountingSuccessScoringFunction(std::shared_ptr<int> call_counter) :
+        call_counter_(std::move(call_counter))
+    {
+    }
+
+    Score calculate_score(std::shared_ptr<const adef::Individual> parent,
+                          std::shared_ptr<const adef::Individual> offspring) const override
+    {
+        if (call_counter_) {
+            ++(*call_counter_);
+        }
+        return adef::SuccessScoringFunction::calculate_score(parent, offspring);
+    }
+
+private:
+    std::shared_ptr<int> call_counter_;
+
+    std::shared_ptr<adef::Prototype> clone_impl() const override
+    {
+        return std::make_shared<CountingSuccessScoringFunction>(*this);
+    }
+};
 
 class TempFileGuard
 {
@@ -203,45 +308,31 @@ bool test_empty_container_throws(const adef::PrototypeManager& pm)
         return false;
     }
 
-    // Explicitly configured with empty "object": []
+    // Missing, non-array, or empty "object" must fail fast in setup() with std::invalid_argument
     const std::vector<std::string> classnames = {
         "IntegerRouletteWheelSelectionFunction",
         "RealRouletteWheelSelectionFunction",
         "IntegerControlRouletteWheelSelectionFunction",
         "RealControlRouletteWheelSelectionFunction"
     };
+    const std::vector<std::string> bad_object_clauses = {
+        "",
+        R"(,"object":null)",
+        R"(,"object":123)",
+        R"(,"object":{})",
+        R"(,"object":[])"
+    };
     for (const auto& cls : classnames) {
-        auto cfg = load_json_config(
-            R"({"classname":")" + cls +
-                R"(","scoring_function":{"classname":"SuccessScoringFunction"},"score_size":10,"object":[])" +
-                "}",
-            "test_rws_empty_" + cls + ".json");
-        auto base = adef::make_and_setup_type<adef::BaseFunction>(cfg, pm);
-        if (cls == "IntegerRouletteWheelSelectionFunction") {
-            auto fn = std::dynamic_pointer_cast<adef::IntegerRouletteWheelSelectionFunction>(base);
-            if (!require(fn != nullptr, "failed cast for " + cls) ||
-                !expect_empty_generate_throws(fn, "configured empty " + cls)) {
-                return false;
-            }
-        }
-        else if (cls == "RealRouletteWheelSelectionFunction") {
-            auto fn = std::dynamic_pointer_cast<adef::RealRouletteWheelSelectionFunction>(base);
-            if (!require(fn != nullptr, "failed cast for " + cls) ||
-                !expect_empty_generate_throws(fn, "configured empty " + cls)) {
-                return false;
-            }
-        }
-        else if (cls == "IntegerControlRouletteWheelSelectionFunction") {
-            auto fn = std::dynamic_pointer_cast<adef::IntegerControlRouletteWheelSelectionFunction>(base);
-            if (!require(fn != nullptr, "failed cast for " + cls) ||
-                !expect_empty_generate_throws(fn, "configured empty " + cls)) {
-                return false;
-            }
-        }
-        else {
-            auto fn = std::dynamic_pointer_cast<adef::RealControlRouletteWheelSelectionFunction>(base);
-            if (!require(fn != nullptr, "failed cast for " + cls) ||
-                !expect_empty_generate_throws(fn, "configured empty " + cls)) {
+        for (std::size_t idx = 0; idx < bad_object_clauses.size(); ++idx) {
+            auto cfg = load_json_config(
+                R"({"classname":")" + cls +
+                    R"(","scoring_function":{"classname":"SuccessScoringFunction"},"score_size":10)" +
+                    bad_object_clauses[idx] + "}",
+                "test_rws_empty_" + cls + "_" + std::to_string(idx) + ".json");
+            if (!require_throws<std::invalid_argument>(
+                    [&]() { (void)adef::make_and_setup_type<adef::BaseFunction>(cfg, pm); },
+                    cls + " invalid/empty object clause #" + std::to_string(idx) +
+                        " must throw std::invalid_argument during setup()")) {
                 return false;
             }
         }
@@ -1182,6 +1273,432 @@ bool test_determinism_and_clone_isolation(const adef::PrototypeManager& pm)
     return true;
 }
 
+// ============================================================================
+// 8. Setup-time candidate & scoring_function validation and state preservation
+// ============================================================================
+bool test_candidate_and_scoring_function_validation(adef::PrototypeManager pm)
+{
+    auto real_setup_count = std::make_shared<int>(0);
+    auto int_setup_count = std::make_shared<int>(0);
+    pm.register_type("CountingRealFunction",
+                     std::make_shared<CountingTypedFunction<double>>(real_setup_count, 1.5));
+    pm.register_type("CountingIntegerFunction",
+                     std::make_shared<CountingTypedFunction<int>>(int_setup_count, 9));
+
+    // 8a. IntegerControlRouletteWheelSelectionFunction rejects incompatible real candidates
+    //     before invoking child setup() and preserves prior valid candidates on failure.
+    {
+        auto ok_cfg = load_json_config(R"({
+            "classname": "IntegerControlRouletteWheelSelectionFunction",
+            "scoring_function": { "classname": "SuccessScoringFunction" },
+            "score_size": 5,
+            "object": [
+                { "classname": "IntegerConstantFunction", "object": 7 }
+            ]
+        })", "test_rws_ic_ok.json");
+        auto fn = adef::make_and_setup_type<adef::IntegerControlRouletteWheelSelectionFunction>(
+            ok_cfg, pm);
+        fn->init(make_repos(31u));
+
+        const std::vector<std::string> bad_candidates = {
+            R"({"classname":"CountingRealFunction"})",
+            R"({})",
+            R"({"classname":""})",
+            R"({"classname":123})",
+            R"({"classname":"UnregisteredCandidateFunction"})",
+            R"(42)"
+        };
+        for (std::size_t i = 0; i < bad_candidates.size(); ++i) {
+            auto bad_cfg = load_json_config(
+                R"({
+                    "classname": "IntegerControlRouletteWheelSelectionFunction",
+                    "scoring_function": { "classname": "SuccessScoringFunction" },
+                    "score_size": 5,
+                    "object": [)" + bad_candidates[i] + R"(]
+                })",
+                "test_rws_ic_bad_" + std::to_string(i) + ".json");
+            if (!require_throws<std::invalid_argument>(
+                    [&]() { fn->setup(bad_cfg, pm); },
+                    "IntegerControlRouletteWheelSelectionFunction bad candidate #" +
+                        std::to_string(i) + " must throw std::invalid_argument")) {
+                return false;
+            }
+        }
+        if (!require(*real_setup_count == 0,
+                     "Incompatible real candidate must never execute setup()")) {
+            return false;
+        }
+        auto picked = fn->generate();
+        if (!require(picked != nullptr && picked->generate() == 7,
+                     "Failed IntegerControlRouletteWheelSelectionFunction::setup must preserve prior candidates")) {
+            return false;
+        }
+    }
+
+    // 8b. RealControlRouletteWheelSelectionFunction rejects incompatible integer candidates
+    //     before invoking child setup() and preserves prior valid candidates on failure.
+    {
+        auto ok_cfg = load_json_config(R"({
+            "classname": "RealControlRouletteWheelSelectionFunction",
+            "scoring_function": { "classname": "SuccessScoringFunction" },
+            "score_size": 5,
+            "object": [
+                { "classname": "RealConstantFunction", "object": 3.5 }
+            ]
+        })", "test_rws_rc_ok.json");
+        auto fn = adef::make_and_setup_type<adef::RealControlRouletteWheelSelectionFunction>(
+            ok_cfg, pm);
+        fn->init(make_repos(32u));
+
+        auto bad_cfg = load_json_config(R"({
+            "classname": "RealControlRouletteWheelSelectionFunction",
+            "scoring_function": { "classname": "SuccessScoringFunction" },
+            "score_size": 5,
+            "object": [
+                { "classname": "CountingIntegerFunction" }
+            ]
+        })", "test_rws_rc_bad.json");
+        if (!require_throws<std::invalid_argument>(
+                [&]() { fn->setup(bad_cfg, pm); },
+                "RealControlRouletteWheelSelectionFunction incompatible integer candidate must throw") ||
+            !require(*int_setup_count == 0,
+                     "Incompatible integer candidate must never execute setup()")) {
+            return false;
+        }
+        auto picked = fn->generate();
+        if (!require(picked != nullptr && picked->generate() == 3.5,
+                     "Failed RealControlRouletteWheelSelectionFunction::setup must preserve prior candidates")) {
+            return false;
+        }
+
+        auto empty_cfg = load_json_config(R"({
+            "classname": "RealControlRouletteWheelSelectionFunction",
+            "scoring_function": { "classname": "SuccessScoringFunction" },
+            "score_size": 5,
+            "object": []
+        })", "test_rws_rc_empty.json");
+        if (!require_throws<std::invalid_argument>(
+                [&]() { fn->setup(empty_cfg, pm); },
+                "Repeated setup with empty object array must throw std::invalid_argument") ||
+            !require(fn->generate() != nullptr && fn->generate()->generate() == 3.5,
+                     "Repeated setup with empty object array must preserve prior candidates")) {
+            return false;
+        }
+    }
+
+    // 8c. ScoredFunction ("scoring_function") validation across RouletteWheelSelectionFunction
+    //     and WeightedAverageFunction: zero child setup calls and state preservation on failure.
+    {
+        auto rws_ok = load_json_config(R"({
+            "classname": "RealRouletteWheelSelectionFunction",
+            "scoring_function": { "classname": "SuccessScoringFunction" },
+            "score_size": 5,
+            "object": [0.25, 0.75]
+        })", "test_rws_sf_ok.json");
+        auto rws = adef::make_and_setup_type<adef::RealRouletteWheelSelectionFunction>(rws_ok, pm);
+        rws->init(make_repos(41u));
+        rws->record({ 0.75 }, make_individual(10.0), make_individual(2.0));
+        rws->consolidate();
+
+        auto waf_ok = load_json_config(R"({
+            "classname": "WeightedAverageFunction",
+            "scoring_function": { "classname": "ImprovedPercentageScoringFunction" },
+            "object_size": 5,
+            "initial_value": 0.5
+        })", "test_waf_sf_ok.json");
+        auto waf = adef::make_and_setup_type<adef::WeightedAverageFunction>(waf_ok, pm);
+        waf->record({ 0.25 }, make_individual(10.0), make_individual(5.0));
+        waf->consolidate();
+        if (!require(std::abs(waf->generate() - 0.25) < 1e-12,
+                     "WeightedAverageFunction pre-failure value expected 0.25")) {
+            return false;
+        }
+
+        const std::vector<std::string> bad_scoring = {
+            R"({"classname":"CountingRealFunction"})",
+            R"({})",
+            R"({"classname":""})",
+            R"({"classname":"UnregisteredScoringFunction"})",
+            R"(null)",
+            R"(123)"
+        };
+        for (std::size_t i = 0; i < bad_scoring.size(); ++i) {
+            auto rws_bad = load_json_config(
+                R"({
+                    "classname": "RealRouletteWheelSelectionFunction",
+                    "scoring_function": )" + bad_scoring[i] + R"(,
+                    "score_size": 5,
+                    "object": [0.1]
+                })",
+                "test_rws_sf_bad_" + std::to_string(i) + ".json");
+            auto waf_bad = load_json_config(
+                R"({
+                    "classname": "WeightedAverageFunction",
+                    "scoring_function": )" + bad_scoring[i] + R"(,
+                    "object_size": 5,
+                    "initial_value": 0.9
+                })",
+                "test_waf_sf_bad_" + std::to_string(i) + ".json");
+            if (!require_throws<std::invalid_argument>(
+                    [&]() { rws->setup(rws_bad, pm); },
+                    "RouletteWheelSelectionFunction invalid scoring_function #" +
+                        std::to_string(i) + " must throw std::invalid_argument") ||
+                !require_throws<std::invalid_argument>(
+                    [&]() { waf->setup(waf_bad, pm); },
+                    "WeightedAverageFunction invalid scoring_function #" +
+                        std::to_string(i) + " must throw std::invalid_argument")) {
+                return false;
+            }
+        }
+        if (!require(*real_setup_count == 0,
+                     "Incompatible scoring_function prototype must never execute setup()")) {
+            return false;
+        }
+
+        // Prior scoring_function and consolidated values must remain intact and usable.
+        if (!require(rws->generate() == 0.75 && std::abs(waf->generate() - 0.25) < 1e-12,
+                     "Failed scoring_function setup must preserve prior consolidated values")) {
+            return false;
+        }
+        rws->record({ 0.25 }, make_individual(10.0), make_individual(1.0));
+        rws->consolidate();
+        waf->record({ 0.8 }, make_individual(10.0), make_individual(2.0));
+        waf->consolidate();
+        if (!require(rws->generate() == 0.25 && std::abs(waf->generate() - 0.8) < 1e-12,
+                     "Preserved scoring_function must remain valid for subsequent scoring")) {
+            return false;
+        }
+    }
+
+    // 8d. Scalar candidate validation: integer truncation/overflow, real type check, and bool check.
+    {
+        auto irws_ok = load_json_config(R"({
+            "classname": "IntegerRouletteWheelSelectionFunction",
+            "scoring_function": { "classname": "SuccessScoringFunction" },
+            "score_size": 5,
+            "object": [11]
+        })", "test_irws_scalar_ok.json");
+        auto irws = adef::make_and_setup_type<adef::IntegerRouletteWheelSelectionFunction>(irws_ok, pm);
+        irws->init(make_repos(51u));
+
+        for (const std::string& bad_int : { "1.5", "2147483648", "-2147483649", "\"1\"", "true", "null" }) {
+            auto bad_cfg = load_json_config(
+                R"({
+                    "classname": "IntegerRouletteWheelSelectionFunction",
+                    "scoring_function": { "classname": "SuccessScoringFunction" },
+                    "score_size": 5,
+                    "object": [)" + bad_int + R"(]
+                })",
+                "test_irws_scalar_bad.json");
+            if (!require_throws<std::invalid_argument>(
+                    [&]() { irws->setup(bad_cfg, pm); },
+                    "IntegerRouletteWheelSelectionFunction must reject " + bad_int) ||
+                !require(irws->generate() == 11,
+                         "Failed IntegerRouletteWheelSelectionFunction::setup must preserve 11")) {
+                return false;
+            }
+        }
+
+        auto rrws_ok = load_json_config(R"({
+            "classname": "RealRouletteWheelSelectionFunction",
+            "scoring_function": { "classname": "SuccessScoringFunction" },
+            "score_size": 5,
+            "object": [2.5]
+        })", "test_rrws_scalar_ok.json");
+        auto rrws = adef::make_and_setup_type<adef::RealRouletteWheelSelectionFunction>(rrws_ok, pm);
+        rrws->init(make_repos(52u));
+        for (const std::string& bad_real : { "\"1.5\"", "true", "null", "{}" }) {
+            auto bad_cfg = load_json_config(
+                R"({
+                    "classname": "RealRouletteWheelSelectionFunction",
+                    "scoring_function": { "classname": "SuccessScoringFunction" },
+                    "score_size": 5,
+                    "object": [)" + bad_real + R"(]
+                })",
+                "test_rrws_scalar_bad.json");
+            if (!require_throws<std::invalid_argument>(
+                    [&]() { rrws->setup(bad_cfg, pm); },
+                    "RealRouletteWheelSelectionFunction must reject " + bad_real) ||
+                !require(rrws->generate() == 2.5,
+                         "Failed RealRouletteWheelSelectionFunction::setup must preserve 2.5")) {
+                return false;
+            }
+        }
+
+        adef::RouletteWheelSelectionFunction<bool> brws;
+        auto brws_ok = load_json_config(R"({
+            "scoring_function": { "classname": "SuccessScoringFunction" },
+            "score_size": 5,
+            "object": [true]
+        })", "test_brws_ok.json");
+        auto brws_bad = load_json_config(R"({
+            "scoring_function": { "classname": "SuccessScoringFunction" },
+            "score_size": 5,
+            "object": [1]
+        })", "test_brws_bad.json");
+        brws.setup(brws_ok, pm);
+        brws.init(make_repos(53u));
+        if (!require(brws.generate() == true,
+                     "RouletteWheelSelectionFunction<bool> must accept JSON true") ||
+            !require_throws<std::invalid_argument>(
+                [&]() { brws.setup(brws_bad, pm); },
+                "RouletteWheelSelectionFunction<bool> must reject integer 1") ||
+            !require(brws.generate() == true,
+                     "Failed RouletteWheelSelectionFunction<bool>::setup must preserve true")) {
+            return false;
+        }
+    }
+
+    // 8e. Capacity & numeric format validation ("score_size", "object_size", "initial_value"):
+    //     reject fractional, negative, out-of-range, and non-numeric values with
+    //     std::invalid_argument while preserving prior state and explicit integer 0 behavior.
+    {
+        auto score_calls = std::make_shared<int>(0);
+        pm.register_type("CountingSuccessScoringFunction",
+                         std::make_shared<CountingSuccessScoringFunction>(score_calls));
+
+        auto rws_five_cfg = load_json_config(R"({
+            "classname": "RealRouletteWheelSelectionFunction",
+            "scoring_function": { "classname": "CountingSuccessScoringFunction" },
+            "score_size": 5,
+            "object": [0.25, 0.75]
+        })", "test_rws_cap_five.json");
+        auto rws = adef::make_and_setup_type<adef::RealRouletteWheelSelectionFunction>(
+            rws_five_cfg, pm);
+        rws->init(make_repos(61u));
+        if (!require(rws->record({ 0.75 }, make_individual(10.0), make_individual(2.0)),
+                     "RouletteWheelSelectionFunction record() with score_size=5 must return true") ||
+            !require(*score_calls == 1,
+                     "RouletteWheelSelectionFunction with score_size=5 must invoke scoring_function")) {
+            return false;
+        }
+        rws->consolidate();
+        if (!require(rws->generate() == 0.75,
+                     "RouletteWheelSelectionFunction with score_size=5 must record score for 0.75")) {
+            return false;
+        }
+
+        auto waf_five_cfg = load_json_config(R"({
+            "classname": "WeightedAverageFunction",
+            "scoring_function": { "classname": "ImprovedPercentageScoringFunction" },
+            "object_size": 5,
+            "initial_value": 0.5
+        })", "test_waf_cap_five.json");
+        auto waf = adef::make_and_setup_type<adef::WeightedAverageFunction>(waf_five_cfg, pm);
+        if (!require(waf->record({ 0.25 }, make_individual(10.0), make_individual(5.0)),
+                     "WeightedAverageFunction record() with object_size=5 must return true")) {
+            return false;
+        }
+        waf->consolidate();
+        if (!require(std::abs(waf->generate() - 0.25) < 1e-12,
+                     "WeightedAverageFunction with object_size=5 must update to 0.25")) {
+            return false;
+        }
+
+        const std::vector<std::string> bad_capacities = {
+            "0.5", "0.0", "5.0", "-1", "4294967296", "\"5\"", "true", "null", "[]"
+        };
+        for (std::size_t i = 0; i < bad_capacities.size(); ++i) {
+            auto bad_rws_cfg = load_json_config(
+                R"({
+                    "classname": "RealRouletteWheelSelectionFunction",
+                    "scoring_function": { "classname": "SuccessScoringFunction" },
+                    "score_size": )" + bad_capacities[i] + R"(,
+                    "object": [0.25, 0.75]
+                })",
+                "test_rws_cap_bad_" + std::to_string(i) + ".json");
+            auto bad_waf_cfg = load_json_config(
+                R"({
+                    "classname": "WeightedAverageFunction",
+                    "scoring_function": { "classname": "ImprovedPercentageScoringFunction" },
+                    "object_size": )" + bad_capacities[i] + R"(,
+                    "initial_value": 0.5
+                })",
+                "test_waf_cap_bad_" + std::to_string(i) + ".json");
+            if (!require_throws<std::invalid_argument>(
+                    [&]() { rws->setup(bad_rws_cfg, pm); },
+                    "RouletteWheelSelectionFunction invalid score_size " + bad_capacities[i] +
+                        " must throw std::invalid_argument") ||
+                !require_throws<std::invalid_argument>(
+                    [&]() { waf->setup(bad_waf_cfg, pm); },
+                    "WeightedAverageFunction invalid object_size " + bad_capacities[i] +
+                        " must throw std::invalid_argument")) {
+                return false;
+            }
+        }
+
+        for (const std::string& bad_init : { "\"0.5\"", "true", "null", "{}" }) {
+            auto bad_waf_init = load_json_config(
+                R"({
+                    "classname": "WeightedAverageFunction",
+                    "scoring_function": { "classname": "ImprovedPercentageScoringFunction" },
+                    "object_size": 5,
+                    "initial_value": )" + bad_init + R"(
+                })",
+                "test_waf_init_bad.json");
+            if (!require_throws<std::invalid_argument>(
+                    [&]() { waf->setup(bad_waf_init, pm); },
+                    "WeightedAverageFunction invalid initial_value " + bad_init +
+                        " must throw std::invalid_argument")) {
+                return false;
+            }
+        }
+
+        // Prior state must remain preserved and usable after failed repeated setup().
+        if (!require(rws->generate() == 0.75 && std::abs(waf->generate() - 0.25) < 1e-12,
+                     "Failed capacity/initial_value setup must preserve prior consolidated values")) {
+            return false;
+        }
+        if (!require(rws->record({ 0.25 }, make_individual(10.0), make_individual(1.0)) &&
+                         *score_calls == 2,
+                     "Preserved RouletteWheelSelectionFunction must keep active score_size=5")) {
+            return false;
+        }
+        rws->consolidate();
+        waf->record({ 0.9 }, make_individual(10.0), make_individual(1.0));
+        waf->consolidate();
+        if (!require(rws->generate() == 0.25 && std::abs(waf->generate() - 0.9) < 1e-12,
+                     "Preserved functions must continue scoring normally after failed setup()")) {
+            return false;
+        }
+
+        // Explicit integer capacity 0 remains permitted as a documented no-op.
+        *score_calls = 0;
+        auto rws_zero_cfg = load_json_config(R"({
+            "classname": "RealRouletteWheelSelectionFunction",
+            "scoring_function": { "classname": "CountingSuccessScoringFunction" },
+            "score_size": 0,
+            "object": [0.25, 0.75]
+        })", "test_rws_cap_zero.json");
+        rws->setup(rws_zero_cfg, pm);
+        rws->init(make_repos(62u));
+        if (!require(rws->record({ 0.75 }, make_individual(10.0), make_individual(2.0)) &&
+                         *score_calls == 0,
+                     "Explicit integer score_size=0 must return true without calling scoring_function")) {
+            return false;
+        }
+
+        auto waf_zero_cfg = load_json_config(R"({
+            "classname": "WeightedAverageFunction",
+            "scoring_function": { "classname": "ImprovedPercentageScoringFunction" },
+            "object_size": 0,
+            "initial_value": 0.5
+        })", "test_waf_cap_zero.json");
+        waf->setup(waf_zero_cfg, pm);
+        if (!require(waf->record({ 0.25 }, make_individual(10.0), make_individual(5.0)),
+                     "Explicit integer object_size=0 record() must return true")) {
+            return false;
+        }
+        waf->consolidate();
+        if (!require(std::abs(waf->generate() - 0.5) < 1e-12,
+                     "Explicit integer object_size=0 must preserve initial_value 0.5")) {
+            return false;
+        }
+    }
+
+    return true;
+}
+
 } // namespace
 
 int main()
@@ -1208,6 +1725,9 @@ int main()
         return 1;
     }
     if (!test_determinism_and_clone_isolation(pm)) {
+        return 1;
+    }
+    if (!test_candidate_and_scoring_function_validation(pm)) {
         return 1;
     }
 

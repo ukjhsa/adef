@@ -7,6 +7,7 @@
 #include <string>
 #include <random>
 #include <stdexcept>
+#include <type_traits>
 #include "Function.h"
 #include "Configuration.h"
 #include "PrototypeManager.h"
@@ -165,8 +166,16 @@ private:
             throw std::invalid_argument(
                 "UniformDisFunction requires lower_bound <= upper_bound.");
         }
-        std::uniform_int_distribution<U> uniform(lower_bound_, upper_bound_);
-        return BaseFunction::random_->generate(uniform);
+        using DistInt = std::conditional_t<
+            std::is_same_v<U, short> || std::is_same_v<U, int> ||
+                std::is_same_v<U, long> || std::is_same_v<U, long long> ||
+                std::is_same_v<U, unsigned short> || std::is_same_v<U, unsigned int> ||
+                std::is_same_v<U, unsigned long> || std::is_same_v<U, unsigned long long>,
+            U,
+            std::conditional_t<std::is_signed_v<U>, int, unsigned int>>;
+        std::uniform_int_distribution<DistInt> uniform(
+            static_cast<DistInt>(lower_bound_), static_cast<DistInt>(upper_bound_));
+        return static_cast<U>(BaseFunction::random_->generate(uniform));
     }
 
     template<typename U = Object>

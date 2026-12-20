@@ -72,8 +72,10 @@ void update_weighted_average_from_entries(WeightedAverageFunction::Object& weigh
 void WeightedAverageFunction::setup(const Configuration & config, const PrototypeManager & pm)
 {
     const auto parsed_retention = parse_memory_retention(config, "WeightedAverageFunction");
-    const unsigned int parsed_object_size = config.get_uint_value("object_size");
-    const Object parsed_initial_value = config.get_double_value("initial_value");
+    const unsigned int parsed_object_size =
+        Function<T>::parse_required_uint(config, "object_size", "WeightedAverageFunction");
+    const Object parsed_initial_value = Function<T>::parse_controlled_object(
+        config.get_config("initial_value"), pm, "WeightedAverageFunction", "\"initial_value\"").object;
     std::vector<ValuedObject> parsed_objects;
     parsed_objects.reserve(parsed_object_size);
     ScoredFunction<T>::setup(config, pm);
@@ -115,6 +117,10 @@ bool WeightedAverageFunction::record(const std::vector<std::any>& params, std::s
 {
     if (object_size_ == 0) {
         return true;
+    }
+    if (!scoring_function_) {
+        throw std::logic_error(
+            "WeightedAverageFunction is missing \"scoring_function\".");
     }
 
     ValuedObject entry;

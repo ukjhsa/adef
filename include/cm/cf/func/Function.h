@@ -198,6 +198,30 @@ protected:
         return fn->generate();
     }
 
+    static unsigned int parse_required_uint(
+        const Configuration& config,
+        const char* key,
+        const char* owner)
+    {
+        static_assert(std::numeric_limits<unsigned int>::digits <=
+                          std::numeric_limits<double>::digits,
+                      "double must losslessly represent unsigned int range");
+        auto value_config = config.get_config(key);
+        if (!value_config.is_number_integer()) {
+            throw std::invalid_argument(
+                std::string(owner) + " requires a non-negative integer for \"" + key + "\".");
+        }
+        const double raw = value_config.get_double_value();
+        if (!std::isfinite(raw) ||
+            raw < 0.0 ||
+            raw > static_cast<double>(std::numeric_limits<unsigned int>::max())) {
+            throw std::invalid_argument(
+                std::string(owner) + " integer value for \"" + key +
+                "\" is out of unsigned int range.");
+        }
+        return value_config.get_uint_value();
+    }
+
     static CO parse_controlled_object(const Configuration& value_config,
                                       const PrototypeManager& pm,
                                       const char* owner,
@@ -243,8 +267,6 @@ protected:
         }
     }
 
-private:
-
     template<typename Expected>
     static std::shared_ptr<Expected> parse_prototype(
         const Configuration& config,
@@ -282,6 +304,8 @@ private:
         }
         return child;
     }
+
+private:
 
     virtual std::shared_ptr<Prototype> clone_impl() const override = 0;
 };

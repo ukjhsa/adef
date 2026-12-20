@@ -52,7 +52,7 @@ RouletteWheelSelectionFunction has extra configurations:
     - value: <tt>"reset"</tt> (default when omitted or @c null) or <tt>"rolling"</tt>
 - member:
     - name: "object"
-    - value: array configurations
+    - value: non-empty array configurations
         - value: number configurations or object configurations
                  depends on RouletteWheelSelectionFunction::Object.
 .
@@ -166,7 +166,8 @@ its configuration should be
     {
         const auto parsed_retention =
             parse_memory_retention(config, "RouletteWheelSelectionFunction");
-        const unsigned int parsed_score_size = config.get_uint_value("score_size");
+        const unsigned int parsed_score_size = Function<T>::parse_required_uint(
+            config, "score_size", "RouletteWheelSelectionFunction");
 
         Score parsed_floor = Score{0};
         auto floor_config = config.get_config("probability_floor");
@@ -183,20 +184,25 @@ its configuration should be
                 "expected a finite non-negative number.");
         }
 
-        std::vector<ValuedObject> parsed_objects;
         auto object_config = config.get_config("object");
-        auto object_size = object_config.get_array_size();
+        auto object_size = object_config.is_array() ? object_config.get_array_size() : 0u;
+        if (object_size == 0) {
+            throw std::invalid_argument(
+                "RouletteWheelSelectionFunction requires a non-empty \"object\" array.");
+        }
+
+        std::vector<ValuedObject> parsed_objects;
         parsed_objects.reserve(object_size);
         for (decltype(object_size) idx = 0; idx < object_size; ++idx) {
-
-            auto inner_config = object_config.get_config(idx);
-            auto object = CO::create(inner_config, pm);
-
             ValuedObject v;
             v.score_counter_ = 0;
             v.score_ = 0;
-            v.object_ = object;
-            parsed_objects.push_back(v);
+            v.object_ = Function<T>::parse_controlled_object(
+                object_config.get_config(idx),
+                pm,
+                "RouletteWheelSelectionFunction",
+                "\"object\" element");
+            parsed_objects.push_back(std::move(v));
         }
 
         ScoredFunction<T>::setup(config, pm);
@@ -344,6 +350,10 @@ its configuration should be
 
         if (score_size_ == 0) {
             return true;
+        }
+        if (!scoring_function_) {
+            throw std::logic_error(
+                "RouletteWheelSelectionFunction is missing \"scoring_function\".");
         }
 
         if (generation_window_mode_) {

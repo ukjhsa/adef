@@ -160,10 +160,16 @@ its configuration should be
                 "Invalid LearningPeriodFunction \"mode\": expected \"fixed_period\" or \"sliding_window\".");
         }
 
-        const unsigned int parsed_learning_period = config.get_uint_value("learning_period");
+        const unsigned int parsed_learning_period = Function<T>::parse_required_uint(
+            config, "learning_period", "LearningPeriodFunction");
 
         auto object = Function<T>::parse_required_child(
             config, pm, "object", "LearningPeriodFunction");
+        if (object->contains_learning_period_in_consolidate_chain()) {
+            throw std::invalid_argument(
+                "Invalid LearningPeriodFunction configuration: nested LearningPeriodFunction "
+                "sharing the same consolidate() chain is not supported.");
+        }
         if (parsed_mode == LearningPeriodMode::SlidingWindow &&
             object->memory_retention() == MemoryRetention::Rolling) {
             throw std::invalid_argument(
@@ -250,6 +256,37 @@ its configuration should be
                 object->set_active_generation(current_generation + 1);
             }
         }
+    }
+
+    bool is_learning_period_function() const noexcept override
+    {
+        return true;
+    }
+
+    MemoryRetention memory_retention() const noexcept override
+    {
+        return MemoryRetention::Reset;
+    }
+
+    void set_generation_window_mode(bool enabled) override
+    {
+        if (enabled) {
+            throw std::invalid_argument(
+                "Invalid LearningPeriodFunction configuration: LearningPeriodFunction manages "
+                "its own learning-period schedule and cannot be placed under generation-window mode.");
+        }
+    }
+
+    void reset_generation_window() override
+    {
+    }
+
+    void set_active_generation(int /*generation*/) override
+    {
+    }
+
+    void evict_before_generation(int /*min_generation*/) override
+    {
     }
 
     unsigned int number_of_parameters() const override

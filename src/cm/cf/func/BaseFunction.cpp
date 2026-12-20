@@ -1,4 +1,5 @@
 #include <memory>
+#include <stdexcept>
 #include <vector>
 #include <string>
 #include <algorithm>
@@ -57,6 +58,75 @@ void BaseFunction::for_each_controlled_function(
             child->for_each_controlled_function(func);
         }
     }
+}
+
+void BaseFunction::set_generation_window_mode(bool enabled)
+{
+    validate_generation_window_mode(enabled, memory_retention(), "BaseFunction");
+    if (enabled) {
+        for (const auto& child : functions_) {
+            if (child && child->contains_learning_period_in_consolidate_chain()) {
+                throw std::invalid_argument(
+                    "Invalid BaseFunction configuration: generation-window mode cannot "
+                    "propagate through a nested LearningPeriodFunction.");
+            }
+        }
+    }
+    for (auto& child : functions_) {
+        if (child) {
+            child->set_generation_window_mode(enabled);
+        }
+    }
+}
+
+MemoryRetention BaseFunction::memory_retention() const noexcept
+{
+    for (const auto& child : functions_) {
+        if (child && child->memory_retention() == MemoryRetention::Rolling) {
+            return MemoryRetention::Rolling;
+        }
+    }
+    return MemoryRetention::Reset;
+}
+
+void BaseFunction::reset_generation_window()
+{
+    for (auto& child : functions_) {
+        if (child) {
+            child->reset_generation_window();
+        }
+    }
+}
+
+void BaseFunction::set_active_generation(int generation)
+{
+    for (auto& child : functions_) {
+        if (child) {
+            child->set_active_generation(generation);
+        }
+    }
+}
+
+void BaseFunction::evict_before_generation(int min_generation)
+{
+    for (auto& child : functions_) {
+        if (child) {
+            child->evict_before_generation(min_generation);
+        }
+    }
+}
+
+bool BaseFunction::contains_learning_period_in_consolidate_chain() const noexcept
+{
+    if (is_learning_period_function()) {
+        return true;
+    }
+    for (const auto& child : functions_) {
+        if (child && child->contains_learning_period_in_consolidate_chain()) {
+            return true;
+        }
+    }
+    return false;
 }
 
 void BaseFunction::add_function(BaseFunctionPtr function)

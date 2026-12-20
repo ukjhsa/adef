@@ -165,46 +165,6 @@ Example JSON configuration reproducing jDE F:
         object_prepared_ = candidate_prepared_ = false;
     }
 
-    MemoryRetention memory_retention() const noexcept override
-    {
-        for (const auto& child : BaseFunction::functions_) {
-            if (child && child->memory_retention() == MemoryRetention::Rolling) {
-                return MemoryRetention::Rolling;
-            }
-        }
-        return MemoryRetention::Reset;
-    }
-
-    void set_generation_window_mode(bool enabled) override
-    {
-        // Check all children before any child resets its window.
-        validate_generation_window_mode(enabled, memory_retention(), "ProbabilisticSwitchFunction");
-        for (const auto& child : BaseFunction::functions_) {
-            if (child) { child->set_generation_window_mode(enabled); }
-        }
-    }
-
-    void reset_generation_window() override
-    {
-        for (const auto& child : BaseFunction::functions_) {
-            if (child) { child->reset_generation_window(); }
-        }
-    }
-
-    void set_active_generation(int generation) override
-    {
-        for (const auto& child : BaseFunction::functions_) {
-            if (child) { child->set_active_generation(generation); }
-        }
-    }
-
-    void evict_before_generation(int min_generation) override
-    {
-        for (const auto& child : BaseFunction::functions_) {
-            if (child) { child->evict_before_generation(min_generation); }
-        }
-    }
-
     unsigned int number_of_parameters() const override
     {
         return 0;
