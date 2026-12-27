@@ -19,39 +19,12 @@
 namespace adef {
 
 /**
-@brief UniformDisFunction generates random numbers according to
-the uniform distribution.
-@tparam T The type of the object. It must be arithmetic type.
+@brief Generates arithmetic values from a uniform distribution over
+@c [lower_bound, upper_bound] (integral) or @c [lower_bound, upper_bound) (floating-point).
 
-UniformDisFunction has the following feature:
-- generate(): return the random number
-according to the uniform distribution.
-- record(): record parameters into the lower bound and/or upper bound component.
-- prepare(): prepare child components and synchronize values of the lower bound and upper bound before generate().
-- consolidate(): propagate post-selection feedback consolidation to child components.
-
-@par Requirement
-record parameters into Function:
-- name "lower_bound"
-- name "upper_bound"
-.
-
-ADEF supports many kinds of UniformDisFunction:
-- IntegerUniformDisFunction.
-- RealUniformDisFunction.
-
-@par The configuration
-UniformDisFunction has extra configurations:
-- member
-    - name: "lower_bound"
-    - value: object configuration which is the class derived from
-             Function.
-- member
-    - name: "upper_bound"
-    - value: object configuration which is the class derived from
-             Function.
-.
-See setup() for the details.
+Child names / JSON keys:
+- `"lower_bound"` (required): Function<T> supplying the lower bound.
+- `"upper_bound"` (required): Function<T> supplying the upper bound.
 */
 template<typename T>
 class UniformDisFunction : public Function<T>
@@ -60,148 +33,119 @@ class UniformDisFunction : public Function<T>
                   "UniformDisFunction contains only arithmetic type");
 public:
 
-/// The type of the object.
     using Object = typename Function<T>::Object;
-/// @copydoc Function::FunctionPtr
     using FunctionPtr = typename Function<T>::FunctionPtr;
 
-/**
-@brief The default constructor.
-
-The default value of the lower bound is 0, upper bound is 1.
-*/
+    /// Initializes cached bounds to [0, 1] without child functions.
     UniformDisFunction() :
-        lower_bound_(0), upper_bound_(1)
+        lower_bound_(kDefaultLowerBound),
+        upper_bound_(kDefaultUpperBound)
     {
     }
-/**
-@brief Construct a UniformDisFunction with cloned @c "lower_bound" and @c "upper_bound" child Functions.
-@exception std::invalid_argument if either child Function is null or fails to clone.
-*/
+
+    /**
+    @brief Clones @p lower_bound and @p upper_bound as named child functions.
+    @exception std::invalid_argument if either child is null or fails to clone.
+    */
     UniformDisFunction(FunctionPtr lower_bound, FunctionPtr upper_bound) :
-        lower_bound_(0), upper_bound_(1)
+        lower_bound_(kDefaultLowerBound),
+        upper_bound_(kDefaultUpperBound)
     {
-        auto cloned_lb = Function<T>::clone_named_child(
-            lower_bound, "lower_bound", "UniformDisFunction");
-        auto cloned_ub = Function<T>::clone_named_child(
-            upper_bound, "upper_bound", "UniformDisFunction");
+        auto cloned_lower_bound = Function<T>::clone_named_child(
+            lower_bound, kLowerBoundKey, kClassName);
+        auto cloned_upper_bound = Function<T>::clone_named_child(
+            upper_bound, kUpperBoundKey, kClassName);
 
-        Function<T>::add_function(std::move(cloned_lb));
-        Function<T>::add_function(std::move(cloned_ub));
+        Function<T>::add_function(std::move(cloned_lower_bound));
+        Function<T>::add_function(std::move(cloned_upper_bound));
     }
-/**
-@brief Construct a UniformDisFunction from scalar bounds wrapped in ConstantFunction<T>.
-@exception std::invalid_argument if bounds are non-finite, inverted, or have non-finite span.
-*/
-    UniformDisFunction(Object lower_bound, Object upper_bound) :
-        lower_bound_(0), upper_bound_(1)
-    {
-        validate_scalar_bounds(lower_bound, upper_bound);
-        auto lb_fn = std::make_shared<ConstantFunction<T>>(lower_bound);
-        lb_fn->set_function_name("lower_bound");
-        auto ub_fn = std::make_shared<ConstantFunction<T>>(upper_bound);
-        ub_fn->set_function_name("upper_bound");
 
-        BaseFunction::add_function(std::move(lb_fn));
-        BaseFunction::add_function(std::move(ub_fn));
+    /**
+    @brief Wraps scalar bounds in ConstantFunction<T> children.
+    @exception std::invalid_argument if bounds are non-finite, inverted, or have non-finite span.
+    */
+    UniformDisFunction(Object lower_bound, Object upper_bound) :
+        lower_bound_(kDefaultLowerBound),
+        upper_bound_(kDefaultUpperBound)
+    {
+        validate_bounds(lower_bound, upper_bound);
+        BaseFunction::add_function(make_constant_child(lower_bound, kLowerBoundKey));
+        BaseFunction::add_function(make_constant_child(upper_bound, kUpperBoundKey));
         lower_bound_ = lower_bound;
         upper_bound_ = upper_bound;
     }
-/**
-@brief The copy constructor.
-*/
+
     UniformDisFunction(const UniformDisFunction& rhs) :
         Function<T>(rhs),
-        lower_bound_(rhs.lower_bound_), upper_bound_(rhs.upper_bound_)
+        lower_bound_(rhs.lower_bound_),
+        upper_bound_(rhs.upper_bound_)
     {
     }
 
-/**
-@brief Clone the current class.
-@sa clone_impl()
-*/
     std::shared_ptr<UniformDisFunction> clone() const
     {
         return std::dynamic_pointer_cast<UniformDisFunction>(clone_impl());
     }
-/**
-@brief Set up the internal states.
 
-If @em SomeThing is the ::RealUniformDisFunction and
-has the following configuration:
-- lower_bound: ::RealConstantFunction of object 0.0
-- upper_bound: ::RealConstantFunction of object 1.0
-.
-its configuration should be
-- JSON configuration
-@code
-"SomeThing" : {
-    "classname" : "RealUniformDisFunction",
-    "lower_bound" : {
-        "classname" : "RealConstantFunction",
-        "object" : 0.0
-    },
-    "upper_bound" : {
-        "classname" : "RealConstantFunction",
-        "object" : 1.0
-    }
-}
-@endcode
-.
-*/
     void setup(const Configuration& config, const PrototypeManager& pm) override
     {
         auto lower_bound = Function<T>::parse_required_child(
-            config, pm, "lower_bound", "UniformDisFunction");
+            config, pm, kLowerBoundKey, kClassName);
         auto upper_bound = Function<T>::parse_required_child(
-            config, pm, "upper_bound", "UniformDisFunction");
+            config, pm, kUpperBoundKey, kClassName);
 
         BaseFunction::functions_.clear();
         Function<T>::add_function(lower_bound);
         Function<T>::add_function(upper_bound);
 
-        lower_bound_ = 0;
-        upper_bound_ = 1;
+        lower_bound_ = kDefaultLowerBound;
+        upper_bound_ = kDefaultUpperBound;
     }
 
-/**
-@brief Replace the @c "lower_bound" child Function (cloned for isolation).
-@exception std::invalid_argument if @p lower_bound is null or fails to clone
-           (preserving prior state).
-*/
+    /**
+    @brief Replaces the `"lower_bound"` child with a clone of @p lower_bound (strong exception guarantee).
+    @exception std::invalid_argument if @p lower_bound is null or fails to clone.
+    */
     void set_lower_bound(FunctionPtr lower_bound)
     {
         auto cloned = Function<T>::clone_named_child(
-            lower_bound, "lower_bound", "UniformDisFunction");
-        BaseFunction::replace_named_child("lower_bound", std::move(cloned));
+            lower_bound, kLowerBoundKey, kClassName);
+        BaseFunction::replace_named_child(kLowerBoundKey, std::move(cloned));
     }
-/**
-@brief Replace the @c "upper_bound" child Function (cloned for isolation).
-@exception std::invalid_argument if @p upper_bound is null or fails to clone
-           (preserving prior state).
-*/
+
+    /**
+    @brief Replaces the `"upper_bound"` child with a clone of @p upper_bound (strong exception guarantee).
+    @exception std::invalid_argument if @p upper_bound is null or fails to clone.
+    */
     void set_upper_bound(FunctionPtr upper_bound)
     {
         auto cloned = Function<T>::clone_named_child(
-            upper_bound, "upper_bound", "UniformDisFunction");
-        BaseFunction::replace_named_child("upper_bound", std::move(cloned));
+            upper_bound, kUpperBoundKey, kClassName);
+        BaseFunction::replace_named_child(kUpperBoundKey, std::move(cloned));
     }
 
+    /**
+    @exception std::logic_error if the random generator is not initialized.
+    @exception std::invalid_argument if cached bounds are invalid.
+    */
     Object generate() override
     {
         if (!BaseFunction::random_) {
             throw std::logic_error(
                 "UniformDisFunction random generator is not initialized.");
         }
-        return generate_impl<>();
+        if constexpr (std::is_integral_v<Object>) {
+            return generate_integral<Object>();
+        }
+        else {
+            return generate_floating_point<Object>();
+        }
     }
 
     void prepare() override
     {
-        lower_bound_ = Function<T>::prepare_and_generate_child(
-            "lower_bound", "UniformDisFunction");
-        upper_bound_ = Function<T>::prepare_and_generate_child(
-            "upper_bound", "UniformDisFunction");
+        lower_bound_ = Function<T>::prepare_and_generate_child(kLowerBoundKey, kClassName);
+        upper_bound_ = Function<T>::prepare_and_generate_child(kUpperBoundKey, kClassName);
     }
 
     unsigned int number_of_parameters() const override
@@ -211,14 +155,23 @@ its configuration should be
 
 private:
 
-/// The value of the lower bound.
+    static constexpr Object kDefaultLowerBound = Object{0};
+    static constexpr Object kDefaultUpperBound = Object{1};
+    static constexpr const char* kClassName = "UniformDisFunction";
+    static constexpr const char* kLowerBoundKey = "lower_bound";
+    static constexpr const char* kUpperBoundKey = "upper_bound";
+
     Object lower_bound_;
-/// The value of the upper bound.
     Object upper_bound_;
 
-private:
+    static FunctionPtr make_constant_child(Object value, const char* key)
+    {
+        auto child = std::make_shared<ConstantFunction<T>>(value);
+        child->set_function_name(key);
+        return child;
+    }
 
-    static void validate_scalar_bounds(Object lower_bound, Object upper_bound)
+    static void validate_bounds(Object lower_bound, Object upper_bound)
     {
         if constexpr (std::is_floating_point_v<Object>) {
             if (!std::isfinite(lower_bound) ||
@@ -237,42 +190,34 @@ private:
         }
     }
 
-    template<typename U = Object>
-    U generate_impl(
-        std::enable_if_t<std::is_integral<U>::value>* = nullptr)
+    template<typename Integral>
+    Integral generate_integral() const
     {
-        if (lower_bound_ > upper_bound_) {
-            throw std::invalid_argument(
-                "UniformDisFunction requires lower_bound <= upper_bound.");
-        }
-        using DistInt = std::conditional_t<
-            std::is_same_v<U, short> || std::is_same_v<U, int> ||
-                std::is_same_v<U, long> || std::is_same_v<U, long long> ||
-                std::is_same_v<U, unsigned short> || std::is_same_v<U, unsigned int> ||
-                std::is_same_v<U, unsigned long> || std::is_same_v<U, unsigned long long>,
-            U,
-            std::conditional_t<std::is_signed_v<U>, int, unsigned int>>;
-        std::uniform_int_distribution<DistInt> uniform(
-            static_cast<DistInt>(lower_bound_), static_cast<DistInt>(upper_bound_));
-        return static_cast<U>(BaseFunction::random_->generate(uniform));
+        validate_bounds(lower_bound_, upper_bound_);
+        using UniformIntDistributionType = std::conditional_t<
+            std::is_same_v<Integral, short> || std::is_same_v<Integral, int> ||
+                std::is_same_v<Integral, long> || std::is_same_v<Integral, long long> ||
+                std::is_same_v<Integral, unsigned short> ||
+                std::is_same_v<Integral, unsigned int> ||
+                std::is_same_v<Integral, unsigned long> ||
+                std::is_same_v<Integral, unsigned long long>,
+            Integral,
+            std::conditional_t<std::is_signed_v<Integral>, int, unsigned int>>;
+        std::uniform_int_distribution<UniformIntDistributionType> distribution(
+            static_cast<UniformIntDistributionType>(lower_bound_),
+            static_cast<UniformIntDistributionType>(upper_bound_));
+        return static_cast<Integral>(BaseFunction::random_->generate(distribution));
     }
 
-    template<typename U = Object>
-    U generate_impl(
-        std::enable_if_t<std::is_floating_point<U>::value>* = nullptr)
+    template<typename Floating>
+    Floating generate_floating_point() const
     {
-        if (!std::isfinite(lower_bound_) ||
-            !std::isfinite(upper_bound_) ||
-            lower_bound_ > upper_bound_ ||
-            !std::isfinite(upper_bound_ - lower_bound_)) {
-            throw std::invalid_argument(
-                "UniformDisFunction requires finite bounds with lower_bound <= upper_bound and finite span.");
-        }
+        validate_bounds(lower_bound_, upper_bound_);
         if (lower_bound_ == upper_bound_) {
             return lower_bound_;
         }
-        std::uniform_real_distribution<U> uniform(lower_bound_, upper_bound_);
-        return BaseFunction::random_->generate(uniform);
+        std::uniform_real_distribution<Floating> distribution(lower_bound_, upper_bound_);
+        return BaseFunction::random_->generate(distribution);
     }
 
     std::shared_ptr<Prototype> clone_impl() const override
@@ -281,17 +226,9 @@ private:
     }
 };
 
-/**
-@brief IntegerUniformDisFunction is the UniformDisFunction that
-controls the integer number.
-*/
 using IntegerUniformDisFunction = UniformDisFunction<int>;
-/**
-@brief RealUniformDisFunction is the UniformDisFunction that
-controls the real number.
-*/
 using RealUniformDisFunction = UniformDisFunction<double>;
 
 }
 
-#endif // UNIFORM_DIS_FUNCTION_H
+#endif

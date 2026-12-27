@@ -19,30 +19,12 @@
 namespace adef {
 
 /**
-@brief MedianFunction generates the median value
-from gathering informations.
-@tparam T The type of the object. It must be arithmetic type.
+@brief Computes the median of buffered arithmetic samples on consolidate().
 
-MedianFunction has the following feature:
-- generate(): return the median value.
-- record(): record parameters into the storage.
-- prepare(): do nothing.
-- consolidate(): update the median value from storage after a completed generation/period.
-
-ADEF supports many kinds of MedianFunction:
-- IntegerMedianFunction.
-- RealMedianFunction.
-
-@par The configuration
-MedianFunction has extra configurations:
-- member
-    - name: "initial_value"
-    - value: number configuration
-- member (optional)
-    - name: "memory_retention"
-    - value: <tt>"reset"</tt> (default when omitted or @c null) or <tt>"rolling"</tt>
-.
-See setup() for the details.
+JSON keys:
+- `"storage_size"` (required): unsigned int sample capacity (0 disables recording).
+- `"initial_value"` (required): initial median returned prior to first non-empty consolidation.
+- `"memory_retention"` (optional): `"reset"` (default) or `"rolling"`.
 */
 template<typename T>
 class MedianFunction : public GatherInfoFunction<T>
@@ -51,22 +33,19 @@ class MedianFunction : public GatherInfoFunction<T>
                   "MedianFunction supports only arithmetic type");
 public:
 
-/// @copydoc GatherInfoFunction::Object
     using Object = typename GatherInfoFunction<T>::Object;
 
     MedianFunction() = default;
-/**
-@brief Construct a MedianFunction with explicit capacity, initial value, and memory retention.
-@param storage_size Maximum number of buffered samples (0 disables sample recording).
-@param initial_value Initial median returned prior to the first non-empty consolidation.
-@param retention Post-consolidation sample memory retention policy (defaults to Reset).
-@exception std::invalid_argument if @p retention is not a valid MemoryRetention enumerator.
-*/
+
+    /**
+    @brief Initializes capacity (@p storage_size == 0 disables recording), initial median, and retention policy.
+    @exception std::invalid_argument if @p retention is invalid.
+    */
     MedianFunction(unsigned int storage_size,
                    Object initial_value,
                    MemoryRetention retention = MemoryRetention::Reset)
     {
-        validate_memory_retention(retention, "MedianFunction", false);
+        validate_memory_retention(retention, kClassName, false);
         storage_size_ = storage_size;
         initial_value_ = initial_value;
         median_ = initial_value;
@@ -75,43 +54,18 @@ public:
     }
     MedianFunction(const MedianFunction& rhs) = default;
 
-/**
-@brief Clone the current class.
-@sa clone_impl()
-*/
     std::shared_ptr<MedianFunction> clone() const
     {
         return std::static_pointer_cast<MedianFunction>(clone_impl());
     }
 
-/**
-@brief Set up the internal states.
-
-If @em SomeThing is the ::RealMedianFunction and
-has the following configuration:
-- storage_size: 50
-- initial_value: 0.5
-- memory_retention: "reset" (optional; defaults to "reset"; also supports "rolling")
-.
-its configuration should be
-- JSON configuration
-@code
-"SomeThing" : {
-    "classname" : "RealMedianFunction",
-    "storage_size" : 50,
-    "initial_value" : 0.5,
-    "memory_retention" : "reset"
-}
-@endcode
-.
-*/
     void setup(const Configuration& config, const PrototypeManager& pm) override
     {
-        const auto parsed_retention = parse_memory_retention(config, "MedianFunction");
+        const auto parsed_retention = parse_memory_retention(config, kClassName);
         const Object parsed_initial_value = Function<T>::parse_controlled_object(
-            config.get_config("initial_value"), pm, "MedianFunction", "\"initial_value\"").object;
+            config.get_config("initial_value"), pm, kClassName, "\"initial_value\"").object;
         const unsigned int parsed_storage_size = Function<T>::parse_required_uint(
-            config, "storage_size", "MedianFunction");
+            config, "storage_size", kClassName);
         std::vector<Object> parsed_storage;
         parsed_storage.reserve(parsed_storage_size);
         GatherInfoFunction<T>::setup(config, pm);
@@ -124,13 +78,11 @@ its configuration should be
         storage_.swap(parsed_storage);
 
         generation_window_mode_ = false;
-        active_generation_ = 1;
+        active_generation_ = kInitialGeneration;
         windowed_storage_.clear();
     }
 
-/**
-@brief Configure the sample storage capacity and reset buffered samples.
-*/
+    /// Updates sample capacity and clears buffered entries.
     void set_storage_size(unsigned int storage_size)
     {
         std::vector<Object> next_storage;
@@ -140,36 +92,28 @@ its configuration should be
         storage_.swap(next_storage);
         windowed_storage_.clear();
     }
-/**
-@brief Return the configured sample storage capacity.
-*/
+
     unsigned int storage_size() const noexcept
     {
         return storage_size_;
     }
-/**
-@brief Configure the initial value and reset the current median to @p initial_value.
-*/
+
+    /// Updates initial_value and resets the current median to @p initial_value.
     void set_initial_value(Object initial_value)
     {
         initial_value_ = initial_value;
         median_ = initial_value;
     }
-/**
-@brief Return the configured initial median value.
-*/
+
     Object initial_value() const noexcept
     {
         return initial_value_;
     }
 
-/**
-@brief Set the post-consolidation sample memory retention policy.
-@exception std::invalid_argument if @a retention is invalid or conflicts with active generation-window mode.
-*/
+    /// @exception std::invalid_argument if @p retention is invalid or conflicts with generation-window mode.
     void set_memory_retention(MemoryRetention retention)
     {
-        validate_memory_retention(retention, "MedianFunction", generation_window_mode_);
+        validate_memory_retention(retention, kClassName, generation_window_mode_);
         memory_retention_ = retention;
     }
 
@@ -184,7 +128,7 @@ its configuration should be
     }
 
     bool record(const std::vector<std::any>& params,
-                const std::string& /*name*/ = "") override
+                const std::string& = "") override
     {
         if (storage_size_ == 0) {
             return true;
@@ -194,27 +138,20 @@ its configuration should be
                 return true;
             }
             auto& bucket_values = active_generation_bucket();
-            for (auto&& param : params) {
+            for (const auto& param : params) {
                 bucket_values.push_back(std::any_cast<Object>(param));
             }
             return true;
         }
-        for (auto&& param : params) {
-            const auto value = std::any_cast<Object>(param);
-            if (storage_.size() < storage_size_) {
-                storage_.push_back(value);
-            }
-            else {
-                storage_[storage_counter_] = value;
-            }
-            storage_counter_ = (storage_counter_ + 1) % storage_size_;
+        for (const auto& param : params) {
+            record_into_ring_buffer(std::any_cast<Object>(param));
         }
         return true;
     }
 
     bool record(const std::vector<std::any>& params,
-                std::shared_ptr<const Individual> /*parent*/,
-                std::shared_ptr<const Individual> /*offspring*/,
+                std::shared_ptr<const Individual>,
+                std::shared_ptr<const Individual>,
                 const std::string& name = "") override
     {
         return record(params, name);
@@ -222,14 +159,14 @@ its configuration should be
 
     void set_generation_window_mode(bool enabled) override
     {
-        validate_generation_window_mode(enabled, memory_retention_, "MedianFunction");
+        validate_generation_window_mode(enabled, memory_retention_, kClassName);
         generation_window_mode_ = enabled;
         reset_generation_window();
     }
 
     void reset_generation_window() override
     {
-        active_generation_ = 1;
+        active_generation_ = kInitialGeneration;
         windowed_storage_.clear();
     }
 
@@ -255,41 +192,12 @@ its configuration should be
     void consolidate() override
     {
         if (generation_window_mode_) {
-            std::size_t total_size = 0;
-            for (const auto& bucket : windowed_storage_) {
-                total_size += bucket.values.size();
-            }
-            if (total_size == 0) {
-                return;
-            }
-
-            std::vector<Object> sorted_storage;
-            sorted_storage.reserve(total_size);
-            for (const auto& bucket : windowed_storage_) {
-                sorted_storage.insert(sorted_storage.end(),
-                                      bucket.values.begin(),
-                                      bucket.values.end());
-            }
-            update_median_from_values(sorted_storage);
+            consolidate_windowed_samples();
             return;
         }
-
-        if (storage_.empty()) {
-            return;
-        }
-
-        auto sorted_storage = storage_;
-        update_median_from_values(sorted_storage);
-
-        if (memory_retention_ == MemoryRetention::Reset) {
-            storage_.clear();
-            storage_counter_ = 0;
-        }
+        consolidate_buffered_samples();
     }
-/**
-@brief Return the number of parameters to be recorded.
-@return The maximum of the number of parameters.
-*/
+
     unsigned int number_of_parameters() const override
     {
         return storage_size_;
@@ -297,31 +205,71 @@ its configuration should be
 
 private:
 
+    static constexpr const char* kClassName = "MedianFunction";
+    static constexpr int kInitialGeneration = 1;
+
     struct GenerationBucket {
         int generation = 0;
         std::vector<Object> values;
     };
 
-/// The configured initial median value.
     Object initial_value_{};
-/// The median value.
     Object median_{};
-/// @copydoc GatherInfoFunction::storage_size_
     using GatherInfoFunction<T>::storage_size_;
-/// The counter of the storage.
     unsigned int storage_counter_ = 0;
-/// The storage for non-generation-window mode (reset or rolling retention).
     std::vector<Object> storage_;
-/// Post-consolidation retention policy for non-generation-window sample memory.
     MemoryRetention memory_retention_ = MemoryRetention::Reset;
-/// Whether generation-tagged sliding-window retention is active.
     bool generation_window_mode_ = false;
-/// Current 1-indexed generation stamped onto recorded values in sliding-window mode.
-    int active_generation_ = 1;
-/// Generation-tagged buckets for sliding-window mode.
+    int active_generation_ = kInitialGeneration;
     std::vector<GenerationBucket> windowed_storage_;
 
-private:
+    void record_into_ring_buffer(Object value)
+    {
+        if (storage_.size() < storage_size_) {
+            storage_.push_back(value);
+        }
+        else {
+            storage_[storage_counter_] = value;
+        }
+        storage_counter_ = (storage_counter_ + 1) % storage_size_;
+    }
+
+    std::vector<Object> collect_windowed_samples() const
+    {
+        std::size_t total_count = 0;
+        for (const auto& bucket : windowed_storage_) {
+            total_count += bucket.values.size();
+        }
+        std::vector<Object> samples;
+        samples.reserve(total_count);
+        for (const auto& bucket : windowed_storage_) {
+            samples.insert(samples.end(), bucket.values.begin(), bucket.values.end());
+        }
+        return samples;
+    }
+
+    void consolidate_windowed_samples()
+    {
+        auto samples = collect_windowed_samples();
+        if (samples.empty()) {
+            return;
+        }
+        update_median_from_values(samples);
+    }
+
+    void consolidate_buffered_samples()
+    {
+        if (storage_.empty()) {
+            return;
+        }
+        auto samples = storage_;
+        update_median_from_values(samples);
+
+        if (memory_retention_ == MemoryRetention::Reset) {
+            storage_.clear();
+            storage_counter_ = 0;
+        }
+    }
 
     std::vector<Object>& active_generation_bucket()
     {
@@ -329,47 +277,49 @@ private:
             windowed_storage_.back().generation == active_generation_) {
             return windowed_storage_.back().values;
         }
-        auto it = std::find_if(windowed_storage_.begin(),
-                               windowed_storage_.end(),
-                               [this](const GenerationBucket& bucket) {
-                                   return bucket.generation == active_generation_;
-                               });
-        if (it == windowed_storage_.end()) {
+        auto bucket_it = std::find_if(windowed_storage_.begin(),
+                                      windowed_storage_.end(),
+                                      [this](const GenerationBucket& bucket) {
+                                          return bucket.generation == active_generation_;
+                                      });
+        if (bucket_it == windowed_storage_.end()) {
             windowed_storage_.push_back(GenerationBucket{ active_generation_, {} });
             return windowed_storage_.back().values;
         }
-        return it->values;
+        return bucket_it->values;
+    }
+
+    static Object midpoint_without_overflow(Object lower_middle, Object upper_middle)
+    {
+        if constexpr (std::is_floating_point_v<Object>) {
+            const Object sum = lower_middle + upper_middle;
+            return std::isfinite(sum) ? (sum / 2) : (lower_middle / 2 + upper_middle / 2);
+        }
+        else if constexpr (std::is_signed_v<Object>) {
+            if ((lower_middle < 0) != (upper_middle < 0)) {
+                return (lower_middle + upper_middle) / 2;
+            }
+            return (lower_middle / 2) + (upper_middle / 2) +
+                   ((lower_middle % 2 + upper_middle % 2) / 2);
+        }
+        else {
+            return lower_middle + (upper_middle - lower_middle) / 2;
+        }
     }
 
     void update_median_from_values(std::vector<Object>& values)
     {
-        const auto size = values.size();
-        const auto mid_it = values.begin() + static_cast<std::ptrdiff_t>(size / 2);
-        std::nth_element(values.begin(), mid_it, values.end());
+        const auto count = values.size();
+        const auto middle_it = values.begin() + static_cast<std::ptrdiff_t>(count / 2);
+        std::nth_element(values.begin(), middle_it, values.end());
 
-        if (size % 2 == 0) {
-            const Object hi = *mid_it;
-            const Object lo = *std::max_element(values.begin(), mid_it);
-            if constexpr (std::is_floating_point_v<Object>) {
-                const Object sum = lo + hi;
-                median_ = std::isfinite(sum) ? (sum / 2) : (lo / 2 + hi / 2);
-            }
-            else {
-                if constexpr (std::is_signed_v<Object>) {
-                    if ((lo < 0) != (hi < 0)) {
-                        median_ = (lo + hi) / 2;
-                    }
-                    else {
-                        median_ = (lo / 2) + (hi / 2) + ((lo % 2 + hi % 2) / 2);
-                    }
-                }
-                else {
-                    median_ = lo + (hi - lo) / 2;
-                }
-            }
+        if (count % 2 == 0) {
+            const Object upper_middle = *middle_it;
+            const Object lower_middle = *std::max_element(values.begin(), middle_it);
+            median_ = midpoint_without_overflow(lower_middle, upper_middle);
         }
         else {
-            median_ = *mid_it;
+            median_ = *middle_it;
         }
     }
 
@@ -379,17 +329,9 @@ private:
     }
 };
 
-/**
-@brief IntegerMedianFunction is the MedianFunction that
-controls the integer number.
-*/
 using IntegerMedianFunction = MedianFunction<int>;
-/**
-@brief RealMedianFunction is the MedianFunction that
-controls the real number.
-*/
 using RealMedianFunction = MedianFunction<double>;
 
 }
 
-#endif // MEDIAN_FUNCTION_H
+#endif

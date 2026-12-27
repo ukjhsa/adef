@@ -13,30 +13,16 @@
 namespace adef {
 
 /**
-@brief ScoredFunction is the abstract base class of
-all class that contains score and its scoring function.
+@brief Abstract base class for functions that score recorded trials via a ScoringFunction.
 
-ScoredFunction has the following feature:
-- generate(): undefined.
-- record(): undefined.
-- prepare(): no-op by default.
-- consolidate(): defined by subclasses.
-
-@par The configuration
-ScoredFunction has extra configurations:
-- member
-    - name: "scoring_function"
-    - value: object configuration which is the class derived from
-             ScoringFunction.
-.
-See setup() for the details.
+JSON keys:
+- `"scoring_function"` (required): ScoringFunction object configuration.
 */
 template<typename T>
 class ScoredFunction : public Function<T>
 {
 public:
 
-/// The type of score
     using Score = double;
 
     ScoredFunction() = default;
@@ -48,33 +34,11 @@ public:
     }
     virtual ~ScoredFunction() = default;
 
-/**
-@brief Clone the current class.
-@sa clone_impl()
-*/
     std::shared_ptr<ScoredFunction> clone() const
     {
         return std::dynamic_pointer_cast<ScoredFunction>(clone_impl());
     }
-/**
-@brief Set up the internal states.
 
-If @em SomeThing is the @em Class which is derived from ScoredFunction
-and has the following configuration:
-- scoring_function: SuccessScoringFunction
-.
-its configuration should be
-- JSON configuration
-@code
-"SomeThing" : {
-    "classname" : "Class",
-    "scoring_function" : {
-        "classname" : "SuccessScoringFunction"
-    }
-}
-@endcode
-.
-*/
     virtual void setup(const Configuration& config,
                        const PrototypeManager& pm) override
     {
@@ -85,11 +49,10 @@ its configuration should be
         scoring_function_ = std::move(parsed_scoring_function);
     }
 
-/**
-@brief Replace the ScoringFunction, storing @p scoring_function directly without cloning.
-@param scoring_function Non-null ScoringFunction.
-@exception std::invalid_argument if @p scoring_function is null (preserving prior state).
-*/
+    /**
+    @brief Stores @p scoring_function directly without cloning (strong exception guarantee).
+    @exception std::invalid_argument if @p scoring_function is null.
+    */
     void set_scoring_function(std::shared_ptr<ScoringFunction> scoring_function)
     {
         if (!scoring_function) {
@@ -98,9 +61,8 @@ its configuration should be
         }
         scoring_function_ = std::move(scoring_function);
     }
-/**
-@brief Return the configured ScoringFunction (or @c nullptr if unset).
-*/
+
+    /// Returns the configured ScoringFunction, or nullptr if unset.
     std::shared_ptr<ScoringFunction> scoring_function() const noexcept
     {
         return scoring_function_;
@@ -114,10 +76,8 @@ its configuration should be
         }
     }
 
-
 protected:
 
-/// The scoring function.
     std::shared_ptr<ScoringFunction> scoring_function_;
 
 private:
@@ -127,4 +87,4 @@ private:
 
 }
 
-#endif // SCORED_FUNCTION_H
+#endif

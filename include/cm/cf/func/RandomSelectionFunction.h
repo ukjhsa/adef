@@ -17,136 +17,59 @@
 namespace adef {
 
 /**
-@brief RandomSelectionFunction generate the object
-that is randomly selected from storage.
+@brief Uniformly selects one candidate object from a non-empty list on each generate() call.
 
-RandomSelectionFunction contains a variety of objects.
-When calling generate(), it randomly selects one from them.
-
-RandomSelectionFunction has the following feature:
-- generate(): return the randomly selected object.
-- record(): do nothing.
-- prepare(): do nothing.
-- consolidate(): do nothing.
-
-Now ADEF support many kinds of RandomSelectionFunction:
-- ::IntegerRandomSelectionFunction.
-- ::RealRandomSelectionFunction.
-- ::IntegerControlRandomSelectionFunction.
-- ::RealControlRandomSelectionFunction.
-
-@par The configuration
-RandomSelectionFunction has extra configurations:
-- member:
-    - name: "object"
-    - value: non-empty array configurations
-        - element: number configurations or object configurations
-                   depends on RandomSelectionFunction::Object
-.
-See setup() for the details.
+JSON keys:
+- `"object"` (required): non-empty array of scalar values or Prototype objects matching @c Object.
 */
 template<typename T>
 class RandomSelectionFunction : public Function<T>
 {
 public:
 
-/// @copydoc Function::Object
     using Object = typename Function<T>::Object;
 
-/**
-@brief The default constructor.
-*/
     RandomSelectionFunction() :
         objects_()
     {
     }
-/**
-@brief Construct a RandomSelectionFunction with a non-empty list of candidate objects.
-@param objects Non-empty vector of candidates. For @c std::shared_ptr<Prototype>
-       types, every element must be non-null and is cloned via ControlledObject::create().
-@exception std::invalid_argument if @p objects is empty or contains a null/uncloneable
-           @c std::shared_ptr element.
-*/
+
+    /**
+    @brief Initializes with a non-empty candidate list; @c std::shared_ptr<Prototype> elements are cloned.
+    @exception std::invalid_argument if @p objects is empty or contains a null or uncloneable pointer.
+    */
     explicit RandomSelectionFunction(std::vector<Object> objects) :
         objects_()
     {
         set_objects(std::move(objects));
     }
 
-/**
-@brief The copy constructor.
-*/
     RandomSelectionFunction(const RandomSelectionFunction& rhs) :
         Function<T>(rhs),
         objects_(rhs.objects_)
     {
     }
 
-/**
-@brief Clone the current class.
-@sa clone_impl()
-*/
     std::shared_ptr<RandomSelectionFunction> clone() const
     {
         return std::dynamic_pointer_cast<RandomSelectionFunction>(clone_impl());
     }
-/**
-@brief Set up the internal states.
 
-If @em SomeThing is the ::RealRandomSelectionFunction and
-has the following configuration:
-- object: 0.3, 0.5
-.
-its configuration should be
-- JSON configuration
-@code
-"SomeThing" : {
-    "classname" : "RealRandomSelectionFunction",
-    "object" : [
-        0.3,
-        0.5
-    ]
-}
-@endcode
-.
-If @em SomeThing is the ::RealControlRandomSelectionFunction and
-has the following configuration:
-- object: ::RealConstantFunction of object 0.3,
-          ::RealConstantFunction of object 0.5
-.
-its configuration should be
-- JSON configuration
-@code
-"SomeThing" : {
-    "classname" : "RealControlRandomSelectionFunction",
-    "object" : [
-        {
-            "classname" : "RealConstantFunction",
-            "object" : 0.3
-        },
-        {
-            "classname" : "RealConstantFunction",
-            "object" : 0.5
-        }
-    ]
-}
-@endcode
-.
-*/
     void setup(const Configuration& config, const PrototypeManager& pm) override
     {
         auto object_config = config.get_config("object");
-        auto object_size = object_config.is_array() ? object_config.get_array_size() : 0u;
-        if (object_size == 0) {
+        const auto candidate_count =
+            object_config.is_array() ? object_config.get_array_size() : 0u;
+        if (candidate_count == 0) {
             throw std::invalid_argument(
                 "RandomSelectionFunction requires a non-empty \"object\" array.");
         }
 
         std::vector<CO> parsed_objects;
-        parsed_objects.reserve(object_size);
-        for (decltype(object_size) idx = 0; idx < object_size; ++idx) {
+        parsed_objects.reserve(candidate_count);
+        for (unsigned int index = 0; index < candidate_count; ++index) {
             parsed_objects.push_back(Function<T>::parse_controlled_object(
-                object_config.get_config(idx),
+                object_config.get_config(index),
                 pm,
                 "RandomSelectionFunction",
                 "\"object\" element"));
@@ -155,13 +78,10 @@ its configuration should be
         objects_ = std::move(parsed_objects);
     }
 
-/**
-@brief Atomically replace the candidate objects list.
-@param objects Non-empty vector of candidates. For @c std::shared_ptr<Prototype>
-       types, every element must be non-null and is cloned via ControlledObject::create().
-@exception std::invalid_argument if @p objects is empty or contains a null/uncloneable
-           @c std::shared_ptr element (preserving prior state).
-*/
+    /**
+    @brief Atomically replaces the candidate list (strong exception guarantee); @c std::shared_ptr<Prototype> elements are cloned.
+    @exception std::invalid_argument if @p objects is empty or contains a null or uncloneable pointer.
+    */
     void set_objects(std::vector<Object> objects)
     {
         if (objects.empty()) {
@@ -171,52 +91,31 @@ its configuration should be
 
         std::vector<CO> parsed_objects;
         parsed_objects.reserve(objects.size());
-        for (const auto& elem : objects) {
-            if constexpr (is_shared_ptr<Object>::value) {
-                if (!elem) {
-                    throw std::invalid_argument(
-                        "RandomSelectionFunction does not allow null \"object\" elements.");
-                }
-                CO cloned = CO::create(elem);
-                if (!cloned.object) {
-                    throw std::invalid_argument(
-                        "RandomSelectionFunction failed to clone \"object\" element.");
-                }
-                parsed_objects.push_back(std::move(cloned));
-            }
-            else {
-                parsed_objects.push_back(CO::create(elem));
-            }
+        for (const auto& candidate : objects) {
+            parsed_objects.push_back(clone_candidate_object(candidate));
         }
         objects_ = std::move(parsed_objects);
     }
-/**
-@brief Return the configured candidate objects in slot order.
-*/
+
     std::vector<Object> objects() const
     {
-        std::vector<Object> result;
-        result.reserve(objects_.size());
-        for (const auto& elem : objects_) {
-            result.push_back(elem.object);
+        std::vector<Object> candidates;
+        candidates.reserve(objects_.size());
+        for (const auto& candidate : objects_) {
+            candidates.push_back(candidate.object);
         }
-        return result;
+        return candidates;
     }
 
     void init(std::shared_ptr<Repository> repos) override
     {
         BaseFunction::init(repos);
-        if constexpr (is_shared_ptr<Object>::value) {
-            if constexpr (std::is_convertible_v<typename Object::element_type*, BaseFunction*>) {
-                for (auto& element : objects_) {
-                    if (element.object) {
-                        element.object->init(repos);
-                    }
-                }
-            }
-        }
+        for_each_controlled_candidate([&repos](const auto& controlled) {
+            controlled->init(repos);
+        });
     }
 
+    /// @exception std::logic_error if no candidates are configured or RNG is uninitialized.
     Object generate() override
     {
         if (objects_.empty()) {
@@ -226,21 +125,20 @@ its configuration should be
             throw std::logic_error(
                 "RandomSelectionFunction random generator is not initialized.");
         }
-        auto index = BaseFunction::random_->uniform_index(objects_.size());
-
-        return objects_.at(index).object;
+        const auto selected_index = BaseFunction::random_->uniform_index(objects_.size());
+        return objects_.at(selected_index).object;
     }
 
-    bool record(const std::vector<std::any>& params,
-                const std::string& name = "") override
+    bool record(const std::vector<std::any>&,
+                const std::string& = "") override
     {
         return true;
     }
 
-    bool record(const std::vector<std::any>& params,
-                std::shared_ptr<const Individual> parent,
-                std::shared_ptr<const Individual> offspring,
-                const std::string& name = "") override
+    bool record(const std::vector<std::any>&,
+                std::shared_ptr<const Individual>,
+                std::shared_ptr<const Individual>,
+                const std::string& = "") override
     {
         return true;
     }
@@ -249,15 +147,7 @@ its configuration should be
         const std::function<void(BaseFunction::BaseFunctionPtr)>& func) const override
     {
         BaseFunction::for_each_controlled_function(func);
-        if constexpr (is_shared_ptr<Object>::value) {
-            if constexpr (std::is_convertible_v<typename Object::element_type*, BaseFunction*>) {
-                for (const auto& element : objects_) {
-                    if (element.object) {
-                        func(element.object);
-                    }
-                }
-            }
-        }
+        for_each_controlled_candidate(func);
     }
 
     unsigned int number_of_parameters() const override
@@ -267,12 +157,42 @@ its configuration should be
 
 private:
 
-/// The type of the encapsulated object.
     using CO = ControlledObject<Object>;
-/// The list of objects.
+
     std::vector<CO> objects_;
 
-private:
+    static CO clone_candidate_object(const Object& candidate)
+    {
+        if constexpr (is_shared_ptr<Object>::value) {
+            if (!candidate) {
+                throw std::invalid_argument(
+                    "RandomSelectionFunction does not allow null \"object\" elements.");
+            }
+            CO cloned = CO::create(candidate);
+            if (!cloned.object) {
+                throw std::invalid_argument(
+                    "RandomSelectionFunction failed to clone \"object\" element.");
+            }
+            return cloned;
+        }
+        else {
+            return CO::create(candidate);
+        }
+    }
+
+    template<typename Action>
+    void for_each_controlled_candidate(Action&& action) const
+    {
+        if constexpr (is_shared_ptr<Object>::value) {
+            if constexpr (std::is_convertible_v<typename Object::element_type*, BaseFunction*>) {
+                for (const auto& candidate : objects_) {
+                    if (candidate.object) {
+                        action(candidate.object);
+                    }
+                }
+            }
+        }
+    }
 
     std::shared_ptr<Prototype> clone_impl() const override
     {
@@ -280,27 +200,11 @@ private:
     }
 };
 
-/**
-@brief IntegerRandomSelectionFunction is the
-RandomSelectionFunction that controls the integer number.
-*/
 using IntegerRandomSelectionFunction = RandomSelectionFunction<int>;
-/**
-@brief RealRandomSelectionFunction is the
-RandomSelectionFunction that controls the real number.
-*/
 using RealRandomSelectionFunction = RandomSelectionFunction<double>;
-/**
-@brief IntegerControlRandomSelectionFunction is the
-RandomSelectionFunction that controls the ::IntegerFunction.
-*/
 using IntegerControlRandomSelectionFunction = RandomSelectionFunction<std::shared_ptr<IntegerFunction>>;
-/**
-@brief RealControlRandomSelectionFunction is the
-RandomSelectionFunction that controls the ::RealFunction.
-*/
 using RealControlRandomSelectionFunction = RandomSelectionFunction<std::shared_ptr<RealFunction>>;
 
 }
 
-#endif // RANDOM_SELECTION_FUNCTION_H
+#endif

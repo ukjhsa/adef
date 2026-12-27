@@ -16,108 +16,37 @@
 namespace adef {
 
 /**
-@brief VariableFunction generates the object
-that can be changed by recording another object.
-@tparam T The type of the object.
+@brief Function storing a mutable object replaced via record().
 
-VariableFunction has the following feature:
-- generate(): return the object.
-- record(): replace the object.
-- prepare(): do nothing.
-- consolidate(): do nothing.
-
-Now ADEF support many kinds of VariableFunction:
-- ::IntegerVariableFunction.
-- ::RealVariableFunction.
-- ::IntegerControlVariableFunction.
-- ::RealControlVariableFunction.
-
-@par The configuration
-VariableFunction has extra configurations:
-- member
-    - name: "object"
-    - value: nothing or number configurations or object configurations
-             depends on VariableFunction::Object.
-.
-See setup() for the details.
+JSON keys:
+- `"object"` (optional): initial scalar value or Prototype object matching @c Object; defaults to @c Object().
 */
 template<typename T>
 class VariableFunction : public Function<T>
 {
 public:
 
-/// @copydoc Function::Object
     using Object = typename Function<T>::Object;
 
     VariableFunction() = default;
-/**
-@brief Construct a VariableFunction initialized with @p object.
-@param object Initial value. For @c std::shared_ptr<Prototype> types, a null
-       pointer is permitted (matching omitted JSON @c "object"); non-null
-       pointers are cloned via ControlledObject::create().
-@exception std::invalid_argument if a non-null @c std::shared_ptr fails to clone.
-*/
+
+    /**
+    @brief Initializes with @p object; non-null @c std::shared_ptr<Prototype> values are cloned, null is permitted.
+    @exception std::invalid_argument if a non-null pointer fails to clone.
+    */
     explicit VariableFunction(Object object)
     {
         set_object(std::move(object));
     }
     VariableFunction(const VariableFunction& rhs) = default;
 
-/**
-@brief Clone the current class.
-@sa clone_impl()
-*/
     std::shared_ptr<VariableFunction> clone() const
     {
         return std::dynamic_pointer_cast<VariableFunction>(clone_impl());
     }
 
-/**
-@brief Set up the internal states.
-
-If @em SomeThing is the ::RealVariableFunction,@n
-its configuration should be
-- JSON configuration
-@code
-"SomeThing" : {
-    "classname" : "RealVariableFunction"
-}
-@endcode
-.
-If @em SomeThing is the ::RealVariableFunction and
-has the following configuration:
-- object: 0.5
-.
-its configuration should be
-- JSON configuration
-@code
-"SomeThing" : {
-    "classname" : "RealVariableFunction",
-    "object" : 0.5
-}
-@endcode
-.
-If @em SomeThing is the ::RealControlVariableFunction and
-has the following configuration:
-- object: ::RealConstantFunction of object 0.5
-.
-its configuration should be
-- JSON configuration
-@code
-"SomeThing" : {
-    "classname" : "RealControlVariableFunction",
-    "object" : {
-        "classname" : "RealConstantFunction",
-        "object" : 0.5
-    }
-}
-@endcode
-.
-*/
     void setup(const Configuration& config, const PrototypeManager& pm) override
     {
-        using CO = typename Function<T>::CO;
-
         auto object_config = config.get_config("object");
         CO parsed_object{};
         if (object_config.is_null()) {
@@ -130,14 +59,10 @@ its configuration should be
         object_ = std::move(parsed_object);
     }
 
-/**
-@brief Replace the stored variable object.
-@param object New value. For @c std::shared_ptr<Prototype> types, a null
-       pointer clears the stored object; non-null pointers are cloned via
-       ControlledObject::create().
-@exception std::invalid_argument if a non-null @c std::shared_ptr fails to clone
-           (preserving prior state).
-*/
+    /**
+    @brief Replaces the stored object (strong exception guarantee); non-null @c std::shared_ptr<Prototype> values are cloned, null clears the slot.
+    @exception std::invalid_argument if a non-null pointer fails to clone.
+    */
     void set_object(Object object)
     {
         if constexpr (is_shared_ptr<Object>::value) {
@@ -157,9 +82,7 @@ its configuration should be
             object_ = CO::create(object);
         }
     }
-/**
-@brief Return the currently stored object.
-*/
+
     const Object& object() const noexcept
     {
         return object_.object;
@@ -168,13 +91,9 @@ its configuration should be
     void init(std::shared_ptr<Repository> repos) override
     {
         BaseFunction::init(repos);
-        if constexpr (is_shared_ptr<Object>::value) {
-            if constexpr (std::is_convertible_v<typename Object::element_type*, BaseFunction*>) {
-                if (object_.object) {
-                    object_.object->init(repos);
-                }
-            }
-        }
+        with_controlled_function([&repos](const auto& controlled) {
+            controlled->init(repos);
+        });
     }
 
     Object generate() override
@@ -183,15 +102,15 @@ its configuration should be
     }
 
     bool record(const std::vector<std::any>& params,
-                const std::string& name = "") override
+                const std::string& = "") override
     {
         object_.object = std::any_cast<Object>(params.front());
         return true;
     }
 
     bool record(const std::vector<std::any>& params,
-                std::shared_ptr<const Individual> parent,
-                std::shared_ptr<const Individual> offspring,
+                std::shared_ptr<const Individual>,
+                std::shared_ptr<const Individual>,
                 const std::string& name = "") override
     {
         return record(params, name);
@@ -201,13 +120,7 @@ its configuration should be
         const std::function<void(BaseFunction::BaseFunctionPtr)>& func) const override
     {
         BaseFunction::for_each_controlled_function(func);
-        if constexpr (is_shared_ptr<Object>::value) {
-            if constexpr (std::is_convertible_v<typename Object::element_type*, BaseFunction*>) {
-                if (object_.object) {
-                    func(object_.object);
-                }
-            }
-        }
+        with_controlled_function(func);
     }
 
     unsigned int number_of_parameters() const override
@@ -217,12 +130,21 @@ its configuration should be
 
 private:
 
-/// The type of the encapsulated object.
     using CO = ControlledObject<Object>;
-/// The object.
+
     CO object_;
 
-private:
+    template<typename Action>
+    void with_controlled_function(Action&& action) const
+    {
+        if constexpr (is_shared_ptr<Object>::value) {
+            if constexpr (std::is_convertible_v<typename Object::element_type*, BaseFunction*>) {
+                if (object_.object) {
+                    action(object_.object);
+                }
+            }
+        }
+    }
 
     std::shared_ptr<Prototype> clone_impl() const override
     {
@@ -230,27 +152,11 @@ private:
     }
 };
 
-/**
-@brief IntegerVariableFunction is the VariableFunction that
-controls the integer number.
-*/
 using IntegerVariableFunction = VariableFunction<int>;
-/**
-@brief RealVariableFunction is the VariableFunction that
-controls the real number.
-*/
 using RealVariableFunction = VariableFunction<double>;
-/**
-@brief IntegerControlVariableFunction is the VariableFunction
-that controls the ::IntegerFunction.
-*/
 using IntegerControlVariableFunction = VariableFunction<std::shared_ptr<IntegerFunction>>;
-/**
-@brief RealControlVariableFunction is the VariableFunction
-that controls the ::RealFunction.
-*/
 using RealControlVariableFunction = VariableFunction<std::shared_ptr<RealFunction>>;
 
 }
 
-#endif // VARIABLE_FUNCTION_H
+#endif

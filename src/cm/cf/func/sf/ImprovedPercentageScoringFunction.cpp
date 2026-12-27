@@ -7,8 +7,8 @@
 
 namespace adef {
 
-void ImprovedPercentageScoringFunction::setup(const Configuration& /*config*/,
-                                              const PrototypeManager& /*pm*/)
+void ImprovedPercentageScoringFunction::setup(const Configuration&,
+                                              const PrototypeManager&)
 {
     problem_kind_ = Problem::MIN;
 }
