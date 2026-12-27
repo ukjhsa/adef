@@ -36,6 +36,7 @@ public:
 
     Branin() : Problem("Branin")
     {
+        configure_defaults();
     }
     Branin(const Branin& rhs) = default;
 
@@ -61,15 +62,9 @@ Branin's configuration should be
 */
     void setup(const Configuration& config, const PrototypeManager& pm) override
     {
-        problem_kind_ = MIN;
-        dimension_of_decision_space_ = 2;
-        boundaries_of_decision_space_.resize(dimension_of_decision_space_);
-        boundaries_of_decision_space_[0].lower_bound_ = -5.0;
-        boundaries_of_decision_space_[1].lower_bound_ = 0.0;
-        boundaries_of_decision_space_[0].upper_bound_ = 10.0;
-        boundaries_of_decision_space_[1].upper_bound_ = 15.0;
-        dimension_of_objective_space_ = 1;
-        optimal_solution_ = 0.39788735772973816;
+        (void)config;
+        (void)pm;
+        configure_defaults();
     }
 
     void evaluation_function(std::shared_ptr<Individual> individual) const override
@@ -91,6 +86,14 @@ Branin's configuration should be
     }
 
 private:
+
+    void configure_defaults()
+    {
+        set_decision_space({ Boundary(-5.0, 10.0), Boundary(0.0, 15.0) });
+        set_problem_kind(MIN);
+        dimension_of_objective_space_ = 1;
+        set_optimal_solution(0.39788735772973816);
+    }
 
     std::shared_ptr<Prototype> clone_impl() const override
     {
