@@ -1,6 +1,6 @@
 #include <memory>
-#include <functional>
 #include <random>
+#include <utility>
 #include "Initializer.h"
 #include "Configuration.h"
 #include "PrototypeManager.h"
@@ -12,7 +12,7 @@
 
 namespace adef {
 
-void Initializer::setup(const Configuration& config, const PrototypeManager& pm)
+void Initializer::setup(const Configuration&, const PrototypeManager&)
 {
 }
 
@@ -23,20 +23,23 @@ void Initializer::init(std::shared_ptr<Repository> repos)
 
 void Initializer::initialize(std::shared_ptr<Repository> repos) const
 {
-    auto func = std::bind(&Initializer::initialization_function,
-            std::ref(*this), repos->problem(), std::placeholders::_1);
-    repos->population()->apply_to_each_individual(func);
+    const auto problem = repos->problem();
+    repos->population()->apply_to_each_individual(
+        [this, &problem](std::shared_ptr<Individual> individual) {
+            initialization_function(problem, std::move(individual));
+        });
 }
 
 void Initializer::initialization_function(
                                   std::shared_ptr<const Problem> problem,
                                   std::shared_ptr<Individual> individual) const
 {
-    for (unsigned int idx = 0; idx < problem->dimension_of_decision_space(); ++idx) {
-        std::uniform_real_distribution<> uniform(
-                                 problem->lower_bound_of_decision_space(idx),
-                                 problem->upper_bound_of_decision_space(idx));
-        individual->variables(idx) = random_->generate(uniform);
+    const unsigned int dimension_count = problem->dimension_of_decision_space();
+    for (unsigned int dimension = 0; dimension < dimension_count; ++dimension) {
+        std::uniform_real_distribution<> distribution(
+            problem->lower_bound_of_decision_space(dimension),
+            problem->upper_bound_of_decision_space(dimension));
+        individual->variables(dimension) = random_->generate(distribution);
     }
 }
 

@@ -29,21 +29,20 @@ Population::Population(std::vector<std::shared_ptr<Individual>> individuals)
 Population::Population(const Population& rhs)
 {
     individuals_.resize(rhs.population_size());
-    for (std::size_t dim = 0; dim < rhs.population_size(); ++dim) {
-
-            individuals_[dim] = rhs.individuals_[dim]->clone();
+    for (std::size_t index = 0; index < rhs.population_size(); ++index) {
+        individuals_[index] = rhs.individuals_[index]->clone();
     }
 }
 
 void Population::setup(const Configuration& config, const PrototypeManager& pm)
 {
-    unsigned int pop_size = config.get_uint_value("population_size");
+    const unsigned int population_size = config.get_uint_value("population_size");
     auto individual = make_and_setup_type<Individual>("Individual", config, pm);
     if (!individual) {
         throw std::invalid_argument(
             "Configured \"Individual\" object must derive from Individual.");
     }
-    set_individuals(pop_size, individual);
+    set_individuals(population_size, individual);
 }
 
 void Population::set_individuals(std::size_t size,
@@ -52,12 +51,12 @@ void Population::set_individuals(std::size_t size,
     std::vector<std::shared_ptr<Individual>> next_individuals;
     next_individuals.reserve(size);
     if (prototype) {
-        for (std::size_t idx = 0; idx < size; ++idx) {
+        for (std::size_t index = 0; index < size; ++index) {
             next_individuals.push_back(prototype->clone());
         }
     }
     else {
-        for (std::size_t idx = 0; idx < size; ++idx) {
+        for (std::size_t index = 0; index < size; ++index) {
             next_individuals.push_back(std::make_shared<Individual>());
         }
     }
@@ -67,10 +66,10 @@ void Population::set_individuals(std::size_t size,
 void Population::set_individuals(
     std::vector<std::shared_ptr<Individual>> individuals)
 {
-    for (std::size_t idx = 0; idx < individuals.size(); ++idx) {
-        if (!individuals[idx]) {
+    for (std::size_t index = 0; index < individuals.size(); ++index) {
+        if (!individuals[index]) {
             throw std::invalid_argument(
-                "Population individual at index " + std::to_string(idx) +
+                "Population individual at index " + std::to_string(index) +
                 " must not be null.");
         }
     }
@@ -79,19 +78,19 @@ void Population::set_individuals(
 
 void Population::init(std::shared_ptr<Repository> repos)
 {
-    for (auto& indi : individuals_) {
-        indi->init(repos);
+    for (auto& individual : individuals_) {
+        individual->init(repos);
     }
 }
 
 std::shared_ptr<Population> Population::empty_clone() const
 {
-    Population pop;
-    pop.individuals_.resize(population_size());
-    for (std::size_t idx = 0; idx < population_size(); ++idx) {
-        pop.individuals_[idx] = individuals_[idx]->empty_clone();
+    auto empty_population = std::make_shared<Population>();
+    empty_population->individuals_.resize(population_size());
+    for (std::size_t index = 0; index < population_size(); ++index) {
+        empty_population->individuals_[index] = individuals_[index]->empty_clone();
     }
-    return std::make_shared<Population>(pop);
+    return empty_population;
 }
 
 void Population::apply_to_each_individual(
@@ -102,14 +101,13 @@ void Population::apply_to_each_individual(
 
 void Population::replace(std::shared_ptr<const Population> rhs)
 {
-    auto pop_size = individuals_.size();
-    auto rhs_pop_size = rhs->individuals_.size();
+    const auto source_size = rhs->individuals_.size();
+    if (individuals_.size() != source_size) {
+        individuals_.resize(source_size);
+    }
 
-    if (pop_size != rhs_pop_size) { individuals_.resize(rhs_pop_size); }
-
-    for (decltype(rhs_pop_size) idx = 0; idx < rhs_pop_size; ++idx) {
-
-        individuals_[idx]->replace(rhs->individuals_[idx]);
+    for (std::size_t index = 0; index < source_size; ++index) {
+        individuals_[index]->replace(rhs->individuals_[index]);
     }
 }
 
@@ -135,8 +133,8 @@ std::shared_ptr<const Individual> Population::operator[](std::size_t index) cons
 
 void Population::print(std::ostream& os) const
 {
-    for (auto ind : individuals_) {
-        ind->print(os);
+    for (const auto& individual : individuals_) {
+        individual->print(os);
     }
     os << std::endl;
 }

@@ -1,16 +1,16 @@
-#include <memory>
-#include <vector>
-#include <map>
-#include <set>
-#include <string>
-#include <limits>
-#include <cmath>
-#include <iterator>
 #include <algorithm>
+#include <cmath>
+#include <cstddef>
 #include <fstream>
+#include <map>
+#include <memory>
+#include <optional>
 #include <ostream>
+#include <set>
 #include <stdexcept>
+#include <string>
 #include <utility>
+#include <vector>
 #include "Statistics.h"
 #include "Configuration.h"
 #include "PrototypeManager.h"
@@ -23,6 +23,10 @@ namespace adef {
 
 namespace {
 
+constexpr double kDefaultSuccessError = 0.00001;
+constexpr const char* kBestFitnessFileSuffix = "_best_fitness.csv";
+constexpr const char* kCsvExtension = ".csv";
+
 void validate_success_error(double success_error)
 {
     if (!std::isfinite(success_error) || success_error < 0.0) {
@@ -31,10 +35,87 @@ void validate_success_error(double success_error)
     }
 }
 
-} // namespace
+void validate_problem_kind(Problem::ProblemKind kind)
+{
+    (void)Problem::worst_fitness(kind);
+}
+
+std::optional<Statistics::Item> find_item_by_name(
+    const std::map<Statistics::Item, std::string>& item_to_name,
+    const std::string& target_name)
+{
+    const auto found = std::find_if(
+        item_to_name.begin(),
+        item_to_name.end(),
+        [&target_name](const auto& entry) {
+            return entry.second == target_name;
+        });
+    if (found == item_to_name.end()) {
+        return std::nullopt;
+    }
+    return found->first;
+}
+
+bool is_item_tracked(const std::vector<std::string>& tracked_names,
+                     const std::string& item_name)
+{
+    return std::find(tracked_names.begin(), tracked_names.end(), item_name) !=
+           tracked_names.end();
+}
+
+bool is_better_or_replaces_nan(Problem::ProblemKind kind,
+                               double candidate,
+                               double current_best)
+{
+    return Problem::is_better(kind, candidate, current_best) ||
+           (std::isnan(current_best) && !std::isnan(candidate));
+}
+
+double find_best_fitness_in_population(const Population& population,
+                                       Problem::ProblemKind kind)
+{
+    const auto population_size = population.population_size();
+    double best_fitness = population.at(0)->fitness();
+    for (std::size_t individual_index = 1;
+         individual_index < population_size;
+         ++individual_index) {
+        const double candidate_fitness = population.at(individual_index)->fitness();
+        if (is_better_or_replaces_nan(kind, candidate_fitness, best_fitness)) {
+            best_fitness = candidate_fitness;
+        }
+    }
+    return best_fitness;
+}
+
+std::vector<std::string> parse_and_validate_item_names(
+    const Configuration& config,
+    const std::map<Statistics::Item, std::string>& item_to_name)
+{
+    std::vector<std::string> parsed_names;
+    std::set<std::string> seen_names;
+    auto item_config = config.get_config("item");
+    const auto item_count = item_config.get_array_size();
+    parsed_names.reserve(item_count);
+
+    for (unsigned int item_index = 0; item_index < item_count; ++item_index) {
+        std::string item_name = item_config.get_string_value(item_index);
+        if (!find_item_by_name(item_to_name, item_name).has_value()) {
+            throw std::invalid_argument(
+                "Invalid Statistics item name: \"" + item_name + "\".");
+        }
+        if (!seen_names.insert(item_name).second) {
+            throw std::invalid_argument(
+                "Duplicate Statistics item name: \"" + item_name + "\".");
+        }
+        parsed_names.push_back(std::move(item_name));
+    }
+    return parsed_names;
+}
+
+}
 
 Statistics::Statistics() :
-    success_error_(0.00001),
+    success_error_(kDefaultSuccessError),
     best_fitness_so_far_(Problem::worst_fitness(Problem::MIN)),
     problem_kind_(Problem::MIN),
     has_best_fitness_so_far_(false),
@@ -56,37 +137,15 @@ Statistics::Statistics(std::vector<Item> items, double success_error) :
     names_of_items_ = std::move(validated_names);
 }
 
-void Statistics::setup(const Configuration& config, const PrototypeManager& pm)
+void Statistics::setup(const Configuration& config, const PrototypeManager&)
 {
-    (void)pm;
     auto success_error_config = config.get_config("success_error");
-    const double parsed_success_error = success_error_config.is_null() ?
-                        0.00001 : success_error_config.get_double_value();
+    const double parsed_success_error =
+        success_error_config.is_null() ? kDefaultSuccessError
+                                       : success_error_config.get_double_value();
     validate_success_error(parsed_success_error);
 
-    std::vector<std::string> parsed_names;
-    std::set<std::string> seen_names;
-    auto item_config = config.get_config("item");
-    auto item_config_size = item_config.get_array_size();
-    parsed_names.reserve(item_config_size);
-    for (decltype(item_config_size) idx = 0; idx < item_config_size; ++idx) {
-        std::string item_name = item_config.get_string_value(idx);
-        const auto found = std::find_if(
-            map_item_to_name_.begin(),
-            map_item_to_name_.end(),
-            [&item_name](const auto& pair) {
-                return pair.second == item_name;
-            });
-        if (found == map_item_to_name_.end()) {
-            throw std::invalid_argument(
-                "Invalid Statistics item name: \"" + item_name + "\".");
-        }
-        if (!seen_names.insert(item_name).second) {
-            throw std::invalid_argument(
-                "Duplicate Statistics item name: \"" + item_name + "\".");
-        }
-        parsed_names.push_back(std::move(item_name));
-    }
+    auto parsed_names = parse_and_validate_item_names(config, map_item_to_name_);
 
     success_error_ = parsed_success_error;
     names_of_items_ = std::move(parsed_names);
@@ -111,15 +170,9 @@ std::vector<Statistics::Item> Statistics::items() const
 {
     std::vector<Item> result;
     result.reserve(names_of_items_.size());
-    for (const auto& name : names_of_items_) {
-        const auto found = std::find_if(
-            map_item_to_name_.begin(),
-            map_item_to_name_.end(),
-            [&name](const auto& pair) {
-                return pair.second == name;
-            });
-        if (found != map_item_to_name_.end()) {
-            result.push_back(found->first);
+    for (const auto& item_name : names_of_items_) {
+        if (const auto item = find_item_by_name(map_item_to_name_, item_name)) {
+            result.push_back(*item);
         }
     }
     return result;
@@ -130,13 +183,13 @@ std::vector<std::string> Statistics::convert_and_validate_items(
 {
     std::vector<std::string> names;
     names.reserve(items.size());
-    std::set<Item> seen;
+    std::set<Item> seen_items;
     for (const auto item : items) {
         const auto found = map_item_to_name_.find(item);
         if (found == map_item_to_name_.end()) {
             throw std::invalid_argument("Invalid Statistics::Item enumerator.");
         }
-        if (!seen.insert(item).second) {
+        if (!seen_items.insert(item).second) {
             throw std::invalid_argument(
                 "Duplicate Statistics item: \"" + found->second + "\".");
         }
@@ -192,33 +245,21 @@ double Statistics::evolve_error(std::shared_ptr<const Repository> repos) const
     }
     const auto problem = repos->problem();
     if (!has_best_fitness_so_far_) {
-        const double worst = problem->worst_fitness();
+        const double worst_fitness = problem->worst_fitness();
         return problem->problem_type() == Problem::MIN
-                   ? (worst - problem->optimal_solution())
-                   : (problem->optimal_solution() - worst);
+                   ? (worst_fitness - problem->optimal_solution())
+                   : (problem->optimal_solution() - worst_fitness);
     }
     return problem->error_to_optimal(best_fitness_so_far_, success_error_);
 }
 
 void Statistics::store_statistics_all_individuals(
-                                         Item item,
-                                         const AllIndividualsValueList& values)
+    Item item,
+    const AllIndividualsValueList& values)
 {
-    // get the name of the item
-    std::string name = map_item_to_name_.at(item);
-    // check whether the name of the item is in the statistical items
-    auto result = std::find(std::begin(names_of_items_),
-                            std::end(names_of_items_),
-                            name);
-    // if found, store it
-    if (result != std::end(names_of_items_)) {
-        auto search = statistics_all_individuals_.find(item);
-        if (search != statistics_all_individuals_.end()) {
-            search->second.push_back(values);
-        }
-        else {
-            statistics_all_individuals_[item].push_back(values);
-        }
+    const std::string& item_name = map_item_to_name_.at(item);
+    if (is_item_tracked(names_of_items_, item_name)) {
+        statistics_all_individuals_[item].push_back(values);
     }
 }
 
@@ -230,50 +271,54 @@ void Statistics::output_statistics(const std::string& prefix) const
 
 void Statistics::output_all_statistical_items(const std::string& prefix) const
 {
-    for (auto& name : names_of_items_) {
-        // find key (item) with specific element (name)
-        auto result = std::find_if(std::begin(map_item_to_name_),
-                                   std::end(map_item_to_name_),
-                                   [&name](const auto &pair) {
-                                        return pair.second == name;
-                                   });
-        // it should always be found
-        if (result != std::end(map_item_to_name_)) {
-            output_statistical_items(prefix + "_" + name + ".csv",
-                        statistics_all_individuals_.at(result->first));
+    for (const auto& item_name : names_of_items_) {
+        if (const auto item = find_item_by_name(map_item_to_name_, item_name)) {
+            output_statistical_items(
+                prefix + "_" + item_name + kCsvExtension,
+                statistics_all_individuals_.at(*item));
         }
     }
 }
 
-void Statistics::output_statistical_items(const std::string& file_name,
-                    const GenerationList<AllIndividualsValueList>& data) const
+void Statistics::output_statistical_items(
+    const std::string& file_name,
+    const GenerationList<AllIndividualsValueList>& data) const
 {
-    std::ofstream ofs(file_name);
-    ofs << "Gen,";
-    auto pop_size = data.front().size();
-    for (decltype(pop_size) idx = 0; idx < pop_size; ++idx) {
-        ofs << "ind" << idx+1 << ",";
+    std::ofstream output(file_name);
+    output << "Gen,";
+    const auto population_size = data.front().size();
+    for (std::size_t individual_index = 0;
+         individual_index < population_size;
+         ++individual_index) {
+        output << "ind" << (individual_index + 1) << ",";
     }
-    ofs << std::endl;
+    output << std::endl;
 
-    auto generation = data.size();
-    for (decltype(generation) gen = 0; gen < generation; ++gen) {
-        ofs << gen+1 << ",";
+    const auto generation_count = data.size();
+    for (std::size_t generation_index = 0;
+         generation_index < generation_count;
+         ++generation_index) {
+        output << (generation_index + 1) << ",";
 
-        for (decltype(pop_size) idx = 0; idx < pop_size; ++idx) {
-            ofs << data.at(gen).at(idx) << ",";
+        for (std::size_t individual_index = 0;
+             individual_index < population_size;
+             ++individual_index) {
+            output << data.at(generation_index).at(individual_index) << ",";
         }
-        ofs << std::endl;
+        output << std::endl;
     }
 }
 
 void Statistics::output_best_fitness(const std::string& prefix) const
 {
-    std::ofstream ofs(prefix + "_" + "best_fitness" + ".csv");
-    ofs << "Gen,best_fitness" << std::endl;
+    std::ofstream output(prefix + kBestFitnessFileSuffix);
+    output << "Gen,best_fitness" << std::endl;
 
-    for (std::size_t gen = 0; gen < best_fitness_.size(); ++gen) {
-        ofs << gen+1 << "," << best_fitness_.at(gen) << std::endl;
+    for (std::size_t generation_index = 0;
+         generation_index < best_fitness_.size();
+         ++generation_index) {
+        output << (generation_index + 1) << ","
+               << best_fitness_.at(generation_index) << std::endl;
     }
 }
 
@@ -289,53 +334,44 @@ void Statistics::take_statistics(std::shared_ptr<const Repository> repos)
         throw std::invalid_argument(
             "Statistics::take_statistics received an incomplete Repository");
     }
-    auto pop = repos->population();
-    auto pop_size = pop->population_size();
-    if (pop_size == 0) {
+    const auto population = repos->population();
+    if (population->population_size() == 0) {
         throw std::out_of_range("Population is empty");
     }
 
     const auto kind = repos->problem()
                           ? repos->problem()->problem_type()
                           : problem_kind_;
-    (void)Problem::worst_fitness(kind);
+    validate_problem_kind(kind);
     problem_kind_ = kind;
 
-    double best = pop->at(0)->fitness();
-    for (std::size_t idx = 1; idx < pop_size; ++idx) {
+    const double generation_best =
+        find_best_fitness_in_population(*population, kind);
 
-        auto individual_fitness = pop->at(idx)->fitness();
-        if (Problem::is_better(kind, individual_fitness, best) ||
-            (std::isnan(best) && !std::isnan(individual_fitness))) {
-            best = individual_fitness;
-        }
-    }
-
-    best_fitness_.push_back(best);
-    update_best_fitness_so_far(best);
+    best_fitness_.push_back(generation_best);
+    update_best_fitness_so_far(generation_best);
 }
 
 void Statistics::take_statistics_population(
-                                 Item item,
-                                 std::shared_ptr<const Population> population)
+    Item item,
+    std::shared_ptr<const Population> population)
 {
-    auto pop_size = population->population_size();
+    const auto population_size = population->population_size();
 
-    AllIndividualsValueList pop_fitness(pop_size);
-    for (std::size_t idx = 0; idx < pop_size; ++idx) {
-
-        auto individual_fitness = population->at(idx)->fitness();
-
-        pop_fitness[idx] = individual_fitness;
+    AllIndividualsValueList population_fitness(population_size);
+    for (std::size_t individual_index = 0;
+         individual_index < population_size;
+         ++individual_index) {
+        population_fitness[individual_index] =
+            population->at(individual_index)->fitness();
     }
-    store_statistics_all_individuals(item, pop_fitness);
+    store_statistics_all_individuals(item, population_fitness);
 }
 
 void Statistics::update_best_fitness_so_far(double fitness)
 {
     if (!has_best_fitness_so_far_ ||
-        Problem::is_better(problem_kind_, fitness, best_fitness_so_far_) ||
-        (std::isnan(best_fitness_so_far_) && !std::isnan(fitness))) {
+        is_better_or_replaces_nan(problem_kind_, fitness, best_fitness_so_far_)) {
         best_fitness_so_far_ = fitness;
         has_best_fitness_so_far_ = true;
     }

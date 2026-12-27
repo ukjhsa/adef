@@ -1,14 +1,15 @@
-#include <memory>
-#include <vector>
-#include <string>
-#include <map>
-#include <set>
-#include <fstream>
-#include <ostream>
 #include <cmath>
+#include <cstddef>
+#include <fstream>
 #include <limits>
+#include <map>
+#include <memory>
+#include <ostream>
+#include <set>
 #include <stdexcept>
+#include <string>
 #include <utility>
+#include <vector>
 #include "SystemStatistics.h"
 #include "Configuration.h"
 #include "Experiment.h"
@@ -20,11 +21,36 @@ namespace adef {
 
 namespace {
 
+constexpr const char* kProblemOrderField = "problem_order";
+constexpr const char* kAlgorithmOrderField = "algorithm_order";
+constexpr const char* kAxisHeaderLabel = "Problem/Algorithm";
+constexpr const char* kSuccessPerformanceSubHeader = ",NFE,SRun,SRate,SP";
+constexpr const char* kEmptySuccessPerformanceCells = ",,,,";
+
 struct ParsedAxisOrder
 {
     SystemStatistics::OrderMode mode = SystemStatistics::OrderMode::Name;
     std::vector<std::string> custom_order;
 };
+
+void validate_problem_kind(Problem::ProblemKind kind)
+{
+    (void)Problem::worst_fitness(kind);
+}
+
+bool is_zero_error(double error)
+{
+    return std::abs(error - 0.0) < std::numeric_limits<double>::epsilon();
+}
+
+void record_observed_name(const std::string& name,
+                          std::vector<std::string>& ordered_names,
+                          std::set<std::string>& seen_names)
+{
+    if (seen_names.insert(name).second) {
+        ordered_names.push_back(name);
+    }
+}
 
 std::string format_name_list(const std::vector<std::string>& names)
 {
@@ -118,18 +144,20 @@ ParsedAxisOrder parse_axis_order(const Configuration& config,
             "\". Expected \"name\", \"input\", or an array of strings.");
     }
     if (field.is_array()) {
-        const unsigned int size = field.get_array_size();
+        const unsigned int element_count = field.get_array_size();
         std::vector<std::string> names;
-        names.reserve(size);
-        for (unsigned int idx = 0; idx < size; ++idx) {
-            auto elem = field.get_config(idx);
-            if (!elem.is_string()) {
+        names.reserve(element_count);
+        for (unsigned int element_index = 0;
+             element_index < element_count;
+             ++element_index) {
+            auto element = field.get_config(element_index);
+            if (!element.is_string()) {
                 throw std::invalid_argument(
                     "Invalid SystemStatistics \"" + field_name +
-                    "\" element at index " + std::to_string(idx) +
+                    "\" element at index " + std::to_string(element_index) +
                     ": expected a string.");
             }
-            names.push_back(elem.get_string_value());
+            names.push_back(element.get_string_value());
         }
         validate_no_duplicates(names, field_name);
         return ParsedAxisOrder{SystemStatistics::OrderMode::Custom,
@@ -145,10 +173,10 @@ void collect_present_names(const ProblemAlgorithmMap& data,
                            std::set<std::string>& problem_names,
                            std::set<std::string>& algorithm_names)
 {
-    for (const auto& problem2map : data) {
-        problem_names.insert(problem2map.first);
-        for (const auto& algorithm2item : problem2map.second) {
-            algorithm_names.insert(algorithm2item.first);
+    for (const auto& problem_entry : data) {
+        problem_names.insert(problem_entry.first);
+        for (const auto& algorithm_entry : problem_entry.second) {
+            algorithm_names.insert(algorithm_entry.first);
         }
     }
 }
@@ -225,16 +253,110 @@ std::vector<std::string> resolve_axis_order(
         "Invalid SystemStatistics \"" + field_name + "\" order mode.");
 }
 
-} // namespace
+void write_algorithm_header_row(std::ostream& output,
+                                const std::vector<std::string>& algorithm_names)
+{
+    output << kAxisHeaderLabel << ",";
+    for (const auto& algorithm_name : algorithm_names) {
+        output << algorithm_name << ",";
+    }
+    output << std::endl;
+}
+
+template<typename ProblemAlgorithmItemMapT>
+void write_problem_summary_row(std::ostream& output,
+                               const std::string& problem_name,
+                               const ProblemAlgorithmItemMapT& data,
+                               const std::vector<std::string>& algorithm_names)
+{
+    output << problem_name << ",";
+    const auto problem_it = data.find(problem_name);
+    if (problem_it != data.end()) {
+        const auto& algorithm_summaries = problem_it->second;
+        for (const auto& algorithm_name : algorithm_names) {
+            const auto algorithm_it = algorithm_summaries.find(algorithm_name);
+            if (algorithm_it != algorithm_summaries.end()) {
+                const auto& summary = algorithm_it->second;
+                output << "\"" << summary.best_ << std::endl
+                       << summary.worst_ << std::endl
+                       << summary.mean_ << std::endl
+                       << summary.stddev_ << "\"" << ",";
+            }
+            else {
+                output << ",";
+            }
+        }
+    }
+    output << std::endl;
+}
+
+void write_success_performance_header(
+    std::ostream& output,
+    const std::vector<std::string>& algorithm_names)
+{
+    output << kAxisHeaderLabel << ",";
+    for (const auto& algorithm_name : algorithm_names) {
+        output << algorithm_name << kEmptySuccessPerformanceCells;
+    }
+    output << std::endl;
+    for (std::size_t algorithm_index = 0;
+         algorithm_index < algorithm_names.size();
+         ++algorithm_index) {
+        output << kSuccessPerformanceSubHeader;
+    }
+    output << std::endl;
+}
+
+template<typename SuccessPerformanceT>
+void write_success_performance_cell(std::ostream& output,
+                                    const SuccessPerformanceT& performance)
+{
+    if (performance.successful_run_ > 0) {
+        output << performance.NFE_;
+    }
+    output << ",";
+    output << performance.successful_run_ << ","
+           << performance.successful_rate_ << ",";
+    if (performance.successful_run_ > 0) {
+        output << performance.NFE_ / performance.successful_rate_;
+    }
+    output << ",";
+}
+
+template<typename ProblemAlgorithmSPMapT>
+void write_problem_success_performance_row(
+    std::ostream& output,
+    const std::string& problem_name,
+    const ProblemAlgorithmSPMapT& success_data,
+    const std::vector<std::string>& algorithm_names)
+{
+    output << problem_name << ",";
+    const auto problem_it = success_data.find(problem_name);
+    if (problem_it != success_data.end()) {
+        const auto& algorithm_performances = problem_it->second;
+        for (const auto& algorithm_name : algorithm_names) {
+            const auto algorithm_it = algorithm_performances.find(algorithm_name);
+            if (algorithm_it != algorithm_performances.end()) {
+                write_success_performance_cell(output, algorithm_it->second);
+            }
+            else {
+                output << kEmptySuccessPerformanceCells;
+            }
+        }
+    }
+    output << std::endl;
+}
+
+}
 
 SystemStatistics::SystemStatistics(Config config)
 {
     validate_axis_config(config.problem_order_mode,
                          config.problem_order,
-                         "problem_order");
+                         kProblemOrderField);
     validate_axis_config(config.algorithm_order_mode,
                          config.algorithm_order,
-                         "algorithm_order");
+                         kAlgorithmOrderField);
 
     problem_order_mode_ = config.problem_order_mode;
     problem_order_ = std::move(config.problem_order);
@@ -243,11 +365,10 @@ SystemStatistics::SystemStatistics(Config config)
 }
 
 void SystemStatistics::setup(const Configuration& config,
-                             const PrototypeManager& pm)
+                             const PrototypeManager&)
 {
-    (void)pm;
-    auto new_problem_order = parse_axis_order(config, "problem_order");
-    auto new_algorithm_order = parse_axis_order(config, "algorithm_order");
+    auto new_problem_order = parse_axis_order(config, kProblemOrderField);
+    auto new_algorithm_order = parse_axis_order(config, kAlgorithmOrderField);
 
     problem_order_mode_ = new_problem_order.mode;
     problem_order_ = std::move(new_problem_order.custom_order);
@@ -266,14 +387,14 @@ void SystemStatistics::setup(const Configuration& config,
 
 void SystemStatistics::set_problem_order_mode(OrderMode mode)
 {
-    validate_non_custom_mode(mode, "problem_order", "set_problem_order");
+    validate_non_custom_mode(mode, kProblemOrderField, "set_problem_order");
     problem_order_mode_ = mode;
     problem_order_.clear();
 }
 
 void SystemStatistics::set_problem_order(const std::vector<std::string>& order)
 {
-    validate_no_duplicates(order, "problem_order");
+    validate_no_duplicates(order, kProblemOrderField);
     std::vector<std::string> copy = order;
     problem_order_ = std::move(copy);
     problem_order_mode_ = OrderMode::Custom;
@@ -281,14 +402,14 @@ void SystemStatistics::set_problem_order(const std::vector<std::string>& order)
 
 void SystemStatistics::set_algorithm_order_mode(OrderMode mode)
 {
-    validate_non_custom_mode(mode, "algorithm_order", "set_algorithm_order");
+    validate_non_custom_mode(mode, kAlgorithmOrderField, "set_algorithm_order");
     algorithm_order_mode_ = mode;
     algorithm_order_.clear();
 }
 
 void SystemStatistics::set_algorithm_order(const std::vector<std::string>& order)
 {
-    validate_no_duplicates(order, "algorithm_order");
+    validate_no_duplicates(order, kAlgorithmOrderField);
     std::vector<std::string> copy = order;
     algorithm_order_ = std::move(copy);
     algorithm_order_mode_ = OrderMode::Custom;
@@ -301,21 +422,21 @@ void SystemStatistics::validate_order(
     if (problem_order_mode_ == OrderMode::Custom) {
         const std::set<std::string> present_problems(problems.begin(),
                                                      problems.end());
-        validate_custom_exact_match("problem_order",
+        validate_custom_exact_match(kProblemOrderField,
                                     problem_order_,
                                     present_problems);
     }
     if (algorithm_order_mode_ == OrderMode::Custom) {
         const std::set<std::string> present_algorithms(algorithms.begin(),
                                                        algorithms.end());
-        validate_custom_exact_match("algorithm_order",
+        validate_custom_exact_match(kAlgorithmOrderField,
                                     algorithm_order_,
                                     present_algorithms);
     }
 }
 
 void SystemStatistics::take_statistics(
-                                std::shared_ptr<const Experiment> experiment)
+    std::shared_ptr<const Experiment> experiment)
 {
     if (!experiment || !experiment->repository() ||
         !experiment->repository()->problem() || !experiment->statistics()) {
@@ -325,34 +446,27 @@ void SystemStatistics::take_statistics(
 
     const auto problem = experiment->repository()->problem();
     const auto problem_kind = problem->problem_type();
-    auto key = problem->name();
-    auto value_key = experiment->repository()->algorithm_name();
+    const auto problem_name = problem->name();
+    const auto algorithm_name = experiment->repository()->algorithm_name();
 
-    auto fes_item =
+    const auto fes_summary =
         calculate_statistics_items(experiment->statistics()->fes(), Problem::MIN);
-    auto error_item =
+    const auto error_summary =
         calculate_statistics_items(experiment->statistics()->error(), Problem::MIN);
-    auto best_fitness_item =
+    const auto best_fitness_summary =
         calculate_statistics_items(experiment->statistics()->best_fitness(),
                                    problem_kind);
-    auto sp_item =
+    const auto success_performance =
         calculate_statistics_sp(experiment->statistics()->fes(),
                                 experiment->statistics()->error());
 
-    map_fes_[key][value_key] = fes_item;
-    map_error_[key][value_key] = error_item;
-    map_best_fitness_[key][value_key] = best_fitness_item;
-    map_sp_[key][value_key] = sp_item;
+    map_fes_[problem_name][algorithm_name] = fes_summary;
+    map_error_[problem_name][algorithm_name] = error_summary;
+    map_best_fitness_[problem_name][algorithm_name] = best_fitness_summary;
+    map_sp_[problem_name][algorithm_name] = success_performance;
 
-    if (observed_problem_set_.find(key) == observed_problem_set_.end()) {
-        observed_problems_.push_back(key);
-        observed_problem_set_.insert(key);
-    }
-    if (observed_algorithm_set_.find(value_key) ==
-        observed_algorithm_set_.end()) {
-        observed_algorithms_.push_back(value_key);
-        observed_algorithm_set_.insert(value_key);
-    }
+    record_observed_name(problem_name, observed_problems_, observed_problem_set_);
+    record_observed_name(algorithm_name, observed_algorithms_, observed_algorithm_set_);
 }
 
 void SystemStatistics::output_statistics(const std::string& prefix) const
@@ -365,10 +479,10 @@ void SystemStatistics::output_statistics(const std::string& prefix) const
     collect_present_names(map_sp_, present_problems, present_algorithms);
 
     const auto problem_names = resolve_axis_order(
-        "problem_order", problem_order_mode_, problem_order_,
+        kProblemOrderField, problem_order_mode_, problem_order_,
         present_problems, observed_problems_);
     const auto algorithm_names = resolve_axis_order(
-        "algorithm_order", algorithm_order_mode_, algorithm_order_,
+        kAlgorithmOrderField, algorithm_order_mode_, algorithm_order_,
         present_algorithms, observed_algorithms_);
 
     write_statistics_item(prefix + "_FEs.csv",
@@ -390,16 +504,16 @@ void SystemStatistics::output_statistics(const std::string& prefix) const
 }
 
 SystemStatistics::Item SystemStatistics::calculate_statistics_items(
-                                const std::vector<double>& data) const
+    const std::vector<double>& data) const
 {
     return calculate_statistics_items(data, Problem::MIN);
 }
 
 SystemStatistics::Item SystemStatistics::calculate_statistics_items(
-                                const std::vector<double>& data,
-                                Problem::ProblemKind kind) const
+    const std::vector<double>& data,
+    Problem::ProblemKind kind) const
 {
-    (void)Problem::worst_fitness(kind);
+    validate_problem_kind(kind);
     if (data.empty()) {
         throw std::invalid_argument(
             "SystemStatistics::calculate_statistics_items received empty data");
@@ -409,17 +523,16 @@ SystemStatistics::Item SystemStatistics::calculate_statistics_items(
     item.best_ = data.front();
     item.worst_ = data.front();
     item.mean_ = 0.0;
-    for (auto&& run : data) {
-        if (Problem::is_better(kind, run, item.best_)) { item.best_ = run; }
-        if (Problem::is_better(kind, item.worst_, run)) { item.worst_ = run; }
-        item.mean_ += run;
+    for (const double value : data) {
+        if (Problem::is_better(kind, value, item.best_)) { item.best_ = value; }
+        if (Problem::is_better(kind, item.worst_, value)) { item.worst_ = value; }
+        item.mean_ += value;
     }
     item.mean_ /= data.size();
 
     item.stddev_ = 0.0;
-    for (auto&& run : data) {
-        item.stddev_ += (run - item.mean_) *
-                       (run - item.mean_);
+    for (const double value : data) {
+        item.stddev_ += (value - item.mean_) * (value - item.mean_);
     }
     item.stddev_ /= data.size();
     item.stddev_ = std::sqrt(item.stddev_);
@@ -428,150 +541,98 @@ SystemStatistics::Item SystemStatistics::calculate_statistics_items(
 }
 
 SystemStatistics::SuccessPerformance SystemStatistics::calculate_statistics_sp(
-                                        const std::vector<double>& FEs,
-                                        const std::vector<double>& Error) const
+    const std::vector<double>& FEs,
+    const std::vector<double>& Error) const
 {
-    auto total_runs = FEs.size();
+    const auto total_runs = FEs.size();
     if (total_runs != Error.size()) {
         throw std::runtime_error("SystemStatistics accepts different \
                                  total runs of data");
     }
 
-    SuccessPerformance sp;
-    sp.NFE_ = 0.0; sp.successful_run_ = 0; sp.successful_rate_ = 0.0;
-    for (decltype(total_runs) times = 0; times < total_runs; ++times) {
-
-        auto error = Error[times];
-        if (std::abs(error - 0.0) <
-            std::numeric_limits<decltype(error)>::epsilon()) {
-
-            sp.NFE_ += FEs[times];
-            sp.successful_run_ += 1;
+    SuccessPerformance performance;
+    performance.NFE_ = 0.0;
+    performance.successful_run_ = 0;
+    performance.successful_rate_ = 0.0;
+    for (std::size_t run_index = 0; run_index < total_runs; ++run_index) {
+        if (is_zero_error(Error[run_index])) {
+            performance.NFE_ += FEs[run_index];
+            performance.successful_run_ += 1;
         }
     }
-    sp.NFE_ /= total_runs;
-    sp.successful_rate_ = static_cast<double>(sp.successful_run_) / total_runs;
+    performance.NFE_ /= total_runs;
+    performance.successful_rate_ =
+        static_cast<double>(performance.successful_run_) / total_runs;
 
-    return sp;
+    return performance;
 }
 
 void SystemStatistics::output_statistics_item(
-                                    const std::string& file_name,
-                                    const ProblemAlgorithmItemMap& data) const
+    const std::string& file_name,
+    const ProblemAlgorithmItemMap& data) const
 {
     std::set<std::string> present_problems;
     std::set<std::string> present_algorithms;
     collect_present_names(data, present_problems, present_algorithms);
 
     const auto problem_names = resolve_axis_order(
-        "problem_order", problem_order_mode_, problem_order_,
+        kProblemOrderField, problem_order_mode_, problem_order_,
         present_problems, observed_problems_);
     const auto algorithm_names = resolve_axis_order(
-        "algorithm_order", algorithm_order_mode_, algorithm_order_,
+        kAlgorithmOrderField, algorithm_order_mode_, algorithm_order_,
         present_algorithms, observed_algorithms_);
 
     write_statistics_item(file_name, data, problem_names, algorithm_names);
 }
 
 void SystemStatistics::write_statistics_item(
-                                    const std::string& file_name,
-                                    const ProblemAlgorithmItemMap& data,
-                                    const std::vector<std::string>& problem_names,
-                                    const std::vector<std::string>& algorithm_names) const
+    const std::string& file_name,
+    const ProblemAlgorithmItemMap& data,
+    const std::vector<std::string>& problem_names,
+    const std::vector<std::string>& algorithm_names) const
 {
-    std::ofstream ofs(file_name);
-    if (ofs.is_open()) {
-        // output
-        // The horizontal axis is the name of algorithm
-        ofs << "Problem/Algorithm" << ",";
-        for (auto&& algorithm : algorithm_names) {
-            ofs << algorithm << ",";
-        }
-        ofs << std::endl;
-        // The vertical axis is the name of problem
-        for (auto&& p : problem_names) {
-            ofs << p << ",";
-            if (data.find(p) != data.end()) {
-                for (auto&& a : algorithm_names) {
-                    if (data.at(p).find(a) != data.at(p).end()) {
-                        ofs << "\"" << data.at(p).at(a).best_ << std::endl <<
-                                      data.at(p).at(a).worst_ << std::endl <<
-                                      data.at(p).at(a).mean_ << std::endl <<
-                                      data.at(p).at(a).stddev_ << "\"" << ",";
-                    }
-                    else {
-                        ofs << ",";
-                    }
-                }
-            }
-            ofs << std::endl;
-        }
+    std::ofstream output(file_name);
+    if (!output.is_open()) {
+        return;
+    }
+
+    write_algorithm_header_row(output, algorithm_names);
+    for (const auto& problem_name : problem_names) {
+        write_problem_summary_row(output, problem_name, data, algorithm_names);
     }
 }
 
 void SystemStatistics::output_success_performance(
-                                        const std::string& file_name) const
+    const std::string& file_name) const
 {
     std::set<std::string> present_problems;
     std::set<std::string> present_algorithms;
     collect_present_names(map_sp_, present_problems, present_algorithms);
 
     const auto problem_names = resolve_axis_order(
-        "problem_order", problem_order_mode_, problem_order_,
+        kProblemOrderField, problem_order_mode_, problem_order_,
         present_problems, observed_problems_);
     const auto algorithm_names = resolve_axis_order(
-        "algorithm_order", algorithm_order_mode_, algorithm_order_,
+        kAlgorithmOrderField, algorithm_order_mode_, algorithm_order_,
         present_algorithms, observed_algorithms_);
 
     write_success_performance(file_name, problem_names, algorithm_names);
 }
 
 void SystemStatistics::write_success_performance(
-                                        const std::string& file_name,
-                                        const std::vector<std::string>& problem_names,
-                                        const std::vector<std::string>& algorithm_names) const
+    const std::string& file_name,
+    const std::vector<std::string>& problem_names,
+    const std::vector<std::string>& algorithm_names) const
 {
-    std::ofstream ofs(file_name);
-    if (ofs.is_open()) {
-        // output
-        // The horizontal axis is the name of algorithm
-        ofs << "Problem/Algorithm" << ",";
-        for (auto&& algorithm : algorithm_names) {
-            ofs << algorithm << ",,,,";
-        }
-        ofs << std::endl;
-        for (std::size_t cter = 0; cter < algorithm_names.size(); ++cter) {
-            ofs << ",NFE,SRun,SRate,SP";
-        }
-        ofs << std::endl;
-        // The vertical axis is the name of problem
-        for (auto&& p : problem_names) {
-            ofs << p << ",";
+    std::ofstream output(file_name);
+    if (!output.is_open()) {
+        return;
+    }
 
-            if (map_sp_.find(p) != map_sp_.end()) {
-                for (auto&& a : algorithm_names) {
-                    if (map_sp_.at(p).find(a) != map_sp_.at(p).end()) {
-
-                        auto&& sp = map_sp_.at(p).at(a);
-
-                        if (sp.successful_run_ > 0) {
-                            ofs << sp.NFE_;
-                        }
-                        ofs << ",";
-                        ofs << sp.successful_run_ << ","
-                            << sp.successful_rate_ << ",";
-                        if (sp.successful_run_ > 0) {
-                            ofs << sp.NFE_ / sp.successful_rate_;
-                        }
-                        ofs << ",";
-                    }
-                    else {
-                        ofs << ",,,,";
-                    }
-                }
-            }
-            ofs << std::endl;
-        }
+    write_success_performance_header(output, algorithm_names);
+    for (const auto& problem_name : problem_names) {
+        write_problem_success_performance_row(
+            output, problem_name, map_sp_, algorithm_names);
     }
 }
 
