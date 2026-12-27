@@ -1,5 +1,6 @@
 #include <cstddef>
 #include <memory>
+#include <utility>
 #include <vector>
 #include "cm/SdeFControlMechanism.h"
 #include "cm/cp/ControlParameter.h"
@@ -75,6 +76,11 @@ SdeFControlMechanism::SdeFControlMechanism()
     repair_policy_ = ParameterRepairPolicy::fractional();
 }
 
+SdeFControlMechanism::SdeFControlMechanism(Config config) :
+    ControlMechanism<double>(std::move(config), ParameterRepairPolicy::fractional())
+{
+}
+
 SdeFControlMechanism::SdeFControlMechanism(const SdeFControlMechanism& rhs) :
     ControlMechanism<double>(rhs),
     parent_parameter_snapshot_(rhs.parent_parameter_snapshot_
@@ -93,6 +99,12 @@ void SdeFControlMechanism::init(std::shared_ptr<Repository> repos)
 ParameterRepairPolicy SdeFControlMechanism::default_repair_policy() const noexcept
 {
     return ParameterRepairPolicy::fractional();
+}
+
+void SdeFControlMechanism::on_parameter_changed()
+{
+    parent_parameter_snapshot_.reset();
+    snapshot_prepared_indices_.clear();
 }
 
 void SdeFControlMechanism::prepare(std::shared_ptr<Repository> repos)

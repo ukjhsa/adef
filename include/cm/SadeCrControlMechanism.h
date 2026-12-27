@@ -35,6 +35,18 @@ public:
     using T = double;
 /// The type of the object.
     using Object = typename ControlMechanism<T>::Object;
+/// @copydoc ControlMechanism::Config
+    using Config = ControlMechanism<double>::Config;
+
+    SadeCrControlMechanism() = default;
+/**
+@brief Construct a SadeCrControlMechanism directly from a ControlMechanism<double>::Config.
+@exception std::invalid_argument if any required component or update entry is
+           null, @c repair_policy is incompatible with @c range, or a constant
+           initial value lies outside @c range.
+*/
+    explicit SadeCrControlMechanism(Config config);
+    SadeCrControlMechanism(const SadeCrControlMechanism& rhs) = default;
 
 /**
 @brief Clone the current class.
