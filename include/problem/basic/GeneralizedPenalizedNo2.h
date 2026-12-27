@@ -14,189 +14,174 @@
 namespace adef {
 
 /**
-@brief GeneralizedPenalizedNo2 function.
+@brief Generalized Penalized No.2 minimization benchmark problem (1 objective).
 
-@par The configuration
-GeneralizedPenalizedNo2 has no extra configurations.@n
-It has fixed configurations:
-- kind: min
-- dimension_of_objective_space: 1
-.
-It has default configurations:
-- dimension_of_decision_space: 30
-- lower_bound_of_decision_space: -50.0
-- upper_bound_of_decision_space: 50.0
-- optimal_solution: 0.0
-.
-See setup() for the details.
+Defaults: dimension = 30, bounds = [-50.0, 50.0], optimal_solution = 0.0.
+JSON keys (all optional): @c dimension_of_decision_space,
+@c lower_bound_of_decision_space, @c upper_bound_of_decision_space,
+@c optimal_solution.
 */
-
 class GeneralizedPenalizedNo2 : public Problem
 {
+private:
+
+    static constexpr unsigned int kDefaultDimension = 30;
+    static constexpr Problem::Object kDefaultLowerBound = -50.0;
+    static constexpr Problem::Object kDefaultUpperBound = 50.0;
+    static constexpr Problem::Object kDefaultOptimalSolution = 0.0;
+    static constexpr unsigned int kObjectiveDimension = 1;
+    static constexpr Problem::Object kInnerFrequency = 3.0;
+    static constexpr Problem::Object kTerminalFrequency = 2.0;
+    static constexpr Problem::Object kPeriodicTermScale = 0.1;
+    static constexpr Problem::Object kPenaltyThreshold = 5.0;
+    static constexpr Problem::Object kPenaltyMultiplier = 100.0;
+    static constexpr Problem::Object kPenaltyExponent = 4.0;
+
 public:
 
-/// @copydoc Problem::Object
     using Object = typename Problem::Object;
 
     GeneralizedPenalizedNo2() : Problem("Generalized Penalized No.2")
     {
-        configure(30, -50.0, 50.0, 0.0);
+        configure(kDefaultDimension,
+                  kDefaultLowerBound,
+                  kDefaultUpperBound,
+                  kDefaultOptimalSolution);
     }
-/**
-@brief Construct a GeneralizedPenalizedNo2 problem with configurable dimension, bounds, and optimum.
-@param dim Decision-space dimension (must be > 0).
-@param lb Uniform decision-space lower bound (finite, <= @p ub).
-@param ub Uniform decision-space upper bound (finite, >= @p lb).
-@param optimal Reference optimal objective value (finite).
-@exception std::invalid_argument if @p dim == 0 or bounds/optimum are invalid.
-*/
+
+    /// @exception std::invalid_argument if @p dim == 0, bounds are non-finite/inverted, or @p optimal is non-finite.
     explicit GeneralizedPenalizedNo2(unsigned int dim,
-                                     Object lb = -50.0,
-                                     Object ub = 50.0,
-                                     Object optimal = 0.0) :
+                                     Object lb = kDefaultLowerBound,
+                                     Object ub = kDefaultUpperBound,
+                                     Object optimal = kDefaultOptimalSolution) :
         Problem("Generalized Penalized No.2")
     {
         configure(dim, lb, ub, optimal);
     }
     GeneralizedPenalizedNo2(const GeneralizedPenalizedNo2& rhs) = default;
 
-/**
-@brief Set the decision-space dimension while preserving current bounds.
-@param dim Decision-space dimension (must be > 0).
-@exception std::invalid_argument if @p dim == 0.
-*/
+    /// Preserves current bounds (falling back to defaults if empty).
+    /// @exception std::invalid_argument if @p dim == 0.
     void set_dimension_of_decision_space(unsigned int dim)
     {
         if (dim == 0) {
             throw std::invalid_argument(
                 "GeneralizedPenalizedNo2 dimension_of_decision_space must be greater than 0.");
         }
-        const Object lb = boundaries_of_decision_space_.empty()
-                              ? -50.0
-                              : boundaries_of_decision_space_.front().lower_bound_;
-        const Object ub = boundaries_of_decision_space_.empty()
-                              ? 50.0
-                              : boundaries_of_decision_space_.front().upper_bound_;
-        set_decision_space(dim, lb, ub);
+        const Object lower_bound = boundaries_of_decision_space_.empty()
+                                       ? kDefaultLowerBound
+                                       : boundaries_of_decision_space_.front().lower_bound_;
+        const Object upper_bound = boundaries_of_decision_space_.empty()
+                                       ? kDefaultUpperBound
+                                       : boundaries_of_decision_space_.front().upper_bound_;
+        set_decision_space(dim, lower_bound, upper_bound);
     }
-/**
-@brief Set uniform decision-space bounds while preserving current dimension.
-@param lower_bound Uniform lower bound (finite, <= @p upper_bound).
-@param upper_bound Uniform upper bound (finite, >= @p lower_bound).
-@exception std::invalid_argument if bounds are non-finite or inverted.
-*/
+
+    /// @exception std::invalid_argument if bounds are non-finite or inverted.
     void set_decision_space_bounds(Object lower_bound, Object upper_bound)
     {
         set_decision_space(dimension_of_decision_space_, lower_bound, upper_bound);
     }
-/**
-@brief Set the reference optimal solution value.
-@param optimal Finite optimal objective value.
-@exception std::invalid_argument if @p optimal is not finite.
-*/
+
+    /// @exception std::invalid_argument if @p optimal is not finite.
     void set_optimal_solution(Object optimal)
     {
         Problem::set_optimal_solution(optimal);
     }
 
-/**
-@brief Clone the current class.
-@sa clone_impl()
-*/
     std::shared_ptr<GeneralizedPenalizedNo2> clone() const
     {
         return std::dynamic_pointer_cast<GeneralizedPenalizedNo2>(clone_impl());
     }
-/**
-@brief Set up the internal states.
 
-If GeneralizedPenalizedNo2 has the following configuration:
-- dimension_of_decision_space: 30
-- lower_bound_of_decision_space: -50.0
-- upper_bound_of_decision_space: 50.0
-- optimal_solution: 0.0
-.
-its configuration should be
-- JSON configuration
-@code
-"Problem": {
-    "classname" : "GeneralizedPenalizedNo2",
-    "dimension_of_decision_space" : 30,
-    "lower_bound_of_decision_space" : -50.0,
-    "upper_bound_of_decision_space" : 50.0,
-    "optimal_solution" : 0.0
-}
-@endcode
-.
-*/
     void setup(const Configuration& config, const PrototypeManager& pm) override
     {
         (void)pm;
 
-        auto dim_ds_config = config.get_config("dimension_of_decision_space");
-        const unsigned int parsed_dim = dim_ds_config.is_null() ?
-                                        30 : dim_ds_config.get_uint_value();
+        const auto dimension_config = config.get_config("dimension_of_decision_space");
+        const unsigned int dimension = dimension_config.is_null()
+                                           ? kDefaultDimension
+                                           : dimension_config.get_uint_value();
 
-        auto lb_ds_config = config.get_config("lower_bound_of_decision_space");
-        const auto lb_ds = lb_ds_config.is_null() ?
-                            -50.0 : lb_ds_config.get_value<Object>();
+        const auto lower_bound_config = config.get_config("lower_bound_of_decision_space");
+        const Object lower_bound = lower_bound_config.is_null()
+                                       ? kDefaultLowerBound
+                                       : lower_bound_config.get_value<Object>();
 
-        auto ub_ds_config = config.get_config("upper_bound_of_decision_space");
-        const auto ub_ds = ub_ds_config.is_null() ?
-                            50.0 : ub_ds_config.get_value<Object>();
+        const auto upper_bound_config = config.get_config("upper_bound_of_decision_space");
+        const Object upper_bound = upper_bound_config.is_null()
+                                       ? kDefaultUpperBound
+                                       : upper_bound_config.get_value<Object>();
 
-        auto optimal_config = config.get_config("optimal_solution");
-        const auto parsed_optimal = optimal_config.is_null() ?
-                                0.0 : optimal_config.get_value<Object>();
+        const auto optimal_config = config.get_config("optimal_solution");
+        const Object optimal = optimal_config.is_null()
+                                   ? kDefaultOptimalSolution
+                                   : optimal_config.get_value<Object>();
 
-        configure(parsed_dim, lb_ds, ub_ds, parsed_optimal);
+        configure(dimension, lower_bound, upper_bound, optimal);
     }
 
     void evaluation_function(std::shared_ptr<Individual> individual) const override
     {
-        Object inner = 0.0, outer = 0.0;
+        const Object periodic_term = compute_periodic_term(*individual);
+        const Object penalty_sum = compute_penalty_sum(*individual);
+        const Object objective = kPeriodicTermScale * periodic_term + penalty_sum;
 
-        Object temp = std::sin(3.0 * pi() * individual->variables(0));
-        inner += temp * temp;
-        for (unsigned int idx = 0; idx < dimension_of_decision_space_ - 1; ++idx) {
-            Object temp = individual->variables(idx) - 1;
-            Object temp_sin = std::sin(3.0 * pi() * individual->variables(idx+1));
-            inner += temp * temp * (1 + temp_sin * temp_sin);
-        }
-        temp = individual->variables(dimension_of_decision_space_ - 1) - 1;
-        Object temp_sin = std::sin(2.0 * pi() *
-                        individual->variables(dimension_of_decision_space_ - 1));
-        inner += temp * temp * (1.0 + temp_sin * temp_sin);
-
-        for (unsigned int idx = 0; idx < dimension_of_decision_space_; ++idx) {
-            outer += u(individual->variables(idx), 5, 100, 4);
-        }
-        Object sum = 0.1 * inner + outer;
-
-        individual->objectives() = sum;
-        individual->set_fitness_value(sum);
+        individual->objectives() = objective;
+        individual->set_fitness_value(objective);
     }
 
 private:
 
-    double u(double x, double a, double k, double m) const
+    static Object boundary_penalty(Object variable,
+                                   Object threshold,
+                                   Object multiplier,
+                                   Object exponent)
     {
-        if (x > a) {
-            return k * std::pow(x - a, m);
+        if (variable > threshold) {
+            return multiplier * std::pow(variable - threshold, exponent);
         }
-        else if (x < 0.0 - a) {
-            return k * std::pow(0.0 - x - a, m);
+        if (variable < 0.0 - threshold) {
+            return multiplier * std::pow(0.0 - variable - threshold, exponent);
         }
-        else {
-            return 0.0;
-        }
+        return 0.0;
     }
 
-private:
-
-    void configure(unsigned int dim, Object lb, Object ub, Object optimal)
+    Object compute_periodic_term(const Individual& individual) const
     {
-        if (dim == 0) {
+        Object periodic_sum = 0.0;
+
+        const Object initial_sine = std::sin(kInnerFrequency * pi() * individual.variables(0));
+        periodic_sum += initial_sine * initial_sine;
+        for (unsigned int dimension = 0; dimension < dimension_of_decision_space_ - 1; ++dimension) {
+            const Object shifted_variable = individual.variables(dimension) - 1.0;
+            const Object next_sine =
+                std::sin(kInnerFrequency * pi() * individual.variables(dimension + 1));
+            periodic_sum += shifted_variable * shifted_variable * (1.0 + next_sine * next_sine);
+        }
+
+        const Object last_variable = individual.variables(dimension_of_decision_space_ - 1);
+        const Object last_shifted = last_variable - 1.0;
+        const Object last_sine = std::sin(kTerminalFrequency * pi() * last_variable);
+        periodic_sum += last_shifted * last_shifted * (1.0 + last_sine * last_sine);
+        return periodic_sum;
+    }
+
+    Object compute_penalty_sum(const Individual& individual) const
+    {
+        Object penalty_sum = 0.0;
+        for (unsigned int dimension = 0; dimension < dimension_of_decision_space_; ++dimension) {
+            penalty_sum += boundary_penalty(individual.variables(dimension),
+                                            kPenaltyThreshold,
+                                            kPenaltyMultiplier,
+                                            kPenaltyExponent);
+        }
+        return penalty_sum;
+    }
+
+    void configure(unsigned int dimension, Object lower_bound, Object upper_bound, Object optimal)
+    {
+        if (dimension == 0) {
             throw std::invalid_argument(
                 "GeneralizedPenalizedNo2 dimension_of_decision_space must be greater than 0.");
         }
@@ -204,9 +189,9 @@ private:
             throw std::invalid_argument(
                 "GeneralizedPenalizedNo2 optimal_solution must be finite.");
         }
-        set_decision_space(dim, lb, ub);
+        set_decision_space(dimension, lower_bound, upper_bound);
         set_problem_kind(MIN);
-        dimension_of_objective_space_ = 1;
+        dimension_of_objective_space_ = kObjectiveDimension;
         Problem::set_optimal_solution(optimal);
     }
 
