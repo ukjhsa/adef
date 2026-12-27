@@ -31,6 +31,20 @@ class MultipleControlFunction : public ControlFunction
 public:
 
     MultipleControlFunction() = default;
+/**
+@brief Construct a MultipleControlFunction by cloning @p prototype @p number_of_functions times.
+@param number_of_functions Number of independent function slots to create.
+@param prototype Non-null prototype BaseFunction cloned for each slot.
+@exception std::invalid_argument if @p prototype is null or fails to clone.
+*/
+    MultipleControlFunction(unsigned int number_of_functions,
+                            std::shared_ptr<const BaseFunction> prototype);
+/**
+@brief Construct a MultipleControlFunction storing the provided BaseFunction instances directly.
+@param functions Vector of non-null BaseFunction pointers stored without cloning.
+@exception std::invalid_argument if any element in @p functions is null.
+*/
+    explicit MultipleControlFunction(std::vector<std::shared_ptr<BaseFunction>> functions);
     MultipleControlFunction(const MultipleControlFunction& rhs);
 
 /**
@@ -63,6 +77,30 @@ its configuration should be
 .
 */
     void setup(const Configuration& config, const PrototypeManager& pm) override;
+
+/**
+@brief Atomically replace managed functions with @p number_of_functions independent clones of @p prototype.
+@param number_of_functions Number of independent function slots to create.
+@param prototype Non-null prototype BaseFunction cloned for each slot.
+@exception std::invalid_argument if @p prototype is null or fails to clone
+           (preserving prior functions on failure).
+*/
+    void set_functions(unsigned int number_of_functions,
+                       std::shared_ptr<const BaseFunction> prototype);
+/**
+@brief Atomically replace managed functions with @p functions stored directly without cloning.
+@param functions Vector of non-null BaseFunction pointers.
+@exception std::invalid_argument if any element in @p functions is null
+           (preserving prior functions on failure).
+*/
+    void set_functions(std::vector<std::shared_ptr<BaseFunction>> functions);
+/**
+@brief Return the managed BaseFunction instances in slot order.
+*/
+    const std::vector<std::shared_ptr<BaseFunction>>& functions() const noexcept
+    {
+        return functions_;
+    }
 
     void init(std::shared_ptr<Repository> repos) override;
 
