@@ -46,8 +46,18 @@ public:
     using T = double;
 /// @copydoc Function::Object
     using Object = typename Function<T>::Object;
+/// @copydoc Function::FunctionPtr
+    using FunctionPtr = typename Function<T>::FunctionPtr;
 
     DifferentialCombinationFunction();
+/**
+@brief Construct a DifferentialCombinationFunction with cloned @c "scale" child
+and odd @p number_of_parameters >= 3.
+@exception std::invalid_argument if @p scale_fn is null, fails to clone, or
+           @p number_of_parameters is < 3 or even.
+*/
+    DifferentialCombinationFunction(FunctionPtr scale_fn,
+                                    unsigned int number_of_parameters);
     DifferentialCombinationFunction(const DifferentialCombinationFunction& rhs) = default;
 
 /**
@@ -82,6 +92,19 @@ Example JSON configuration reproducing SDE F:
 */
     void setup(const Configuration& config, const PrototypeManager& pm) override;
 
+/**
+@brief Replace the @c "scale" child Function (cloned for isolation).
+@exception std::invalid_argument if @p scale_fn is null or fails to clone
+           (preserving prior state).
+*/
+    void set_scale(FunctionPtr scale_fn);
+/**
+@brief Configure the number of recorded scalar parameters (must be an odd integer >= 3).
+@exception std::invalid_argument if @p number_of_parameters is < 3 or even
+           (preserving prior state).
+*/
+    void set_number_of_parameters(unsigned int number_of_parameters);
+
     Object generate() override;
 
     bool record(const std::vector<std::any>& params,
@@ -103,6 +126,12 @@ protected:
     void setup_impl(const Configuration& config,
                     const PrototypeManager& pm,
                     const char* scale_key);
+
+    void configure_impl(FunctionPtr scale_fn,
+                        unsigned int number_of_parameters,
+                        const char* scale_key);
+
+    void set_scale_impl(FunctionPtr scale_fn);
 
     virtual const char* class_name() const noexcept;
 

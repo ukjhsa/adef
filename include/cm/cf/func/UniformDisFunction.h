@@ -8,7 +8,9 @@
 #include <random>
 #include <stdexcept>
 #include <type_traits>
+#include <utility>
 #include "Function.h"
+#include "ConstantFunction.h"
 #include "Configuration.h"
 #include "PrototypeManager.h"
 #include "Random.h"
@@ -60,6 +62,8 @@ public:
 
 /// The type of the object.
     using Object = typename Function<T>::Object;
+/// @copydoc Function::FunctionPtr
+    using FunctionPtr = typename Function<T>::FunctionPtr;
 
 /**
 @brief The default constructor.
@@ -69,6 +73,39 @@ The default value of the lower bound is 0, upper bound is 1.
     UniformDisFunction() :
         lower_bound_(0), upper_bound_(1)
     {
+    }
+/**
+@brief Construct a UniformDisFunction with cloned @c "lower_bound" and @c "upper_bound" child Functions.
+@exception std::invalid_argument if either child Function is null or fails to clone.
+*/
+    UniformDisFunction(FunctionPtr lower_bound, FunctionPtr upper_bound) :
+        lower_bound_(0), upper_bound_(1)
+    {
+        auto cloned_lb = Function<T>::clone_named_child(
+            lower_bound, "lower_bound", "UniformDisFunction");
+        auto cloned_ub = Function<T>::clone_named_child(
+            upper_bound, "upper_bound", "UniformDisFunction");
+
+        Function<T>::add_function(std::move(cloned_lb));
+        Function<T>::add_function(std::move(cloned_ub));
+    }
+/**
+@brief Construct a UniformDisFunction from scalar bounds wrapped in ConstantFunction<T>.
+@exception std::invalid_argument if bounds are non-finite, inverted, or have non-finite span.
+*/
+    UniformDisFunction(Object lower_bound, Object upper_bound) :
+        lower_bound_(0), upper_bound_(1)
+    {
+        validate_scalar_bounds(lower_bound, upper_bound);
+        auto lb_fn = std::make_shared<ConstantFunction<T>>(lower_bound);
+        lb_fn->set_function_name("lower_bound");
+        auto ub_fn = std::make_shared<ConstantFunction<T>>(upper_bound);
+        ub_fn->set_function_name("upper_bound");
+
+        BaseFunction::add_function(std::move(lb_fn));
+        BaseFunction::add_function(std::move(ub_fn));
+        lower_bound_ = lower_bound;
+        upper_bound_ = upper_bound;
     }
 /**
 @brief The copy constructor.
@@ -127,6 +164,29 @@ its configuration should be
         upper_bound_ = 1;
     }
 
+/**
+@brief Replace the @c "lower_bound" child Function (cloned for isolation).
+@exception std::invalid_argument if @p lower_bound is null or fails to clone
+           (preserving prior state).
+*/
+    void set_lower_bound(FunctionPtr lower_bound)
+    {
+        auto cloned = Function<T>::clone_named_child(
+            lower_bound, "lower_bound", "UniformDisFunction");
+        BaseFunction::replace_named_child("lower_bound", std::move(cloned));
+    }
+/**
+@brief Replace the @c "upper_bound" child Function (cloned for isolation).
+@exception std::invalid_argument if @p upper_bound is null or fails to clone
+           (preserving prior state).
+*/
+    void set_upper_bound(FunctionPtr upper_bound)
+    {
+        auto cloned = Function<T>::clone_named_child(
+            upper_bound, "upper_bound", "UniformDisFunction");
+        BaseFunction::replace_named_child("upper_bound", std::move(cloned));
+    }
+
     Object generate() override
     {
         if (!BaseFunction::random_) {
@@ -157,6 +217,25 @@ private:
     Object upper_bound_;
 
 private:
+
+    static void validate_scalar_bounds(Object lower_bound, Object upper_bound)
+    {
+        if constexpr (std::is_floating_point_v<Object>) {
+            if (!std::isfinite(lower_bound) ||
+                !std::isfinite(upper_bound) ||
+                lower_bound > upper_bound ||
+                !std::isfinite(upper_bound - lower_bound)) {
+                throw std::invalid_argument(
+                    "UniformDisFunction requires finite bounds with lower_bound <= upper_bound and finite span.");
+            }
+        }
+        else {
+            if (lower_bound > upper_bound) {
+                throw std::invalid_argument(
+                    "UniformDisFunction requires lower_bound <= upper_bound.");
+            }
+        }
+    }
 
     template<typename U = Object>
     U generate_impl(

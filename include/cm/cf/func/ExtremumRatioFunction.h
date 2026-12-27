@@ -50,6 +50,24 @@ public:
 
 /// @copydoc Function::Object
     using Object = typename Function<T>::Object;
+/// @copydoc Function::FunctionPtr
+    using FunctionPtr = typename Function<T>::FunctionPtr;
+
+    ExtremumRatioFunction() = default;
+/**
+@brief Construct an ExtremumRatioFunction with cloned @c "min", @c "max",
+and optional @c "lower_bound" child Functions.
+@param min_fn Non-null Function supplying the minimum extremum.
+@param max_fn Non-null Function supplying the maximum extremum.
+@param lower_bound Optional Function supplying the lower bound (defaults to
+       @c nullptr, corresponding to constant 0.0).
+@exception std::invalid_argument if @p min_fn or @p max_fn is null, or any
+           provided child fails to clone.
+*/
+    ExtremumRatioFunction(FunctionPtr min_fn,
+                          FunctionPtr max_fn,
+                          FunctionPtr lower_bound = nullptr);
+    ExtremumRatioFunction(const ExtremumRatioFunction& rhs) = default;
 
 /**
 @brief Clone the current class.
@@ -81,6 +99,28 @@ Example JSON configuration reproducing DEPD F:
 */
     void setup(const Configuration& config, const PrototypeManager& pm) override;
 
+/**
+@brief Replace the @c "min" child Function (cloned for isolation).
+@exception std::invalid_argument if @p min_fn is null or fails to clone
+           (preserving prior state).
+*/
+    void set_min(FunctionPtr min_fn);
+/**
+@brief Replace the @c "max" child Function (cloned for isolation).
+@exception std::invalid_argument if @p max_fn is null or fails to clone
+           (preserving prior state).
+*/
+    void set_max(FunctionPtr max_fn);
+/**
+@brief Set or clear the optional @c "lower_bound" child Function (cloned for isolation).
+
+Passing @c nullptr removes the child and restores default lower bound @c 0.0
+(subclasses such as DepdFFunction override this to reject @c nullptr).
+@exception std::invalid_argument if a non-null child fails to clone or the
+           subclass requires a non-null @c "lower_bound" (preserving prior state).
+*/
+    virtual void set_lower_bound(FunctionPtr lower_bound);
+
     Object generate() override;
 
     void prepare() override;
@@ -92,6 +132,11 @@ protected:
     void setup_impl(const Configuration& config,
                     const PrototypeManager& pm,
                     bool require_lower_bound);
+
+    void configure_impl(FunctionPtr min_fn,
+                        FunctionPtr max_fn,
+                        FunctionPtr lower_bound,
+                        bool require_lower_bound);
 
     virtual const char* class_name() const noexcept;
 

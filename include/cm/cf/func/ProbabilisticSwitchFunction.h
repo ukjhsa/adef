@@ -6,6 +6,7 @@
 #include <random>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include "Function.h"
 #include "Configuration.h"
 #include "PrototypeManager.h"
@@ -65,11 +66,35 @@ public:
 
 /// @copydoc Function::Object
     using Object = typename Function<T>::Object;
+/// @copydoc Function::FunctionPtr
+    using FunctionPtr = typename Function<T>::FunctionPtr;
 
 /**
 @brief The default constructor.
 */
     ProbabilisticSwitchFunction() = default;
+/**
+@brief Construct a ProbabilisticSwitchFunction with cloned @c "object", @c "candidate",
+and @c "probability" child Functions.
+@exception std::invalid_argument if any child Function is null or fails to clone.
+*/
+    ProbabilisticSwitchFunction(FunctionPtr object,
+                                FunctionPtr candidate,
+                                std::shared_ptr<Function<double>> probability)
+    {
+        auto cloned_object = Function<T>::clone_named_child(
+            object, "object", "ProbabilisticSwitchFunction");
+        auto cloned_candidate = Function<T>::clone_named_child(
+            candidate, "candidate", "ProbabilisticSwitchFunction");
+        auto cloned_probability = Function<T>::template clone_named_child<double>(
+            probability, "probability", "ProbabilisticSwitchFunction");
+
+        Function<T>::add_function(std::move(cloned_object));
+        Function<T>::add_function(std::move(cloned_candidate));
+        BaseFunction::add_function(std::move(cloned_probability));
+        probability_ = 0.0;
+        object_prepared_ = candidate_prepared_ = false;
+    }
 /**
 @brief The copy constructor.
 */
@@ -127,6 +152,42 @@ Example JSON configuration reproducing jDE F:
         BaseFunction::add_function(probability);
         probability_ = 0.0;
         object_prepared_ = candidate_prepared_ = false;
+    }
+
+/**
+@brief Replace the @c "object" child Function (cloned for isolation).
+@exception std::invalid_argument if @p object is null or fails to clone
+           (preserving prior state).
+*/
+    void set_object(FunctionPtr object)
+    {
+        auto cloned = Function<T>::clone_named_child(
+            object, "object", "ProbabilisticSwitchFunction");
+        BaseFunction::replace_named_child("object", std::move(cloned));
+        object_prepared_ = false;
+    }
+/**
+@brief Replace the @c "candidate" child Function (cloned for isolation).
+@exception std::invalid_argument if @p candidate is null or fails to clone
+           (preserving prior state).
+*/
+    void set_candidate(FunctionPtr candidate)
+    {
+        auto cloned = Function<T>::clone_named_child(
+            candidate, "candidate", "ProbabilisticSwitchFunction");
+        BaseFunction::replace_named_child("candidate", std::move(cloned));
+        candidate_prepared_ = false;
+    }
+/**
+@brief Replace the real-valued @c "probability" child Function (cloned for isolation).
+@exception std::invalid_argument if @p probability is null or fails to clone
+           (preserving prior state).
+*/
+    void set_probability(std::shared_ptr<Function<double>> probability)
+    {
+        auto cloned = Function<T>::template clone_named_child<double>(
+            probability, "probability", "ProbabilisticSwitchFunction");
+        BaseFunction::replace_named_child("probability", std::move(cloned));
     }
 
     Object generate() override

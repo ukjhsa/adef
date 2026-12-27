@@ -60,6 +60,20 @@ public:
 
 /// @copydoc Function::Object
     using Object = typename Function<T>::Object;
+/// @copydoc Function::FunctionPtr
+    using FunctionPtr = typename Function<T>::FunctionPtr;
+
+    JdeFFunction() = default;
+/**
+@brief Construct a JdeFFunction with cloned @c "object", @c "lower_bound",
+@c "upper_bound", and @c "tau" child Functions.
+@exception std::invalid_argument if any child Function is null or fails to clone.
+*/
+    JdeFFunction(FunctionPtr object,
+                 FunctionPtr lower_bound,
+                 FunctionPtr upper_bound,
+                 FunctionPtr tau);
+    JdeFFunction(const JdeFFunction& rhs) = default;
 
 /**
 @brief Clone the current class.
@@ -105,6 +119,31 @@ its configuration should be
 .
 */
     void setup(const Configuration& config, const PrototypeManager& pm) override;
+
+/**
+@brief Replace the @c "object" child Function (cloned for isolation).
+@exception std::invalid_argument if @p object is null or fails to clone
+           (preserving prior state).
+*/
+    void set_object(FunctionPtr object);
+/**
+@brief Replace the @c "lower_bound" child Function (cloned for isolation).
+@exception std::invalid_argument if @p lower_bound is null or fails to clone
+           (preserving prior state).
+*/
+    void set_lower_bound(FunctionPtr lower_bound);
+/**
+@brief Replace the @c "upper_bound" child Function (cloned for isolation).
+@exception std::invalid_argument if @p upper_bound is null or fails to clone
+           (preserving prior state).
+*/
+    void set_upper_bound(FunctionPtr upper_bound);
+/**
+@brief Replace the @c "tau" child Function (cloned for isolation).
+@exception std::invalid_argument if @p tau is null or fails to clone
+           (preserving prior state).
+*/
+    void set_tau(FunctionPtr tau);
 
     Object generate() override;
 

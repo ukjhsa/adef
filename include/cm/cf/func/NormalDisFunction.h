@@ -7,7 +7,9 @@
 #include <string>
 #include <random>
 #include <stdexcept>
+#include <utility>
 #include "Function.h"
+#include "ConstantFunction.h"
 #include "Configuration.h"
 #include "PrototypeManager.h"
 #include "Random.h"
@@ -54,6 +56,8 @@ public:
 
 /// @copydoc Function::Object
     using Object = typename Function<T>::Object;
+/// @copydoc Function::FunctionPtr
+    using FunctionPtr = typename Function<T>::FunctionPtr;
 
 /**
 @brief The default constructor.
@@ -63,6 +67,42 @@ The default value of mean is 0, standard deviation is 1.
     NormalDisFunction() :
         mean_(0), stddev_(1)
     {
+    }
+/**
+@brief Construct a NormalDisFunction with cloned @c "mean" and @c "stddev" child Functions.
+@exception std::invalid_argument if either child Function is null or fails to clone.
+*/
+    NormalDisFunction(FunctionPtr mean, FunctionPtr stddev) :
+        mean_(0), stddev_(1)
+    {
+        auto cloned_mean = Function<T>::clone_named_child(
+            mean, "mean", "NormalDisFunction");
+        auto cloned_stddev = Function<T>::clone_named_child(
+            stddev, "stddev", "NormalDisFunction");
+
+        Function<T>::add_function(std::move(cloned_mean));
+        Function<T>::add_function(std::move(cloned_stddev));
+    }
+/**
+@brief Construct a NormalDisFunction from scalar parameters wrapped in ConstantFunction<T>.
+@exception std::invalid_argument if @p mean is non-finite or @p stddev is non-finite or negative.
+*/
+    NormalDisFunction(Object mean, Object stddev) :
+        mean_(0), stddev_(1)
+    {
+        if (!std::isfinite(mean) || !std::isfinite(stddev) || stddev < Object{0}) {
+            throw std::invalid_argument(
+                "NormalDisFunction requires finite mean and finite non-negative stddev.");
+        }
+        auto mean_fn = std::make_shared<ConstantFunction<T>>(mean);
+        mean_fn->set_function_name("mean");
+        auto stddev_fn = std::make_shared<ConstantFunction<T>>(stddev);
+        stddev_fn->set_function_name("stddev");
+
+        BaseFunction::add_function(std::move(mean_fn));
+        BaseFunction::add_function(std::move(stddev_fn));
+        mean_ = mean;
+        stddev_ = stddev;
     }
 /**
 @brief The copy constructor.
@@ -119,6 +159,29 @@ its configuration should be
 
         mean_ = 0;
         stddev_ = 1;
+    }
+
+/**
+@brief Replace the @c "mean" child Function (cloned for isolation).
+@exception std::invalid_argument if @p mean is null or fails to clone
+           (preserving prior state).
+*/
+    void set_mean(FunctionPtr mean)
+    {
+        auto cloned = Function<T>::clone_named_child(
+            mean, "mean", "NormalDisFunction");
+        BaseFunction::replace_named_child("mean", std::move(cloned));
+    }
+/**
+@brief Replace the @c "stddev" child Function (cloned for isolation).
+@exception std::invalid_argument if @p stddev is null or fails to clone
+           (preserving prior state).
+*/
+    void set_stddev(FunctionPtr stddev)
+    {
+        auto cloned = Function<T>::clone_named_child(
+            stddev, "stddev", "NormalDisFunction");
+        BaseFunction::replace_named_child("stddev", std::move(cloned));
     }
 
     Object generate() override
