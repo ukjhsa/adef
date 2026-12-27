@@ -36,6 +36,26 @@ public:
     using ObjectiveType = double;
 
     Individual() = default;
+/**
+@brief Construct an Individual with zero-initialized variables and objectives.
+@param dim_var Number of decision variables.
+@param dim_obj Number of objective values (defaults to 1 for single-objective problems).
+@param fitness Initial fitness value (defaults to 0.0).
+*/
+    explicit Individual(std::size_t dim_var,
+                        std::size_t dim_obj = 1,
+                        double fitness = 0.0);
+/**
+@brief Construct an Individual with explicit decision variables and optional objectives.
+@param variables Initial decision variable values.
+@param objectives Initial objective values (defaults to empty; single-objective
+       Problem::evaluate() writes objectives(0), so pass e.g. @c {0.0} or call
+       resize_objectives(1) before direct evaluation without init()).
+@param fitness Initial fitness value (defaults to 0.0).
+*/
+    explicit Individual(std::vector<VariableType> variables,
+                        std::vector<ObjectiveType> objectives = {},
+                        double fitness = 0.0);
     Individual(const Individual& rhs) = default;
     virtual ~Individual() = default;
 
@@ -101,6 +121,16 @@ The operators of accessing values.
 */
     std::size_t dimension_of_variable() const { return variables_.size(); }
 /**
+@brief Resize the decision variable vector (new elements are zero-initialized).
+@param size The new number of decision variables.
+*/
+    void resize_variables(std::size_t size);
+/**
+@brief Replace the decision variable vector.
+@param variables New decision variable values.
+*/
+    void set_variables(std::vector<VariableType> variables);
+/**
 @brief Access specified decision variable.
 @param index The index of decision variable.
 */
@@ -114,6 +144,16 @@ The operators of accessing values.
 @brief Return the size of objective values.
 */
     std::size_t dimension_of_objective() const { return objectives_.size(); }
+/**
+@brief Resize the objective value vector (new elements are zero-initialized).
+@param size The new number of objective values.
+*/
+    void resize_objectives(std::size_t size);
+/**
+@brief Replace the objective value vector.
+@param objectives New objective values.
+*/
+    void set_objectives(std::vector<ObjectiveType> objectives);
 /**
 @brief Access specified objective value.
 @param index The index of objective value.
@@ -175,7 +215,7 @@ protected:
 /**
 @brief The fitness value.
 */
-    double fitness_;
+    double fitness_ = 0.0;
 
 private:
 

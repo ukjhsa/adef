@@ -4,6 +4,9 @@
 #include <functional>
 #include <ostream>
 #include <algorithm>
+#include <stdexcept>
+#include <string>
+#include <utility>
 #include "Population.h"
 #include "Configuration.h"
 #include "PrototypeManager.h"
@@ -11,6 +14,17 @@
 #include "Individual.h"
 
 namespace adef {
+
+Population::Population(std::size_t size,
+                       std::shared_ptr<const Individual> prototype)
+{
+    set_individuals(size, std::move(prototype));
+}
+
+Population::Population(std::vector<std::shared_ptr<Individual>> individuals)
+{
+    set_individuals(std::move(individuals));
+}
 
 Population::Population(const Population& rhs)
 {
@@ -24,12 +38,43 @@ Population::Population(const Population& rhs)
 void Population::setup(const Configuration& config, const PrototypeManager& pm)
 {
     unsigned int pop_size = config.get_uint_value("population_size");
-    individuals_.resize(pop_size);
-
     auto individual = make_and_setup_type<Individual>("Individual", config, pm);
-    for (auto& indi : individuals_) {
-        indi = individual->clone();
+    if (!individual) {
+        throw std::invalid_argument(
+            "Configured \"Individual\" object must derive from Individual.");
     }
+    set_individuals(pop_size, individual);
+}
+
+void Population::set_individuals(std::size_t size,
+                                 std::shared_ptr<const Individual> prototype)
+{
+    std::vector<std::shared_ptr<Individual>> next_individuals;
+    next_individuals.reserve(size);
+    if (prototype) {
+        for (std::size_t idx = 0; idx < size; ++idx) {
+            next_individuals.push_back(prototype->clone());
+        }
+    }
+    else {
+        for (std::size_t idx = 0; idx < size; ++idx) {
+            next_individuals.push_back(std::make_shared<Individual>());
+        }
+    }
+    individuals_ = std::move(next_individuals);
+}
+
+void Population::set_individuals(
+    std::vector<std::shared_ptr<Individual>> individuals)
+{
+    for (std::size_t idx = 0; idx < individuals.size(); ++idx) {
+        if (!individuals[idx]) {
+            throw std::invalid_argument(
+                "Population individual at index " + std::to_string(idx) +
+                " must not be null.");
+        }
+    }
+    individuals_ = std::move(individuals);
 }
 
 void Population::init(std::shared_ptr<Repository> repos)

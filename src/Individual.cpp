@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <cmath>
 #include <stdexcept>
+#include <utility>
 #include "Individual.h"
 #include "Configuration.h"
 #include "PrototypeManager.h"
@@ -12,8 +13,28 @@
 
 namespace adef {
 
+Individual::Individual(std::size_t dim_var,
+                       std::size_t dim_obj,
+                       double fitness) :
+    variables_(dim_var, 0.0),
+    objectives_(dim_obj, 0.0),
+    fitness_(fitness)
+{
+}
+
+Individual::Individual(std::vector<VariableType> variables,
+                       std::vector<ObjectiveType> objectives,
+                       double fitness) :
+    variables_(std::move(variables)),
+    objectives_(std::move(objectives)),
+    fitness_(fitness)
+{
+}
+
 void Individual::setup(const Configuration& config, const PrototypeManager& pm)
 {
+    (void)config;
+    (void)pm;
     fitness_ = 0.0;
 }
 
@@ -68,6 +89,16 @@ void Individual::replace(std::shared_ptr<const Individual> rhs)
     fitness_ = rhs->fitness_;
 }
 
+void Individual::resize_variables(std::size_t size)
+{
+    variables_.resize(size, 0.0);
+}
+
+void Individual::set_variables(std::vector<VariableType> variables)
+{
+    variables_ = std::move(variables);
+}
+
 typename Individual::VariableType& Individual::variables(std::size_t index)
 {
     return variables_.at(index);
@@ -76,6 +107,16 @@ typename Individual::VariableType& Individual::variables(std::size_t index)
 const typename Individual::VariableType& Individual::variables(std::size_t index) const
 {
     return variables_.at(index);
+}
+
+void Individual::resize_objectives(std::size_t size)
+{
+    objectives_.resize(size, 0.0);
+}
+
+void Individual::set_objectives(std::vector<ObjectiveType> objectives)
+{
+    objectives_ = std::move(objectives);
 }
 
 typename Individual::ObjectiveType& Individual::objectives(std::size_t index)

@@ -28,6 +28,14 @@ class Evolution : public Prototype, public EvolutionaryState
 {
 public:
 
+    Evolution() = default;
+/**
+@brief Construct an Evolution with the given maximum generation limit.
+@param max_generation Maximum number of generations to evolve (0 evaluates only
+       the initial population).
+*/
+    explicit Evolution(unsigned int max_generation);
+    Evolution(const Evolution& rhs) = default;
     virtual ~Evolution() = default;
     Evolution& operator=(const Evolution& rhs) = delete;
 
@@ -62,6 +70,17 @@ its configuration should be
     virtual void init(std::shared_ptr<Repository> repos) override;
 
 /**
+@brief Set the maximum number of generations to evolve.
+@param max_generation Maximum number of generations (0 evaluates only the
+       initial population).
+*/
+    void set_max_generation(unsigned int max_generation);
+/**
+@brief Return the configured maximum number of generations.
+*/
+    unsigned int max_generation() const noexcept { return max_generation_; }
+
+/**
 @brief Evolve the algorithm.
 @param repos The Repository to evolve.
 */
@@ -81,7 +100,7 @@ protected:
 /**
 @brief The maximum of the number of generation.
 */
-    unsigned int max_generation_;
+    unsigned int max_generation_ = 0;
 
 private:
 

@@ -65,7 +65,31 @@ public:
         Custom
     };
 
+/**
+@brief Aggregate configuration for direct C++ construction of SystemStatistics.
+
+When an axis mode is OrderMode::Name or OrderMode::Input, the corresponding
+order vector must be empty. When an axis mode is OrderMode::Custom, the
+corresponding vector must contain distinct display names (empty is permitted
+for zero-experiment sets).
+*/
+    struct Config
+    {
+        OrderMode problem_order_mode = OrderMode::Name;
+        std::vector<std::string> problem_order;
+        OrderMode algorithm_order_mode = OrderMode::Name;
+        std::vector<std::string> algorithm_order;
+    };
+
     SystemStatistics() = default;
+/**
+@brief Construct a SystemStatistics instance directly from a Config aggregate.
+@param config Axis ordering configuration for problems and algorithms.
+@exception std::invalid_argument if either mode is invalid, a non-Custom mode
+           is paired with a non-empty order list, or a Custom list contains
+           duplicate entries.
+*/
+    explicit SystemStatistics(Config config);
     SystemStatistics(const SystemStatistics& rhs) = default;
     SystemStatistics& operator=(const SystemStatistics& rhs) = delete;
     virtual ~SystemStatistics() = default;

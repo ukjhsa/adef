@@ -41,6 +41,20 @@ class Population : public Prototype, public EvolutionaryState
 public:
 
     Population() = default;
+/**
+@brief Construct a Population of @p size independent individuals by cloning a prototype.
+@param size Number of individuals to create.
+@param prototype Optional prototype Individual to clone @p size times; when
+       omitted or null, @p size independent default Individual instances are created.
+*/
+    explicit Population(std::size_t size,
+                        std::shared_ptr<const Individual> prototype = nullptr);
+/**
+@brief Construct a Population storing the provided Individual instances directly.
+@param individuals Vector of non-null Individual pointers stored without cloning.
+@exception std::invalid_argument if any element in @p individuals is null.
+*/
+    explicit Population(std::vector<std::shared_ptr<Individual>> individuals);
     Population(const Population& rhs);
     virtual ~Population() = default;
     Population& operator=(const Population& rhs) = delete;
@@ -85,6 +99,21 @@ its configuration should be
 @brief Replace the contents to other.
 */
     void replace(std::shared_ptr<const Population> rhs);
+/**
+@brief Replace individuals with @p size independent clones of @p prototype.
+@param size Number of individuals to create.
+@param prototype Optional prototype Individual to clone @p size times; when
+       omitted or null, @p size independent default Individual instances are created.
+*/
+    void set_individuals(std::size_t size,
+                         std::shared_ptr<const Individual> prototype = nullptr);
+/**
+@brief Replace individuals with the provided vector stored directly without cloning.
+@param individuals Vector of non-null Individual pointers.
+@exception std::invalid_argument if any element in @p individuals is null
+           (preserving prior individuals on failure).
+*/
+    void set_individuals(std::vector<std::shared_ptr<Individual>> individuals);
 /**
 @name Individual operators
 The operators of accessing individuals.

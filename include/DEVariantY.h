@@ -28,6 +28,14 @@ class DEVariantY : public Prototype
 {
 public:
 
+    DEVariantY() = default;
+/**
+@brief Construct a DEVariantY with the given number of difference vectors.
+@param number_of_difference_vector Positive number of difference vectors (must be > 0).
+@exception std::invalid_argument if @p number_of_difference_vector == 0.
+*/
+    explicit DEVariantY(unsigned int number_of_difference_vector);
+    DEVariantY(const DEVariantY& rhs) = default;
     virtual ~DEVariantY() = default;
 
 /**
@@ -56,6 +64,21 @@ its configuration should be
 */
     virtual void setup(const Configuration& config,
                        const PrototypeManager& pm) override;
+
+/**
+@brief Set the number of difference vectors.
+@param number_of_difference_vector Positive number of difference vectors (must be > 0).
+@exception std::invalid_argument if @p number_of_difference_vector == 0
+           (preserving prior state on failure).
+*/
+    void set_number_of_difference_vector(unsigned int number_of_difference_vector);
+/**
+@brief Return the configured number of difference vectors.
+*/
+    unsigned int number_of_difference_vector() const noexcept
+    {
+        return number_of_difference_vector_;
+    }
 
 /**
 @brief Return the number of needed indexes.
@@ -88,7 +111,7 @@ private:
 /**
 @brief The number of difference vector.
 */
-    unsigned int number_of_difference_vector_;
+    unsigned int number_of_difference_vector_ = 1;
 
 private:
 
