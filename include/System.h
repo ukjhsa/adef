@@ -42,7 +42,30 @@ class System : public Prototype
 {
 public:
 
+/**
+@brief Aggregate configuration for direct C++ construction of System.
+
+All provided non-null @c std::shared_ptr components are stored directly without
+cloning. When @c statistics is null, a default SystemStatistics instance is
+created. @c experiments defaults to empty and rejects any null entry with
+@c std::invalid_argument. Any custom axis ordering configured on @c statistics
+is validated against @c experiments before committing.
+*/
+    struct Config
+    {
+        std::string name = "system";
+        std::shared_ptr<SystemStatistics> statistics;
+        std::vector<std::shared_ptr<Experiment>> experiments;
+    };
+
     System();
+/**
+@brief Construct a System directly from a Config aggregate.
+@param config Configuration supplying name, optional statistics, and experiments.
+@exception std::invalid_argument if @c config.experiments contains a null
+           element or violates custom axis ordering on @c config.statistics.
+*/
+    explicit System(Config config);
     System(const System& rhs);
     virtual ~System() = default;
     System& operator=(const System& rhs) = delete;
@@ -82,10 +105,50 @@ its configuration should be
 /**
 @brief Execute experiments.
 
-It calls Experiment::run() to execute each experiment. After finishing
-all of experiments, it outputs the statistics of entire experiments.
+Validates that statistics() is non-null, no experiment entry is null, and any
+custom SystemStatistics axis ordering matches experiments() before calling
+Experiment::run() on each experiment and outputting system-level statistics.
+@exception std::logic_error if statistics() is null or experiments() contains null.
+@exception std::invalid_argument if custom SystemStatistics axis ordering does
+           not match experiments().
 */
     virtual void run();
+
+/**
+@brief Set the system name / output filename prefix.
+*/
+    void set_name(std::string name);
+/**
+@brief Replace SystemStatistics, storing @p statistics directly without cloning.
+@exception std::invalid_argument if @p statistics is null or its custom axis
+           ordering does not match experiments() (preserving prior state).
+*/
+    void set_statistics(std::shared_ptr<SystemStatistics> statistics);
+/**
+@brief Atomically replace the experiment list (elements stored directly without cloning).
+@exception std::invalid_argument if any element in @p experiments is null or
+           violates custom axis ordering on statistics() (preserving prior state).
+*/
+    void set_experiments(std::vector<std::shared_ptr<Experiment>> experiments);
+/**
+@brief Append an Experiment (stored directly without cloning).
+@exception std::invalid_argument if @p experiment is null or adding it violates
+           custom axis ordering on statistics() (preserving prior state).
+*/
+    void add_experiment(std::shared_ptr<Experiment> experiment);
+
+/// Return the system name / output filename prefix.
+    const std::string& name() const noexcept { return name_; }
+/// Return the system-level statistics (or @c nullptr if unset).
+    std::shared_ptr<SystemStatistics> statistics() noexcept { return statistics_; }
+/// Return the system-level statistics (or @c nullptr if unset).
+    std::shared_ptr<const SystemStatistics> statistics() const noexcept {
+        return statistics_;
+    }
+/// Return the configured experiments.
+    const std::vector<std::shared_ptr<Experiment>>& experiments() const noexcept {
+        return experiments_;
+    }
 
 protected:
 

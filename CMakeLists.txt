@@ -267,4 +267,17 @@ if(BUILD_TESTING)
              COMMAND test_direct_init_cm_and_functions
              WORKING_DIRECTORY $<TARGET_FILE_DIR:test_direct_init_cm_and_functions>)
     set_tests_properties(test_direct_init_cm_and_functions PROPERTIES TIMEOUT 120)
+
+    add_executable(test_direct_init_orchestration
+                   test/test_direct_init_orchestration.cpp)
+    target_link_libraries(test_direct_init_orchestration PRIVATE adef::adef)
+    target_compile_definitions(test_direct_init_orchestration PRIVATE
+                               ADEF_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
+    set_target_properties(test_direct_init_orchestration PROPERTIES
+                          RUNTIME_OUTPUT_DIRECTORY ${PROJECT_BINARY_DIR}
+                          CXX_EXTENSIONS OFF)
+    add_test(NAME test_direct_init_orchestration
+             COMMAND test_direct_init_orchestration
+             WORKING_DIRECTORY $<TARGET_FILE_DIR:test_direct_init_orchestration>)
+    set_tests_properties(test_direct_init_orchestration PROPERTIES TIMEOUT 120)
 endif()
