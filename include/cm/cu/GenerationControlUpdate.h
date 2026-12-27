@@ -13,46 +13,20 @@ class BaseControlParameter;
 class BaseFunction;
 
 /**
-@brief GenerationControlUpdate updates internal states by
-the current number of generation.
-
-@par Requirement
-Take out parameters from Parameters:
-- type <tt>unsigned int</tt> and name "generation"
-.
-record parameters into Function:
-- type @c int and name "generation"
-.
-
-@par The configuration
-GenerationControlUpdate has no extra configurations.@n
-See setup() for the details.
+@brief Reads @c unsigned @c int @c "generation" from Parameters and records it
+as @c int into the target BaseFunction under @c "generation" (PostSelection,
+Generation scope; throws @c std::overflow_error if value exceeds @c int range).
+No extra JSON config keys.
 */
 class GenerationControlUpdate : public ControlUpdate
 {
 public:
 
-/**
-@brief Clone the current class.
-@sa clone_impl()
-*/
     std::shared_ptr<GenerationControlUpdate> clone() const
     {
         return std::dynamic_pointer_cast<GenerationControlUpdate>(clone_impl());
     }
-/**
-@brief Set up the internal states.
 
-If @em SomeThing is the GenerationControlUpdate,@n
-its configuration should be
-- JSON configuration
-@code
-"SomeThing": {
-    "classname" : "GenerationControlUpdate"
-}
-@endcode
-.
-*/
     void setup(const Configuration& config, const PrototypeManager& pm) override;
 
     UpdatePhase update_phase() const override
@@ -79,4 +53,4 @@ private:
 
 }
 
-#endif // GENERATION_CONTROL_UPDATE_H
+#endif

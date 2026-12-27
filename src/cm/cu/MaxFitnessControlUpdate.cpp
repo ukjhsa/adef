@@ -10,21 +10,30 @@
 
 namespace adef {
 
-void MaxFitnessControlUpdate::setup(const Configuration& /*config*/,
-                                    const PrototypeManager& /*pm*/)
+namespace {
+
+constexpr const char* kMaxKey = "max";
+
+}
+
+void MaxFitnessControlUpdate::setup(const Configuration& config,
+                                    const PrototypeManager& pm)
 {
+    (void)config;
+    (void)pm;
 }
 
 void MaxFitnessControlUpdate::update(std::shared_ptr<Repository> repos,
-                                     std::shared_ptr<BaseControlParameter> /*parameter*/,
+                                     std::shared_ptr<BaseControlParameter> parameter,
                                      std::shared_ptr<BaseFunction> function) const
 {
-    const auto summary = repos->population_fitness_summary();
+    (void)parameter;
+    const PopulationFitnessSummary summary = repos->population_fitness_summary();
     if (summary.count == 0) {
         throw std::out_of_range("Population is empty");
     }
-    auto succ = function->record({ summary.max }, "max");
-    if (!succ) {
+    const bool recorded = function->record({ summary.max }, kMaxKey);
+    if (!recorded) {
         throw std::runtime_error(
             "No functions accept parameters \"max\" "
             "in the \"" + function->function_name() + "\"");

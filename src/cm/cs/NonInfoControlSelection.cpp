@@ -8,12 +8,19 @@
 
 namespace adef {
 
-void NonInfoControlSelection::setup(const Configuration & config, const PrototypeManager & pm)
+void NonInfoControlSelection::setup(const Configuration& config, const PrototypeManager& pm)
 {
+    (void)config;
+    (void)pm;
 }
 
-void NonInfoControlSelection::select(std::shared_ptr<Repository> repos, std::shared_ptr<BaseControlParameter> parameter, std::shared_ptr<BaseFunction> function) const
+void NonInfoControlSelection::select(std::shared_ptr<Repository> repos,
+                                     std::shared_ptr<BaseControlParameter> parameter,
+                                     std::shared_ptr<BaseFunction> function) const
 {
+    (void)repos;
+    (void)parameter;
+    (void)function;
 }
 
 }

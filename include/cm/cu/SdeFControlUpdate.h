@@ -12,41 +12,21 @@ class PrototypeManager;
 class Repository;
 
 /**
-@brief SdeFControlUpdate updates internal states by
-the procedure of F value in the SDE algorithm.
-
-@par The configuration
-SdeFControlUpdate has no extra configurations.@n
-See setup() for the details.
+@brief Samples @c number_of_parameters() distinct population indices without
+replacement and records their control parameter values into the target
+BaseFunction (PreReproduction, Individual scope). No extra JSON config keys.
 */
 class SdeFControlUpdate : public ControlUpdate
 {
 public:
 
-/// The type of the object
     using Object = double;
 
-/**
-@brief Clone the current class.
-@sa clone_impl()
-*/
     std::shared_ptr<SdeFControlUpdate> clone() const
     {
         return std::dynamic_pointer_cast<SdeFControlUpdate>(clone_impl());
     }
-/**
-@brief Set up the internal states.
 
-If @em SomeThing is SdeFControlUpdate,@n
-its configuration should be
-- JSON configuration
-@code
-"SomeThing": {
-    "classname" : "SdeFControlUpdate"
-}
-@endcode
-.
-*/
     void setup(const Configuration& config, const PrototypeManager& pm) override;
 
     UpdatePhase update_phase() const override
@@ -73,4 +53,4 @@ private:
 
 }
 
-#endif // SDE_F_CONTROL_UPDATE_H
+#endif

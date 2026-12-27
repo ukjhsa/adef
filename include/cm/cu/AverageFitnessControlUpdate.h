@@ -13,43 +13,19 @@ class BaseControlParameter;
 class BaseFunction;
 
 /**
-@brief AverageFitnessControlUpdate updates internal states by
-the average fitness value of the current population.
-
-@par Requirement
-record parameters into Function:
-- name "average"
-.
-
-@par The configuration
-AverageFitnessControlUpdate has no extra configurations.@n
-See setup() for the details.
+@brief Records the current population's average fitness into the target
+BaseFunction under @c "average" (PreReproduction, Generation scope). No extra
+JSON config keys.
 */
 class AverageFitnessControlUpdate : public ControlUpdate
 {
 public:
 
-/**
-@brief Clone the current class.
-@sa clone_impl()
-*/
     std::shared_ptr<AverageFitnessControlUpdate> clone() const
     {
         return std::dynamic_pointer_cast<AverageFitnessControlUpdate>(clone_impl());
     }
-/**
-@brief Set up the internal states.
 
-If @em SomeThing is the AverageFitnessControlUpdate,@n
-its configuration should be
-- JSON configuration
-@code
-"SomeThing": {
-    "classname" : "AverageFitnessControlUpdate"
-}
-@endcode
-.
-*/
     void setup(const Configuration& config, const PrototypeManager& pm) override;
 
     UpdatePhase update_phase() const override
@@ -76,4 +52,4 @@ private:
 
 }
 
-#endif // AVERAGE_FITNESS_CONTROL_UPDATE_H
+#endif

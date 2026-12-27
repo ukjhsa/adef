@@ -10,10 +10,20 @@
 
 namespace adef {
 
+namespace {
+
+constexpr const char* kClassName = "JdeCrFunction";
+constexpr const char* kObjectKey = "object";
+constexpr const char* kTauKey = "tau";
+constexpr double kDefaultObject = 0.9;
+constexpr double kDefaultTau = 0.1;
+
+}
+
 JdeCrFunction::JdeCrFunction(FunctionPtr object, FunctionPtr tau)
 {
-    auto cloned_object = clone_named_child(object, "object", "JdeCrFunction");
-    auto cloned_tau = clone_named_child(tau, "tau", "JdeCrFunction");
+    auto cloned_object = clone_named_child(object, kObjectKey, kClassName);
+    auto cloned_tau = clone_named_child(tau, kTauKey, kClassName);
 
     add_function(std::move(cloned_object));
     add_function(std::move(cloned_tau));
@@ -21,27 +31,27 @@ JdeCrFunction::JdeCrFunction(FunctionPtr object, FunctionPtr tau)
 
 void JdeCrFunction::setup(const Configuration& config, const PrototypeManager& pm)
 {
-    auto object = parse_required_child(config, pm, "object", "JdeCrFunction");
-    auto tau = parse_required_child(config, pm, "tau", "JdeCrFunction");
+    auto object_fn = parse_required_child(config, pm, kObjectKey, kClassName);
+    auto tau_fn = parse_required_child(config, pm, kTauKey, kClassName);
 
     functions_.clear();
-    add_function(object);
-    add_function(tau);
+    add_function(std::move(object_fn));
+    add_function(std::move(tau_fn));
 
-    object_ = 0.9;
-    tau_ = 0.1;
+    object_ = kDefaultObject;
+    tau_ = kDefaultTau;
 }
 
 void JdeCrFunction::set_object(FunctionPtr object)
 {
-    auto cloned = clone_named_child(object, "object", "JdeCrFunction");
-    replace_named_child("object", std::move(cloned));
+    auto cloned = clone_named_child(object, kObjectKey, kClassName);
+    replace_named_child(kObjectKey, std::move(cloned));
 }
 
 void JdeCrFunction::set_tau(FunctionPtr tau)
 {
-    auto cloned = clone_named_child(tau, "tau", "JdeCrFunction");
-    replace_named_child("tau", std::move(cloned));
+    auto cloned = clone_named_child(tau, kTauKey, kClassName);
+    replace_named_child(kTauKey, std::move(cloned));
 }
 
 JdeCrFunction::Object JdeCrFunction::generate()
@@ -50,19 +60,17 @@ JdeCrFunction::Object JdeCrFunction::generate()
         throw std::logic_error("JdeCrFunction random generator is not initialized.");
     }
 
-    std::uniform_real_distribution<> uniform;
-    if (random_->generate(uniform) < tau_) {
-        return random_->generate(uniform);
+    std::uniform_real_distribution<> unit_uniform;
+    if (random_->generate(unit_uniform) < tau_) {
+        return random_->generate(unit_uniform);
     }
-    else {
-        return object_;
-    }
+    return object_;
 }
 
 void JdeCrFunction::prepare()
 {
-    object_ = prepare_and_generate_child("object", "JdeCrFunction");
-    tau_ = prepare_and_generate_child("tau", "JdeCrFunction");
+    object_ = prepare_and_generate_child(kObjectKey, kClassName);
+    tau_ = prepare_and_generate_child(kTauKey, kClassName);
 }
 
 unsigned int JdeCrFunction::number_of_parameters() const

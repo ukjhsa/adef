@@ -11,15 +11,37 @@
 
 namespace adef {
 
-void BestFitnessControlUpdate::setup(const Configuration& /*config*/,
-                                     const PrototypeManager& /*pm*/)
+namespace {
+
+constexpr const char* kBestKey = "best";
+
+double select_best_fitness(const PopulationFitnessSummary& summary,
+                           Problem::ProblemKind problem_kind)
 {
+    switch (problem_kind) {
+    case Problem::MIN:
+        return summary.min;
+    case Problem::MAX:
+        return summary.max;
+    default:
+        throw std::domain_error("The problem type error.");
+    }
+}
+
+}
+
+void BestFitnessControlUpdate::setup(const Configuration& config,
+                                     const PrototypeManager& pm)
+{
+    (void)config;
+    (void)pm;
 }
 
 void BestFitnessControlUpdate::update(std::shared_ptr<Repository> repos,
-                                      std::shared_ptr<BaseControlParameter> /*parameter*/,
+                                      std::shared_ptr<BaseControlParameter> parameter,
                                       std::shared_ptr<BaseFunction> function) const
 {
+    (void)parameter;
     if (!repos) {
         throw std::invalid_argument(
             "BestFitnessControlUpdate received a null Repository");
@@ -29,28 +51,17 @@ void BestFitnessControlUpdate::update(std::shared_ptr<Repository> repos,
             "BestFitnessControlUpdate received a null BaseFunction");
     }
 
-    const auto summary = repos->population_fitness_summary();
+    const PopulationFitnessSummary summary = repos->population_fitness_summary();
     if (summary.count == 0) {
         throw std::out_of_range("Population is empty");
     }
 
-    const auto kind = repos->problem()
-                          ? repos->problem()->problem_type()
-                          : Problem::MIN;
-    double best_fitness = 0.0;
-    switch (kind) {
-    case Problem::MIN:
-        best_fitness = summary.min;
-        break;
-    case Problem::MAX:
-        best_fitness = summary.max;
-        break;
-    default:
-        throw std::domain_error("The problem type error.");
-    }
+    const Problem::ProblemKind problem_kind =
+        repos->problem() ? repos->problem()->problem_type() : Problem::MIN;
+    const double best_fitness = select_best_fitness(summary, problem_kind);
 
-    auto succ = function->record({ best_fitness }, "best");
-    if (!succ) {
+    const bool recorded = function->record({ best_fitness }, kBestKey);
+    if (!recorded) {
         throw std::runtime_error(
             "No functions accept parameters \"best\" "
             "in the \"" + function->function_name() + "\"");

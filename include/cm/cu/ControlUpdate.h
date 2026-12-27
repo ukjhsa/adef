@@ -13,41 +13,32 @@ class BaseControlParameter;
 class BaseFunction;
 
 /**
-@brief Declares which lifecycle phase a ControlUpdate executes in.
+@brief Lifecycle phase in which a ControlUpdate executes: before reproduction
+parameter generation (PreReproduction) or after all select() calls for the
+generation finish (PostSelection).
 */
 enum class UpdatePhase
 {
-/// Pre-reproduction preparation phase (before parameter generation in generation G).
     PreReproduction,
-/// Post-selection feedback consolidation phase (after all select() calls for generation G finish).
     PostSelection
 };
 
 /**
-@brief Declares the update granularity of a ControlUpdate during pre-reproduction preparation.
+@brief Pre-reproduction granularity: invariant across a generation (Generation)
+or varying per individual / having per-individual RNG side effects (Individual).
 */
 enum class UpdateScope
 {
-/// Value is invariant across individuals within a generation.
     Generation,
-/// Value varies per individual (or has per-individual side effects / RNG draws).
     Individual
 };
 
 /**
-@brief ControlUpdate is the abstract base class of
-how to update internal states by the current state.
+@brief Abstract strategy for feeding evolutionary state into a BaseFunction.
 
-Pre-reproduction ControlUpdate instances are invoked by
-ControlMechanism::prepare_generation(), ControlMechanism::prepare_individual(),
-and ControlMechanism::prepare(). Post-selection ControlUpdate instances are
-invoked by ControlMechanism::consolidate().
-
-@par The configuration
-ControlUpdate has no extra configurations.@n
-See setup() for the details.
-
-@sa ControlMechanism
+Pre-reproduction updates run in ControlMechanism::prepare_generation(),
+prepare_individual(), and prepare(); post-selection updates run in
+ControlMechanism::consolidate(). No extra JSON configuration keys.
 */
 class ControlUpdate : public Prototype
 {
@@ -55,54 +46,28 @@ public:
 
     virtual ~ControlUpdate() = default;
 
-/**
-@brief Clone the current class.
-@sa clone_impl()
-*/
     std::shared_ptr<ControlUpdate> clone() const
     {
         return std::dynamic_pointer_cast<ControlUpdate>(clone_impl());
     }
-/**
-@brief Set up the internal states.
 
-If @em SomeThing is the @em Class which is derived from ControlUpdate,@n
-its configuration should be
-- JSON configuration
-@code
-"SomeThing": {
-    "classname" : "Class"
-}
-@endcode
-.
-*/
     virtual void setup(const Configuration& config,
                        const PrototypeManager& pm) override = 0;
 /**
-@brief Return the lifecycle phase of this ControlUpdate.
-
-Defaults to UpdatePhase::PreReproduction so custom subclasses that read
-parent-population state before reproduction retain pre-reproduction semantics
-by default.
+@brief Lifecycle phase for this update (defaults to UpdatePhase::PreReproduction).
 */
     virtual UpdatePhase update_phase() const
     {
         return UpdatePhase::PreReproduction;
     }
 /**
-@brief Return the update granularity scope of this ControlUpdate.
-
-Applies to UpdatePhase::PreReproduction updates. Defaults to
-UpdateScope::Individual so custom or unknown subclasses retain per-individual
-preparation semantics safely.
+@brief Pre-reproduction granularity scope (defaults to UpdateScope::Individual).
 */
     virtual UpdateScope update_scope() const
     {
         return UpdateScope::Individual;
     }
-/**
-@brief Update the internal states by given method.
-*/
+
     virtual void update(std::shared_ptr<Repository> repos,
                         std::shared_ptr<BaseControlParameter> parameter,
                         std::shared_ptr<BaseFunction> function) const = 0;
@@ -114,4 +79,4 @@ private:
 
 }
 
-#endif // CONTROL_UPDATE_H
+#endif
