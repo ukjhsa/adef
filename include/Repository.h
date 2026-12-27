@@ -134,7 +134,7 @@ the outermost scope exits.
 */
     std::shared_ptr<Repository> clone() const
     {
-        return std::make_shared<Repository>(*this);
+        return std::dynamic_pointer_cast<Repository>(clone_impl());
     }
 /**
 @brief Set up the internal states.
