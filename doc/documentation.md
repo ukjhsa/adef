@@ -266,6 +266,137 @@ Direct C++ initialization (Core Foundations & `Problem` Hierarchy)
     - **`DEVariantY`**: default-initializes `number_of_difference_vector_` to `1`; exposes `explicit DEVariantY(unsigned int)`, `set_number_of_difference_vector()`, and `number_of_difference_vector()`, rejecting `0` with `std::invalid_argument` across constructor, setter, and `setup()`.
     - **`Repository::clone()`**: dispatches polymorphically through `clone_impl()` so custom `Repository` subclasses preserve their dynamic type and state when cloned (for example, per run inside `Experiment::run()`).
 
+Direct C++ initialization (DE Operators & Top-Level Orchestration)
+- DE operators and top-level orchestration classes support direct C++ assembly, custom C++ subclass injection without `PrototypeManager` registration, and hybrid JSON `setup()` + C++ setter overrides while preserving default constructibility, fail-fast atomic validation, and `Prototype::clone()` deep-copy isolation:
+  - **`DEMutation` & `DECrossover`**:
+    - `DEMutation(variant_x, variant_y, f)` and `DECrossover(variant_z, cr)` validate all arguments are non-null (`std::invalid_argument`) and store the passed `std::shared_ptr` instances directly without cloning.
+    - Expose `void` setters (`set_variant_x()`, `set_variant_y()`, `set_f()`; `set_variant_z()`, `set_cr()`, rejecting `nullptr` while preserving prior state) and `const`/non-`const` getters (`variant_x()`, `variant_y()`, `f()`; `variant_z()`, `cr()`).
+    - `init()`, `mutate()`, and `crossover()` fail fast with `std::logic_error` if required slots are unset on an incrementally assembled instance.
+  - **`Repository`**:
+    - Exposes nested aggregate `Repository::Config` (`algorithm_name` defaulting to `"algorithm"` plus all 12 component slots) and `explicit Repository(Config)`.
+    - Algorithm-agnostic generic slots (`parameters`, `initializer`, `evaluator`, `statistics`) automatically default to standard instances when left `nullptr` in `Config`; strategic slots (`evolution`, `problem`, `population`, `reproduction`, `environmental_selection`, `mutation`, `crossover`, `repair`) are required and fail fast with `std::invalid_argument` when `nullptr`.
+    - Exposes `void` setters for `algorithm_name` and all 12 component slots (rejecting `nullptr` on all 12 component slots while preserving prior state and clearing cached population fitness summary on `set_population()`).
+    - `Repository::init(random)` validates `random != nullptr` (`std::invalid_argument`), `std::shared_ptr` ownership (`std::logic_error`), and all 12 component slots (`std::logic_error`) before mutating state.
+  - **`Experiment`**:
+    - Exposes nested aggregate `Experiment::Config` (`number_of_runs = 0`, optional `random` [auto-seeded `Random` when `nullptr`, matching omitted `"Random"` in JSON], optional `statistics` [`ExperimentalStatistics` when `nullptr`], required `repository`, and optional `std::optional<std::string> name`) and `explicit Experiment(Config)`.
+    - Exposes `void` setters (`set_number_of_runs()`, `set_random()`, `set_statistics()`, `set_repository()`, `set_name()`, `clear_name()`) and getters (`name()`, `number_of_runs()`, `random()`, `run_seeds()`, `statistics()`, `repository()`).
+    - **Dynamic `name()` derivation**: When no explicit override is active (`Config::name` is `std::nullopt`, after `setup()`, or after `clear_name()`), `name()` and all CSV output prefixes in `run()` dynamically derive `repository()->algorithm_name() + "_" + repository()->problem()->name()`. Post-`setup()` overrides to `Repository`, `Problem`, or `algorithm_name` take effect immediately without stale filename prefixes. Setting an explicit name via `Config::name` or `set_name()` freezes the prefix until `clear_name()` or a subsequent `setup()` call.
+    - `Experiment::run()` validates `random_`, `statistics_`, and `repository_` upfront with `std::logic_error`.
+  - **`System`**:
+    - Exposes nested aggregate `System::Config` (`name = "system"`, optional `statistics` [`SystemStatistics` when `nullptr`], `experiments` defaulting to empty and rejecting null elements) and `explicit System(Config)` validating any `SystemStatistics` custom axis ordering before committing.
+    - Exposes `void` setters (`set_name()`, `set_statistics()`, `set_experiments()`, `add_experiment()`) and getters (`name()`, `statistics()`, `experiments()`), keeping `SystemStatistics` custom axis-order validation consistent across mutations (preserving prior state on failure) and at the start of `System::run()`.
+    - `System::run()` validates `statistics_ != nullptr` and non-null `experiments_` elements (`std::logic_error`) as well as custom axis ordering (`std::invalid_argument`) before executing any experiment or creating CSV files.
+
+Layered `std::shared_ptr` ownership policy
+- **General composition slots (stored directly without cloning)**: `System`, `Experiment`, `Repository`, `DEMutation`, `DECrossover`, `ControlMechanism`, `IndirectControlMechanism`, `SingleControlFunction`, `ControlParameter` initial functions, `ScoredFunction::set_scoring_function()`, and explicit vector constructors/setters on `Population` and `MultipleControlFunction`. Storing handles directly avoids cascading deep copies during bottom-up assembly and lets callers retain handles to inspect accumulated state (for example, custom `ExperimentalStatistics` or `SystemStatistics`). `Experiment::run()` continues to call `repository_->clone()` per run so each run remains completely isolated.
+- **`N`-copy prototype replication (clones `size` times)**: `Population(size, prototype)` and `MultipleControlFunction(size, prototype)` clone `prototype` once per slot so individuals and per-individual functions never share mutable state.
+- **Composite `Function` named children (clones on mount)**: Composite `Function` constructors and setters clone each child before assigning its internal slot name (`"mean"`, `"stddev"`, `"object"`, etc.), so passing the same `std::shared_ptr` to multiple slots (e.g., `RealNormalDisFunction(c, c)`) never clobbers lookup names.
+- **`ControlledObject<std::shared_ptr<T>>` elements (clones via `ControlledObject::create`)**: `ConstantFunction`, `VariableFunction`, `RandomSelectionFunction`, and `RouletteWheelSelectionFunction` clone `std::shared_ptr<Prototype>` values so candidate function pointers remain distinct during feedback recording.
+
+Pure C++ end-to-end assembly example (no JSON file or `PrototypeManager`):
+```cpp
+#include <memory>
+#include "adef.h"
+#include "DEBinomial.h"
+#include "DECrossover.h"
+#include "DEEnvironmentalSelection.h"
+#include "DEMutation.h"
+#include "DERand.h"
+#include "DEReproduction.h"
+#include "DEVariantY.h"
+#include "Evolution.h"
+#include "Experiment.h"
+#include "Population.h"
+#include "Random.h"
+#include "ReflectiveRepair.h"
+#include "Repository.h"
+#include "System.h"
+#include "cm/cm.h"
+#include "problem/basic/Sphere.h"
+
+auto make_const_cm = [](double val) {
+    adef::RealControlMechanism::Config cfg;
+    cfg.range = std::make_shared<adef::RealControlRange>(0.0, 1.0);
+    cfg.parameter = std::make_shared<adef::RealSingleControlParameter>();
+    cfg.function = std::make_shared<adef::SingleControlFunction>(
+        std::make_shared<adef::RealConstantFunction>(val));
+    cfg.selection = std::make_shared<adef::NonInfoControlSelection>();
+    return std::make_shared<adef::RealControlMechanism>(std::move(cfg));
+};
+
+adef::Repository::Config repo_cfg;
+repo_cfg.algorithm_name = "DE_rand_1_bin";
+repo_cfg.evolution = std::make_shared<adef::Evolution>(500);
+repo_cfg.problem = std::make_shared<adef::Sphere>(10);
+// parameters, initializer, evaluator, and statistics auto-default when null
+repo_cfg.population = std::make_shared<adef::Population>(50);
+repo_cfg.reproduction = std::make_shared<adef::DEReproduction>();
+repo_cfg.environmental_selection = std::make_shared<adef::DEEnvironmentalSelection>();
+repo_cfg.mutation = std::make_shared<adef::DEMutation>(
+    std::make_shared<adef::DERand>(),
+    std::make_shared<adef::DEVariantY>(1),
+    make_const_cm(0.5));
+repo_cfg.crossover = std::make_shared<adef::DECrossover>(
+    std::make_shared<adef::DEBinomial>(),
+    make_const_cm(0.9));
+repo_cfg.repair = std::make_shared<adef::ReflectiveRepair>();
+
+adef::Experiment::Config exp_cfg;
+exp_cfg.number_of_runs = 3;
+exp_cfg.random = std::make_shared<adef::Random>(42u); // omit for auto-seeded Random
+exp_cfg.repository = std::make_shared<adef::Repository>(std::move(repo_cfg));
+
+adef::System::Config sys_cfg;
+sys_cfg.name = "pure_cpp_demo";
+sys_cfg.experiments = { std::make_shared<adef::Experiment>(std::move(exp_cfg)) };
+
+adef::System system(std::move(sys_cfg));
+system.run();
+```
+
+Custom C++ subclass injection example (caller retains `shared_ptr` handles without `PrototypeManager`):
+```cpp
+auto my_stats = std::make_shared<MyExperimentalStatistics>(); // custom subclass
+repo_cfg.problem = std::make_shared<WeightedMaxProblem>();    // custom Problem subclass
+
+adef::Experiment::Config exp_cfg;
+exp_cfg.number_of_runs = 5;
+exp_cfg.random = std::make_shared<adef::Random>(1234u);
+exp_cfg.statistics = my_stats; // stored directly without cloning
+exp_cfg.repository = std::make_shared<adef::Repository>(std::move(repo_cfg));
+
+adef::Experiment exp(std::move(exp_cfg));
+exp.run();
+// Caller observes accumulated results directly through my_stats
+const auto& best_per_run = my_stats->best_fitness();
+```
+
+Hybrid JSON `setup()` + C++ setter overrides example:
+```cpp
+adef::PrototypeManager pm;
+adef::register_type(pm);
+adef::Configuration config;
+config.load_config("example/jDE.json");
+
+auto system = adef::make_and_setup_type<adef::System>("System", config, pm);
+auto exp = system->experiments().at(0);
+
+// Override Problem, PRNG engine, repair policy, and run count in C++
+exp->repository()->set_problem(std::make_shared<adef::Rastrigin>(10));
+// exp->name() immediately updates from "jDE_Sphere" to "jDE_Rastrigin"
+exp->set_random(std::make_shared<adef::Mt19937_64Random>(2026u));
+exp->set_number_of_runs(5);
+auto mut = std::dynamic_pointer_cast<adef::DEMutation>(exp->repository()->mutation());
+mut->f()->set_repair_policy(adef::ParameterRepairPolicy::clamp());
+
+// Update SystemStatistics ordering to match the overridden Problem name
+adef::SystemStatistics::Config stats_cfg;
+stats_cfg.problem_order_mode = adef::SystemStatistics::OrderMode::Custom;
+stats_cfg.problem_order = { "Rastrigin" };
+system->set_statistics(std::make_shared<adef::SystemStatistics>(std::move(stats_cfg)));
+system->run();
+```
+
 Read-only population fitness summary scope
 - `enter_read_only_population_scope()` returns a re-entrant RAII guard (`Repository::ReadOnlyPopulationScope`) bounding a phase during which `population()` is invariant (for example, `DEReproduction::reproduce()`, `DEMutation::mutate()`, `DECrossover::crossover()`, and `Repository::consolidate_control_mechanisms()`, excluding `repair()`).
 - `has_read_only_population_scope()` reports whether a read-only scope is currently active.
