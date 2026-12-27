@@ -1,3 +1,4 @@
+#include <cstddef>
 #include <memory>
 #include <stdexcept>
 #include <utility>
@@ -12,6 +13,13 @@
 
 namespace adef {
 
+namespace {
+
+constexpr const char* kTargetIndexParameterKey = "target_index";
+constexpr const char* kMeanSubfunctionKey = "mean";
+
+}
+
 SadeCrControlMechanism::SadeCrControlMechanism(Config config) :
     ControlMechanism<double>(std::move(config))
 {
@@ -23,20 +31,21 @@ void SadeCrControlMechanism::select(std::shared_ptr<Repository> repos)
         throw std::logic_error(
             "SadeCrControlMechanism is missing required components for select().");
     }
-    auto index = repos->parameters()->take_out<std::size_t>("target_index");
-    auto root = function_->at(index);
-    if (!root) {
+    const auto target_index =
+        repos->parameters()->take_out<std::size_t>(kTargetIndexParameterKey);
+    auto root_function = function_->at(target_index);
+    if (!root_function) {
         throw std::logic_error(
             "SadeCrControlMechanism received a null Function at target_index.");
     }
-    auto func = root->get_function("mean");
-    selection_->select(repos, parameter_, func);
+    auto mean_function = root_function->get_function(kMeanSubfunctionKey);
+    selection_->select(repos, parameter_, mean_function);
 }
 
 std::shared_ptr<BaseFunction> SadeCrControlMechanism::resolve_update_target(
     std::shared_ptr<BaseFunction> root) const
 {
-    return root ? root->get_function("mean") : nullptr;
+    return root ? root->get_function(kMeanSubfunctionKey) : nullptr;
 }
 
 }

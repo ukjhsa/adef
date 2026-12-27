@@ -9,7 +9,13 @@ namespace adef {
 class Repository;
 
 /**
-@brief BaseControlMechanism defines interfaces of all ControlMechanism.
+@brief Abstract lifecycle interface for parameter control mechanisms.
+
+Execution per generation follows two explicit update phases:
+1. Pre-reproduction: prepare_generation() once, then prepare_individual() per
+   individual before parameter generation (or standalone prepare()).
+2. Post-selection: select() per individual during environmental selection, then
+   consolidate() once after all select() calls complete.
 */
 class BaseControlMechanism : public Prototype
 {
@@ -17,51 +23,31 @@ public:
 
     virtual ~BaseControlMechanism() = default;
 
-/**
-@brief Clone the current class.
-@sa clone_impl()
-*/
     std::shared_ptr<BaseControlMechanism> clone() const
     {
         return std::dynamic_pointer_cast<BaseControlMechanism>(clone_impl());
     }
 
-/**
-@brief Initialize this state from other states.
-@param repos The Repository to get initialization informations.
-*/
     virtual void init(std::shared_ptr<Repository> repos) = 0;
-/**
-@brief Perform standalone pre-reproduction preparation for the current target_index.
-*/
+
+    /// Standalone per-individual pre-reproduction preparation for target_index.
     virtual void prepare(std::shared_ptr<Repository> repos) = 0;
-/**
-@brief Perform pre-reproduction generation-level preparation once before the
-per-individual reproduction loop.
-*/
-    virtual void prepare_generation(std::shared_ptr<Repository> /*repos*/)
+
+    /// Pre-reproduction preparation run once before the per-individual loop.
+    virtual void prepare_generation(std::shared_ptr<Repository>)
     {
     }
-/**
-@brief Perform pre-reproduction individual-level preparation inside the
-per-individual reproduction loop before generate().
 
-Defaults to forwarding to prepare() for direct custom subclasses of
-BaseControlMechanism that do not override the two-tier preparation lifecycle.
-*/
+    /// Pre-reproduction preparation run per individual; defaults to forwarding to prepare().
     virtual void prepare_individual(std::shared_ptr<Repository> repos)
     {
         prepare(repos);
     }
-/**
-@brief Record parent-offspring feedback for the current individual during
-environmental selection.
-*/
+
+    /// Records parent-offspring feedback for the current individual during selection.
     virtual void select(std::shared_ptr<Repository> repos) = 0;
-/**
-@brief Perform post-selection feedback consolidation once after all select()
-calls for a completed generation have finished.
-*/
+
+    /// Post-selection consolidation run once after all select() calls for a generation complete.
     virtual void consolidate(std::shared_ptr<Repository> repos) = 0;
 
 private:
@@ -71,4 +57,4 @@ private:
 
 }
 
-#endif // BASE_CONTROL_MECHANISM_H
+#endif

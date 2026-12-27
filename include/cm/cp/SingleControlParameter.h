@@ -17,25 +17,16 @@
 namespace adef {
 
 /**
-@brief SingleControlParameter manages single object.
-@tparam T The type of the object.
+@brief Single-slot ControlParameter for arithmetic types; ignores @c index on all slot operations.
 
-@par The configuration
-SingleControlParameter has extra configurations:
-- member
-    - name: "initial_value"
-    - value: nothing or number configurations or
-             object configurations which is the class derived from
-             Function.
-.
-See setup() for the details.
+@par JSON configuration
+- @c "initial_value" (optional): numeric constant, Function<Object> object, or @c null.
 */
 template<typename T, typename Enable = void>
 class SingleControlParameter : public ControlParameter<T>
 {
 public:
 
-/// The type of the object.
     using Object = typename ControlParameter<T>::Object;
 
     SingleControlParameter() :
@@ -43,22 +34,18 @@ public:
         already_generated_(false)
     {
     }
-/**
-@brief Construct a SingleControlParameter with an explicit constant initial value.
-@param initial_value Constant initial value stored until overridden by generate().
-*/
+
     explicit SingleControlParameter(Object initial_value) :
         object_(initial_value),
         already_generated_(false),
         constant_initial_value_(initial_value)
     {
     }
-/**
-@brief Construct a SingleControlParameter with a Function-based initial value.
-@param initial_function Non-null Function stored directly (without cloning) and
-       executed by ControlMechanism during init().
-@exception std::invalid_argument if @p initial_function is null.
-*/
+
+    /**
+    @brief Stores @p initial_function directly without cloning for execution by ControlMechanism::init().
+    @exception std::invalid_argument if @p initial_function is null.
+    */
     explicit SingleControlParameter(std::shared_ptr<Function<Object>> initial_function) :
         object_{},
         already_generated_(false)
@@ -74,105 +61,19 @@ public:
     {
     }
 
-/**
-@brief Clone the current class.
-@sa clone_impl()
-*/
     std::shared_ptr<SingleControlParameter> clone() const
     {
         return std::dynamic_pointer_cast<SingleControlParameter>(clone_impl());
     }
-/**
-@brief Set up the internal states.
 
-If ::RealSingleControlParameter is used and has the following configuration:
-- initial_value: 0.5
-.
-its configuration should be
-- JSON configuration
-@code
-"ControlParameter" : {
-    "classname" : "RealSingleControlParameter",
-    "initial_value" : 0.5
-}
-@endcode
-.
-If ::RealSingleControlParameter is used and has the following configuration:
-- initial_value: RealNormalDisFunction of mean 0.0 and
-                 standard deviation 1.0
-.
-its configuration should be
-- JSON configuration
-@code
-"ControlParameter" : {
-    "classname" : "RealSingleControlParameter",
-    "initial_value" : {
-        "classname" : "RealNormalDisFunction",
-        "mean" : {
-            "classname" : "RealConstantFunction",
-            "value" : 0.0
-        },
-        "stddev" : {
-            "classname" : "RealConstantFunction",
-            "value" : 1.0
-        }
-    }
-}
-@endcode
-.
-If ::RealSingleControlParameter is used and has no extra configuration.@n
-its configuration should be
-- JSON configuration
-@code
-"ControlParameter" : {
-    "classname" : "RealSingleControlParameter"
-}
-@endcode
-.
-*/
     void setup(const Configuration& config, const PrototypeManager& pm) override
     {
-        auto init_config = config.get_config("initial_value");
-        std::optional<Object> parsed_constant;
-        std::shared_ptr<Function<Object>> parsed_function;
-        Object parsed_object{};
+        auto parsed = parse_initial_value(config, pm);
 
-        if (init_config.is_null()) {
-            // initial value omitted: keep default value of Object type
-        }
-        else if (init_config.is_number()) {
-            if constexpr (std::is_integral_v<Object>) {
-                if (!init_config.is_number_integer()) {
-                    throw std::invalid_argument(
-                        "Invalid SingleControlParameter \"initial_value\": expected an integer number, Function object, or null.");
-                }
-                const double raw = init_config.get_double_value();
-                if (!std::isfinite(raw) ||
-                    raw < static_cast<double>(std::numeric_limits<Object>::min()) ||
-                    raw > static_cast<double>(std::numeric_limits<Object>::max())) {
-                    throw std::invalid_argument(
-                        "Invalid SingleControlParameter \"initial_value\": integer value is out of representable range.");
-                }
-            }
-            parsed_object = init_config.get_value<Object>();
-            parsed_constant = parsed_object;
-        }
-        else if (init_config.is_object()) {
-            parsed_function = make_and_setup_type<Function<Object>>(init_config, pm);
-            if (!parsed_function) {
-                throw std::invalid_argument(
-                    "Invalid SingleControlParameter \"initial_value\": incompatible Function type.");
-            }
-        }
-        else {
-            throw std::invalid_argument(
-                "Invalid SingleControlParameter \"initial_value\": expected a number, Function object, or null.");
-        }
-
-        object_ = parsed_object;
+        object_ = parsed.value;
         already_generated_ = false;
-        constant_initial_value_ = parsed_constant;
-        initial_function_ = std::move(parsed_function);
+        constant_initial_value_ = parsed.constant;
+        initial_function_ = std::move(parsed.function);
     }
 
     std::optional<Object> constant_initial_value() const override
@@ -185,11 +86,7 @@ its configuration should be
         return initial_function_;
     }
 
-/**
-@brief Configure an explicit constant initial value and clear any initial-value Function.
-
-Stores @p initial_value and resets the already-generated flag.
-*/
+    /// Sets a constant initial value, clearing any initial-value Function and resetting already_generated.
     void set_initial_value(Object initial_value)
     {
         object_ = initial_value;
@@ -197,11 +94,12 @@ Stores @p initial_value and resets the already-generated flag.
         constant_initial_value_ = initial_value;
         initial_function_.reset();
     }
-/**
-@brief Configure a Function-based initial value and clear any constant initial value.
-@param initial_function Non-null Function stored directly without cloning.
-@exception std::invalid_argument if @p initial_function is null (preserving prior state).
-*/
+
+    /**
+    @brief Stores @p initial_function directly without cloning, clearing any constant initial value
+           and resetting already_generated (preserving prior state on failure).
+    @exception std::invalid_argument if @p initial_function is null.
+    */
     void set_initial_value(std::shared_ptr<Function<Object>> initial_function)
     {
         if (!initial_function) {
@@ -213,12 +111,8 @@ Stores @p initial_value and resets the already-generated flag.
         constant_initial_value_.reset();
         initial_function_ = std::move(initial_function);
     }
-/**
-@brief Clear any configured constant or Function-based initial value.
 
-Resets stored object to default-initialized @c Object{} and resets the
-already-generated flag.
-*/
+    /// Clears configured initial value, resetting storage to @c Object{} and already_generated to @c false.
     void clear_initial_value()
     {
         object_ = Object{};
@@ -227,67 +121,34 @@ already-generated flag.
         initial_function_.reset();
     }
 
-/**
-@name object access
-*/
-///@{
-    void set_initial_object(const Object& object, std::size_t /*index*/) override
+    void set_initial_object(const Object& object, std::size_t) override
     {
         object_ = object;
         already_generated_ = false;
     }
-/**
-@copydoc ControlParameter::save()
 
-It ignores @a index because there is only one object
-and set flag of already generated.
-*/
-    void save(const Object& object, std::size_t index) override
+    void save(const Object& object, std::size_t) override
     {
         object_ = object;
         already_generated_ = true;
     }
-/**
-@copydoc ControlParameter::load()
 
-It ignores @a index because there is only one object.
-*/
-    Object load(std::size_t index) const override
+    Object load(std::size_t) const override
     {
         return object_;
     }
-///@}
 
-/**
-@name object quantity
-*/
-///@{
-/**
-@copydoc ControlParameter::number_of_objects()
-
-It always returns 1 because there is exactly one object.
-*/
     std::size_t number_of_objects() const override
     {
         return 1;
     }
-///@}
 
-/**
-@copydoc ControlParameter::is_already_generated()
-
-It ignores @a index because there is only one object needed to check.
-*/
-    bool is_already_generated(std::size_t index) const override
+    bool is_already_generated(std::size_t) const override
     {
         return already_generated_;
     }
-/**
-@copydoc ControlParameter::reset_already_generated()
 
-It ignores @a index because there is only one object needed to check.
-*/
-    void reset_already_generated(std::size_t /*index*/) override
+    void reset_already_generated(std::size_t) override
     {
         already_generated_ = false;
     }
@@ -299,16 +160,70 @@ It ignores @a index because there is only one object needed to check.
 
 private:
 
-/// The stored object.
-    Object object_;
-/// The flag of already generated
-    bool already_generated_;
-/// Optional Function prototype/instance used by ControlMechanism during init().
-    std::shared_ptr<Function<Object>> initial_function_;
-/// Optional explicitly configured numeric constant initial_value.
-    std::optional<Object> constant_initial_value_;
+    struct ParsedInitialValue
+    {
+        Object value{};
+        std::optional<Object> constant;
+        std::shared_ptr<Function<Object>> function;
+    };
 
-private:
+    static bool has_configured_initial_value(const Configuration& initial_value_config)
+    {
+        return !initial_value_config.is_null();
+    }
+
+    static bool is_representable_integer(double value)
+    {
+        return std::isfinite(value) &&
+               value >= static_cast<double>(std::numeric_limits<Object>::min()) &&
+               value <= static_cast<double>(std::numeric_limits<Object>::max());
+    }
+
+    static Object parse_numeric_initial_value(const Configuration& initial_value_config)
+    {
+        if constexpr (std::is_integral_v<Object>) {
+            if (!initial_value_config.is_number_integer()) {
+                throw std::invalid_argument(
+                    "Invalid SingleControlParameter \"initial_value\": expected an integer number, Function object, or null.");
+            }
+            const double raw_value = initial_value_config.get_double_value();
+            if (!is_representable_integer(raw_value)) {
+                throw std::invalid_argument(
+                    "Invalid SingleControlParameter \"initial_value\": integer value is out of representable range.");
+            }
+        }
+        return initial_value_config.get_value<Object>();
+    }
+
+    static ParsedInitialValue parse_initial_value(const Configuration& config,
+                                                  const PrototypeManager& pm)
+    {
+        auto initial_value_config = config.get_config("initial_value");
+        ParsedInitialValue parsed;
+        if (!has_configured_initial_value(initial_value_config)) {
+            return parsed;
+        }
+        if (initial_value_config.is_number()) {
+            parsed.value = parse_numeric_initial_value(initial_value_config);
+            parsed.constant = parsed.value;
+            return parsed;
+        }
+        if (initial_value_config.is_object()) {
+            parsed.function = make_and_setup_type<Function<Object>>(initial_value_config, pm);
+            if (!parsed.function) {
+                throw std::invalid_argument(
+                    "Invalid SingleControlParameter \"initial_value\": incompatible Function type.");
+            }
+            return parsed;
+        }
+        throw std::invalid_argument(
+            "Invalid SingleControlParameter \"initial_value\": expected a number, Function object, or null.");
+    }
+
+    Object object_;
+    bool already_generated_;
+    std::shared_ptr<Function<Object>> initial_function_;
+    std::optional<Object> constant_initial_value_;
 
     std::shared_ptr<Prototype> clone_impl() const override
     {
@@ -317,19 +232,7 @@ private:
 };
 
 /**
-@brief SingleControlParameter template specialization for non-arithmetic type.
-@tparam T The type of the object is the non-arithmetic type.
-
-This template specialization does NOT have the member configuration
-named "initial_value". It inherits the default metadata accessors
-(constant_initial_value() returning @c std::nullopt, initial_value_function()
-returning @c nullptr) and no-op BaseControlParameter::init().
-
-@par The configuration
-SingleControlParameter template specialization has no extra configurations.@n
-See setup() for the details.
-
-@sa SingleControlParameter.
+@brief Non-arithmetic specialization; ignores @c index and does not accept @c "initial_value" in JSON.
 */
 template<typename T>
 class SingleControlParameter<T, std::enable_if_t<!std::is_arithmetic<T>::value>>
@@ -337,99 +240,50 @@ class SingleControlParameter<T, std::enable_if_t<!std::is_arithmetic<T>::value>>
 {
 public:
 
-/// The type of the object.
     using Object = typename ControlParameter<T>::Object;
 
     SingleControlParameter() : already_generated_(false) {}
     SingleControlParameter(const SingleControlParameter& rhs) = default;
 
-/**
-@brief Clone the current class.
-@sa clone_impl()
-*/
     std::shared_ptr<SingleControlParameter> clone() const
     {
         return std::dynamic_pointer_cast<SingleControlParameter>(clone_impl());
     }
-/**
-@brief Set up the internal states.
 
-If ::RealControlSingleControlParameter is used.@n
-its configuration should be
-- JSON configuration
-@code
-"ControlParameter" : {
-    "classname" : "RealControlSingleControlParameter"
-}
-@endcode
-.
-*/
-    void setup(const Configuration& /*config*/, const PrototypeManager& /*pm*/) override
+    void setup(const Configuration&, const PrototypeManager&) override
     {
         object_ = Object{};
         already_generated_ = false;
     }
-/**
-@name object access
-*/
-///@{
-    void set_initial_object(const Object& object, std::size_t /*index*/) override
+
+    void set_initial_object(const Object& object, std::size_t) override
     {
         object_ = object;
         already_generated_ = false;
     }
-/**
-@copydoc ControlParameter::save()
 
-It ignores @a index because there is only one object
-and set flag of already generated.
-*/
-    void save(const Object& object, std::size_t index) override
+    void save(const Object& object, std::size_t) override
     {
         object_ = object;
         already_generated_ = true;
     }
-/**
-@copydoc ControlParameter::load()
 
-It ignores @a index because there is only one object.
-*/
-    Object load(std::size_t index) const override
+    Object load(std::size_t) const override
     {
         return object_;
     }
-///@}
 
-/**
-@name object quantity
-*/
-///@{
-/**
-@copydoc ControlParameter::number_of_objects()
-
-It always returns 1 because there is exactly one object.
-*/
     std::size_t number_of_objects() const override
     {
         return 1;
     }
-///@}
 
-/**
-@copydoc ControlParameter::is_already_generated()
-
-It ignores @a index because there is only one object needed to check.
-*/
-    bool is_already_generated(std::size_t index) const override
+    bool is_already_generated(std::size_t) const override
     {
         return already_generated_;
     }
-/**
-@copydoc ControlParameter::reset_already_generated()
 
-It ignores @a index because there is only one object needed to check.
-*/
-    void reset_already_generated(std::size_t /*index*/) override
+    void reset_already_generated(std::size_t) override
     {
         already_generated_ = false;
     }
@@ -441,12 +295,8 @@ It ignores @a index because there is only one object needed to check.
 
 private:
 
-/// The stored object.
     Object object_;
-/// The flag of already generated
     bool already_generated_;
-
-private:
 
     std::shared_ptr<Prototype> clone_impl() const override
     {
@@ -454,27 +304,11 @@ private:
     }
 };
 
-/**
-@brief IntegerSingleControlParameter is the SingleControlParameter that
-controls the integer number.
-*/
 using IntegerSingleControlParameter = SingleControlParameter<int>;
-/**
-@brief RealSingleControlParameter is the SingleControlParameter that
-controls the real number.
-*/
 using RealSingleControlParameter = SingleControlParameter<double>;
-/**
-@brief IntegerControlSingleControlParameter is the SingleControlParameter that
-controls the ::IntegerFunction.
-*/
 using IntegerControlSingleControlParameter = SingleControlParameter<std::shared_ptr<IntegerFunction>>;
-/**
-@brief RealControlSingleControlParameter is the SingleControlParameter that
-controls the ::RealFunction.
-*/
 using RealControlSingleControlParameter = SingleControlParameter<std::shared_ptr<RealFunction>>;
 
 }
 
-#endif // SINGLE_CONTROL_PARAMETER_H
+#endif

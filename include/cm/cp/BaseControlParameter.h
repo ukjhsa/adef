@@ -8,31 +8,18 @@ namespace adef {
 
 class Repository;
 
-/**
-@brief BaseControlParameter defines interfaces of all ControlParameter.
-*/
 class BaseControlParameter : public Prototype
 {
 public:
 
     virtual ~BaseControlParameter() = default;
 
-/**
-@brief Clone the current class.
-@sa clone_impl()
-*/
     std::shared_ptr<BaseControlParameter> clone() const
     {
         return std::dynamic_pointer_cast<BaseControlParameter>(clone_impl());
     }
-/**
-@brief Initialize this state from other states.
-@param repos The Repository to get initialization informations.
 
-Defaults to a no-op. Built-in ControlParameter implementations are pure storage
-and parsed initial-value metadata components; ControlMechanism owns constant
-initial_value validation and Function-based initial_value execution.
-*/
+    /// Defaults to a no-op; ControlMechanism owns initial_value validation and Function execution.
     virtual void init(std::shared_ptr<Repository>) {}
 
 private:
@@ -42,4 +29,4 @@ private:
 
 }
 
-#endif // BASE_CONTROL_PARAMETER_H
+#endif
