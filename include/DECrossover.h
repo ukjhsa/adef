@@ -12,6 +12,7 @@ class Repository;
 class Individual;
 class DEVariantZ;
 class BaseControlMechanism;
+template<typename T> class ControlMechanism;
 
 /**
 @brief DECrossover controls the crossover flow according to the DE algorithm.
@@ -37,6 +38,17 @@ class DECrossover : public Crossover
 public:
 
     DECrossover() = default;
+/**
+@brief Construct a DECrossover directly with its variant strategy and CR mechanism.
+
+All provided @c std::shared_ptr components are stored directly without cloning.
+
+@param variant_z Non-null DEVariantZ strategy.
+@param cr Non-null crossover-rate ControlMechanism.
+@exception std::invalid_argument if either argument is null.
+*/
+    DECrossover(std::shared_ptr<DEVariantZ> variant_z,
+                std::shared_ptr<ControlMechanism<double>> cr);
     DECrossover(const DECrossover& rhs);
     DECrossover& operator=(const DECrossover& rhs) = delete;
 
@@ -68,6 +80,26 @@ DECrossover's configuration should be
 */
     void setup(const Configuration& config,
                const PrototypeManager& pm) override;
+
+/**
+@brief Replace DEVariantZ, storing @p variant_z directly without cloning.
+@exception std::invalid_argument if @p variant_z is null (preserving prior state).
+*/
+    void set_variant_z(std::shared_ptr<DEVariantZ> variant_z);
+/**
+@brief Replace the CR ControlMechanism, storing @p cr directly without cloning.
+@exception std::invalid_argument if @p cr is null (preserving prior state).
+*/
+    void set_cr(std::shared_ptr<ControlMechanism<double>> cr);
+
+/// Return the configured DEVariantZ (or @c nullptr if unset).
+    std::shared_ptr<DEVariantZ> variant_z() noexcept { return variant_z_; }
+/// Return the configured DEVariantZ (or @c nullptr if unset).
+    std::shared_ptr<const DEVariantZ> variant_z() const noexcept { return variant_z_; }
+/// Return the configured CR ControlMechanism (or @c nullptr if unset).
+    std::shared_ptr<ControlMechanism<double>> cr() noexcept;
+/// Return the configured CR ControlMechanism (or @c nullptr if unset).
+    std::shared_ptr<const ControlMechanism<double>> cr() const noexcept;
 
     void init(std::shared_ptr<Repository> repos) override;
 

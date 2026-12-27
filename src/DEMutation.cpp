@@ -1,4 +1,6 @@
 #include <memory>
+#include <stdexcept>
+#include <utility>
 #include <vector>
 #include "DEMutation.h"
 #include "DEVariantX.h"
@@ -14,7 +16,30 @@
 
 namespace adef {
 
-DEMutation::DEMutation(const DEMutation& rhs)
+DEMutation::DEMutation(std::shared_ptr<DEVariantX> variant_x,
+                       std::shared_ptr<DEVariantY> variant_y,
+                       std::shared_ptr<ControlMechanism<double>> f)
+{
+    if (!variant_x) {
+        throw std::invalid_argument(
+            "DEMutation requires a non-null DEVariantX.");
+    }
+    if (!variant_y) {
+        throw std::invalid_argument(
+            "DEMutation requires a non-null DEVariantY.");
+    }
+    if (!f) {
+        throw std::invalid_argument(
+            "DEMutation requires a non-null ControlMechanism<double> for F.");
+    }
+
+    variant_x_ = std::move(variant_x);
+    variant_y_ = std::move(variant_y);
+    f_ = std::move(f);
+}
+
+DEMutation::DEMutation(const DEMutation& rhs) :
+    Mutation(rhs)
 {
     if (rhs.variant_x_) { variant_x_ = rhs.variant_x_->clone(); }
     if (rhs.variant_y_) { variant_y_ = rhs.variant_y_->clone(); }
@@ -24,26 +49,119 @@ DEMutation::DEMutation(const DEMutation& rhs)
 void DEMutation::setup(const Configuration& config,
                        const PrototypeManager& pm)
 {
-    variant_x_ = make_and_setup_type<DEVariantX>("DEVariantX", config, pm);
-    variant_y_ = make_and_setup_type<DEVariantY>("DEVariantY", config, pm);
-    f_ = make_and_setup_type<ControlMechanism<double>>("F", config, pm);
+    auto parsed_variant_x =
+        make_and_setup_type<DEVariantX>("DEVariantX", config, pm);
+    if (!parsed_variant_x) {
+        throw std::invalid_argument(
+            "DEMutation requires a compatible DEVariantX.");
+    }
+    auto parsed_variant_y =
+        make_and_setup_type<DEVariantY>("DEVariantY", config, pm);
+    if (!parsed_variant_y) {
+        throw std::invalid_argument(
+            "DEMutation requires a compatible DEVariantY.");
+    }
+    auto parsed_f =
+        make_and_setup_type<ControlMechanism<double>>("F", config, pm);
+    if (!parsed_f) {
+        throw std::invalid_argument(
+            "DEMutation requires a compatible ControlMechanism<double> for \"F\".");
+    }
+
+    variant_x_ = std::move(parsed_variant_x);
+    variant_y_ = std::move(parsed_variant_y);
+    f_ = std::move(parsed_f);
+}
+
+void DEMutation::set_variant_x(std::shared_ptr<DEVariantX> variant_x)
+{
+    if (!variant_x) {
+        throw std::invalid_argument(
+            "DEMutation requires a non-null DEVariantX.");
+    }
+    variant_x_ = std::move(variant_x);
+}
+
+void DEMutation::set_variant_y(std::shared_ptr<DEVariantY> variant_y)
+{
+    if (!variant_y) {
+        throw std::invalid_argument(
+            "DEMutation requires a non-null DEVariantY.");
+    }
+    variant_y_ = std::move(variant_y);
+}
+
+void DEMutation::set_f(std::shared_ptr<ControlMechanism<double>> f)
+{
+    if (!f) {
+        throw std::invalid_argument(
+            "DEMutation requires a non-null ControlMechanism<double> for F.");
+    }
+    f_ = std::move(f);
+}
+
+std::shared_ptr<ControlMechanism<double>> DEMutation::f() noexcept
+{
+    return std::dynamic_pointer_cast<ControlMechanism<double>>(f_);
+}
+
+std::shared_ptr<const ControlMechanism<double>> DEMutation::f() const noexcept
+{
+    return std::dynamic_pointer_cast<const ControlMechanism<double>>(f_);
 }
 
 void DEMutation::init(std::shared_ptr<Repository> repos)
 {
-    repos->parameters()->store("f", f_);
-    if (f_) {
-        f_->init(repos);
-        repos->register_control_mechanism(f_);
+    if (!repos || !repos->parameters()) {
+        throw std::logic_error(
+            "DEMutation::init() requires a Repository with non-null Parameters.");
     }
+    if (!variant_x_) {
+        throw std::logic_error(
+            "DEMutation::init() requires a non-null DEVariantX.");
+    }
+    if (!variant_y_) {
+        throw std::logic_error(
+            "DEMutation::init() requires a non-null DEVariantY.");
+    }
+    if (!f_ || !std::dynamic_pointer_cast<ControlMechanism<double>>(f_)) {
+        throw std::logic_error(
+            "DEMutation::init() requires a non-null ControlMechanism<double> for F.");
+    }
+
+    repos->parameters()->store("f", f_);
+    f_->init(repos);
+    repos->register_control_mechanism(f_);
 
     random_ = repos->random();
 }
 
 void DEMutation::mutate(std::shared_ptr<Repository> repos) const
 {
-    auto scope = repos->enter_read_only_population_scope();
+    if (!repos || !repos->population() || !repos->offspring() ||
+        !repos->parameters() || !repos->statistics()) {
+        throw std::logic_error(
+            "DEMutation::mutate() requires an initialized Repository.");
+    }
+    if (!variant_x_) {
+        throw std::logic_error(
+            "DEMutation::mutate() requires a non-null DEVariantX.");
+    }
+    if (!variant_y_) {
+        throw std::logic_error(
+            "DEMutation::mutate() requires a non-null DEVariantY.");
+    }
     auto f = std::dynamic_pointer_cast<ControlMechanism<double>>(f_);
+    if (!f) {
+        throw std::logic_error(
+            "DEMutation::mutate() requires a non-null ControlMechanism<double> for F.");
+    }
+    if (!random_) {
+        throw std::logic_error(
+            "DEMutation::mutate() requires init() to bind a non-null Random.");
+    }
+
+    auto scope = repos->enter_read_only_population_scope();
     std::vector<double> stat_F;
 
     auto parent = repos->population();
