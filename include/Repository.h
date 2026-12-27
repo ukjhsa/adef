@@ -123,7 +123,40 @@ the outermost scope exits.
         Repository* repos_;
     };
 
+/**
+@brief Aggregate configuration for direct C++ construction of Repository.
+
+All provided non-null @c std::shared_ptr components are stored directly without
+cloning. Algorithm-agnostic components (@c statistics, @c parameters,
+@c initializer, @c evaluator) default to fresh standard instances when left
+null; strategic components (@c evolution, @c problem, @c population,
+@c reproduction, @c environmental_selection, @c mutation, @c crossover,
+@c repair) are required and fail fast with @c std::invalid_argument when null.
+*/
+    struct Config
+    {
+        std::string algorithm_name = "algorithm";
+        std::shared_ptr<Evolution> evolution;
+        std::shared_ptr<Problem> problem;
+        std::shared_ptr<Statistics> statistics;
+        std::shared_ptr<Parameters> parameters;
+        std::shared_ptr<Initializer> initializer;
+        std::shared_ptr<Evaluator> evaluator;
+        std::shared_ptr<Population> population;
+        std::shared_ptr<Reproduction> reproduction;
+        std::shared_ptr<EnvironmentalSelection> environmental_selection;
+        std::shared_ptr<Mutation> mutation;
+        std::shared_ptr<Crossover> crossover;
+        std::shared_ptr<Repair> repair;
+    };
+
     Repository();
+/**
+@brief Construct a Repository directly from a Config aggregate.
+@param config Configuration supplying algorithm_name and component slots.
+@exception std::invalid_argument if any required strategic component slot is null.
+*/
+    explicit Repository(Config config);
     Repository(const Repository& rhs);
     virtual ~Repository() = default;
     Repository& operator=(const Repository& rhs) = delete;
@@ -191,15 +224,42 @@ its configuration should be
                        const PrototypeManager& pm) override;
 /**
 @brief Initialize the internal states.
+@param random Non-null Random instance used for this run.
+@exception std::invalid_argument if @p random is null.
+@exception std::logic_error if this Repository is not managed by
+           @c std::shared_ptr or any of the 12 component slots is null.
 */
     virtual void init(std::shared_ptr<Random> random);
 
 
+/// Set the name of the algorithm.
+    void set_algorithm_name(std::string algorithm_name);
 /// Return the name of the algorithm.
     const std::string& algorithm_name() const { return algorithm_name_; }
 
     std::shared_ptr<Random> random() { return random_; }
     std::shared_ptr<const Random> random() const { return random_; }
+
+/**
+@name evolutionary states mutators
+All setters store the provided @c std::shared_ptr directly without cloning and
+reject @c nullptr with @c std::invalid_argument while preserving prior state.
+*/
+///@{
+    void set_evolution(std::shared_ptr<Evolution> evolution);
+    void set_problem(std::shared_ptr<Problem> problem);
+    void set_statistics(std::shared_ptr<Statistics> statistics);
+    void set_parameters(std::shared_ptr<Parameters> parameters);
+    void set_initializer(std::shared_ptr<Initializer> initializer);
+    void set_evaluator(std::shared_ptr<Evaluator> evaluator);
+    void set_population(std::shared_ptr<Population> population);
+    void set_reproduction(std::shared_ptr<Reproduction> reproduction);
+    void set_environmental_selection(
+        std::shared_ptr<EnvironmentalSelection> environmental_selection);
+    void set_mutation(std::shared_ptr<Mutation> mutation);
+    void set_crossover(std::shared_ptr<Crossover> crossover);
+    void set_repair(std::shared_ptr<Repair> repair);
+///@}
 
 /**
 @name evolutionary states access
