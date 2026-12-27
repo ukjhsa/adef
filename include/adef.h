@@ -1,14 +1,6 @@
 #ifndef ADEF_H
 #define ADEF_H
 
-/**
-\mainpage ADEF
-
-The API documentation.
-
-\sa https://github.com/ukjhsa/adef to download the source code.
-*/
-
 #include <memory>
 #include "System.h"
 

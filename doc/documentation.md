@@ -21,7 +21,7 @@ Table of contents:
 =
 
 ## Prototype
-http://ukjhsa.github.io/adef/classadef_1_1_prototype.html
+Header: [`include/Prototype.h`](../include/Prototype.h)
 ##### Description
 All classes supported the following feature are derived from `Prototype`:
 - change the implementation class by class name on the configuration file.
@@ -30,7 +30,7 @@ All classes supported the following feature are derived from `Prototype`:
 See also `PrototypeManager`.
 
 ##### Diagram
-See the API documentation.
+See [`include/Prototype.h`](../include/Prototype.h) and derived class headers under [`include/`](../include).
 
 ##### Usage
 If a class `A` derived from `Prototype`, it must implements three functions:
@@ -74,7 +74,7 @@ The use of virtual copy constructor
 - If we want to copy an individual but we just have its `Prototype` type, we can call `clone()` to do it.
 
 ## PrototypeManager
-http://ukjhsa.github.io/adef/classadef_1_1_prototype_manager.html
+Header: [`include/PrototypeManager.h`](../include/PrototypeManager.h)
 ##### Description
 `PrototypeManager` implements the simple mechanism of [Reflection](https://en.wikipedia.org/wiki/Reflection_(computer_programming)). It takes the pair of class name as key and class instance as value.
 
@@ -103,7 +103,7 @@ The mechanism of Reflection
 - In order to change the implementation class by class name, there must has a storage that can get the instance by its name.
 
 ## Configuration
-http://ukjhsa.github.io/adef/classadef_1_1_configuration.html
+Header: [`include/Configuration.h`](../include/Configuration.h)
 ##### Description
 `Configuration` provides interfaces to access the configuration data.
 
@@ -124,7 +124,7 @@ It has member data:
 If the configuration file is written in [JSON](http://www.json.org/), then it use `JsonConfigurationBuilder` to create `JsonConfigurationData` in function `load_config(...)`.
 
 ##### Usage
-The format of configuration of each class is listed on the [API documentation](http://ukjhsa.github.io/adef/).
+The configuration format of each class is documented in its header under [`include/`](../include).
 
 Operations:
 - `load_config(...)` to load the configuration data from the file.
@@ -141,11 +141,9 @@ The design of interface
 - They may not complete for other formats.
 
 ## System, Experiment, and Repository
-System http://ukjhsa.github.io/adef/classadef_1_1_system.html
-
-Experiment http://ukjhsa.github.io/adef/classadef_1_1_experiment.html
-
-Repository http://ukjhsa.github.io/adef/classadef_1_1_repository.html
+- `System`: [`include/System.h`](../include/System.h)
+- `Experiment`: [`include/Experiment.h`](../include/Experiment.h)
+- `Repository`: [`include/Repository.h`](../include/Repository.h)
 
 ##### Description
 `System` is the architectural facade of ADEF and it provides a simple interface `System::run()` to use.
@@ -419,14 +417,14 @@ Why there need `Repository` to contain informations of the algorithm?
 - Because the parameters of function is variable in different evolutionary process, ADEF encapsulates them into the single parameter `Repository` so that we can extract superclass/interface to use. Operations of `Repository` are primarily getters, supplemented by the scoped read-only population fitness summary to share population-level statistics safely during reproduction without mutating `Population` or caching across phases.
 
 ## EvolutionaryState
-http://ukjhsa.github.io/adef/classadef_1_1_evolutionary_state.html
+Header: [`include/EvolutionaryState.h`](../include/EvolutionaryState.h)
 ##### Description
 Classes that participate the evolutionaray process are derived from `EvolutionaryState`.
 
 As above mentioned, these evolutionary states accept `Repository` as a parameter of their function (of superclass at least.)
 
 ##### Diagram
-See the API documentation.
+See [`include/EvolutionaryState.h`](../include/EvolutionaryState.h) and derived state headers under [`include/`](../include).
 
 ##### Usage
 If a class `A` derived from `EvolutionaryState`, it must implements function:
@@ -474,7 +472,7 @@ Why the choice of implementing different `Reproduction` and `EnvironmentalSelect
 - Implementing different `Evolution` is an alternative, but here ADEF want users write each operators likes mutation or crossover to focus on the feature of changing implementation classes dynamically. Overriding the flow only when it is necessary, and `Reproduction` too.
 
 ## ControlMechanism
-http://ukjhsa.github.io/adef/classadef_1_1_base_control_mechanism.html
+Headers: [`include/cm/BaseControlMechanism.h`](../include/cm/BaseControlMechanism.h), [`include/cm/ControlMechanism.h`](../include/cm/ControlMechanism.h)
 ##### Description
 `ControlMechanism` represents the mechanism of adjusting the object.
 
@@ -513,7 +511,7 @@ See following subsection for the details to adjust the object.
 - `IndirectControlMechanism`: used by parameter F in the both NSDE and SaNSDE algorithm.
 
 ##### Usage
-See the API documentation of this class and each subclasses for the **Requirement**.
+See the header comments in [`include/cm/ControlMechanism.h`](../include/cm/ControlMechanism.h) and its subclasses for required `Parameters` keys and JSON configuration contracts.
 
 If there is a parameter which is declared by `ControlMechanism`, the lifecycle in each generation $G \ge 1$ is split into two explicit phases:
 
@@ -720,7 +718,7 @@ auto cr_cm = std::make_shared<adef::SadeCrControlMechanism>(
 ```
 
 ### ControlRange
-http://ukjhsa.github.io/adef/classadef_1_1_control_range.html
+Header: [`include/cm/cr/ControlRange.h`](../include/cm/cr/ControlRange.h)
 ##### Description
 `ControlRange` manages the valid numeric domain of the object.
 
@@ -732,10 +730,10 @@ It has two template versions
     - fails fast with `std::invalid_argument` during `setup()` or bound mutation on non-finite bounds, `lower_bound > upper_bound`, equal bounds with an open endpoint, empty open intervals with no representable values (e.g., integer `(1, 2)` or adjacent/extreme open floating-point bounds), non-integer bounds for `IntegerControlRange`, or endpoint inclusivity flags specified without the corresponding bound.
 2. non-arithmetic type (`IntegerControlControlRange`, `RealControlControlRange`).
     - has no definition of a numeric range and always returns `true` from `is_valid(...)`.
-    - see http://ukjhsa.github.io/adef/classadef_1_1_control_range_3_01_t_00_01std_1_1enable__if__t_3_9std_1_1is__arithmetic_3_01_t_01_4_1_1value_01_4_01_4.html
+    - see the non-arithmetic specialization in [`include/cm/cr/ControlRange.h`](../include/cm/cr/ControlRange.h).
 
 ##### Diagram
-See the API documentation.
+See [`include/cm/cr/ControlRange.h`](../include/cm/cr/ControlRange.h).
 
 ##### Usage
 JSON configuration fields for numeric `ControlRange` (all optional):
@@ -778,7 +776,7 @@ The template specialization for non-arithmetic type
 - In current version, the type is concerned with `std::shared_ptr<RealFunction>` and it has no concept of range.
 
 ### ControlParameter
-http://ukjhsa.github.io/adef/classadef_1_1_control_parameter.html
+Header: [`include/cm/cp/ControlParameter.h`](../include/cm/cp/ControlParameter.h)
 ##### Description
 `ControlParameter` is the storage of new objects generated by `Function::generate(...)`.
 
@@ -852,7 +850,7 @@ Why `is_already_generated(index)` and `reset_already_generated(index)` exist?
 - `IndirectControlMechanism` must need this feature.
 
 ### ControlSelection
-http://ukjhsa.github.io/adef/classadef_1_1_control_selection.html
+Header: [`include/cm/cs/ControlSelection.h`](../include/cm/cs/ControlSelection.h)
 ##### Description
 `ControlSelection` use the relation between parent and offspring to adjust the object.
 
@@ -870,7 +868,7 @@ See `Function` for the details to adjust the object.
 ![image](adef__ControlSelectionSubsystem__ControlSelectionDiagram.png)
 
 ##### Usage
-See the API documentation of each subclasses for the **Requirement**.
+See the subclass headers under [`include/cm/cs/`](../include/cm/cs) for required `Parameters` keys.
 
 `select(repos, base_parameter, base_function)` to use the relation between parent and offspring.
 
@@ -890,7 +888,7 @@ Why `select(repos, base_parameter, base_function)` accept these parameters?
 - `BaseFunction` is to adjust the object. See `Function` for the details.
 
 ### ControlUpdate
-http://ukjhsa.github.io/adef/classadef_1_1_control_update.html
+Header: [`include/cm/cu/ControlUpdate.h`](../include/cm/cu/ControlUpdate.h)
 ##### Description
 `ControlUpdate` use the feature of current population to adjust the object.
 
@@ -914,7 +912,7 @@ See `Function` for the details to adjust the object.
 ![image](adef__ControlUpdateSubsystem__ControlUpdateDiagram.png)
 
 ##### Usage
-See the API documentation of each subclasses for the **Requirement**.
+See the subclass headers under [`include/cm/cu/`](../include/cm/cu) for required `Parameters` keys.
 
 - `update_scope()` declares whether this `ControlUpdate` is `UpdateScope::Generation` or `UpdateScope::Individual` (defaults to `UpdateScope::Individual`).
 - `update_phase()` declares whether this `ControlUpdate` executes during `UpdatePhase::PreReproduction` or `UpdatePhase::PostSelection` (defaults to `UpdatePhase::PreReproduction`).
@@ -972,7 +970,7 @@ Why split `ControlUpdate` across `UpdatePhase` (`PreReproduction` vs. `PostSelec
 - Within pre-reproduction preparation, separating generation-level and individual-level granularity ensures each unique function prepares once per generation whenever there are no individual-scoped pre-reproduction updates, while preserving per-individual `Function::prepare()` and RNG ordering whenever an individual-scoped update (such as `CurrentFitnessControlUpdate` or `SdeFControlUpdate`) is present.
 
 ### ControlFunction
-http://ukjhsa.github.io/adef/classadef_1_1_control_function.html
+Header: [`include/cm/cf/ControlFunction.h`](../include/cm/cf/ControlFunction.h)
 ##### Description
 `ControlFunction` is the storage of `Function` that adjusts the object.
 
@@ -1014,7 +1012,7 @@ Why the parameter `index` exist in its operations?
 - There is one `ControlMechanism` used by many individuals, so it have to separate which individual uses from population.
 
 ## Function
-http://ukjhsa.github.io/adef/classadef_1_1_base_function.html
+Headers: [`include/cm/cf/func/BaseFunction.h`](../include/cm/cf/func/BaseFunction.h), [`include/cm/cf/func/Function.h`](../include/cm/cf/func/Function.h)
 ##### Description
 `Function` represents the method to adjust the object.
 
@@ -1063,14 +1061,14 @@ You can see that `Function` has tree structures caused by the Composite pattern.
         - `WeightedAverageFunction`
 
 ##### Diagram
-See the API documentation.
+See the headers under [`include/cm/cf/func/`](../include/cm/cf/func).
 
 It has superclass `BaseFunction`.
 
 Although `Function` has the ability to support Composite, Leaf Component is derived from it for the convenience. (see Design issue)
 
 ##### Usage
-See the API documentation of each subclasses for the **Requirement**.
+See the subclass headers under [`include/cm/cf/func/`](../include/cm/cf/func) for configuration keys and `record(...)` contracts.
 
 Operations:
 - `add_function(function)` to add a component.
