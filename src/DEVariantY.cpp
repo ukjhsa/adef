@@ -9,10 +9,27 @@
 
 namespace adef {
 
+DEVariantY::DEVariantY(unsigned int number_of_difference_vector)
+{
+    set_number_of_difference_vector(number_of_difference_vector);
+}
+
 void DEVariantY::setup(const Configuration& config, const PrototypeManager& pm)
 {
-    number_of_difference_vector_ =
-                        config.get_uint_value("number_of_difference_vector");
+    (void)pm;
+    const unsigned int parsed =
+        config.get_uint_value("number_of_difference_vector");
+    set_number_of_difference_vector(parsed);
+}
+
+void DEVariantY::set_number_of_difference_vector(
+    unsigned int number_of_difference_vector)
+{
+    if (number_of_difference_vector == 0) {
+        throw std::invalid_argument(
+            "DEVariantY number_of_difference_vector must be greater than 0.");
+    }
+    number_of_difference_vector_ = number_of_difference_vector;
 }
 
 unsigned int DEVariantY::number_of_indexes() const

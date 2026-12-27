@@ -34,6 +34,7 @@ public:
 
     GoldsteinPrice() : Problem("Goldstein-Price")
     {
+        configure_defaults();
     }
     GoldsteinPrice(const GoldsteinPrice& rhs) = default;
 
@@ -59,12 +60,9 @@ GoldsteinPrice's configuration should be
 */
     void setup(const Configuration& config, const PrototypeManager& pm) override
     {
-        problem_kind_ = MIN;
-        dimension_of_decision_space_ = 2;
-        boundaries_of_decision_space_.resize(dimension_of_decision_space_,
-                                             Boundary(-2.0, 2.0));
-        dimension_of_objective_space_ = 1;
-        optimal_solution_ = 3.0;
+        (void)config;
+        (void)pm;
+        configure_defaults();
     }
 
     void evaluation_function(std::shared_ptr<Individual> individual) const override
@@ -94,6 +92,14 @@ GoldsteinPrice's configuration should be
     }
 
 private:
+
+    void configure_defaults()
+    {
+        set_decision_space(2, -2.0, 2.0);
+        set_problem_kind(MIN);
+        dimension_of_objective_space_ = 1;
+        set_optimal_solution(3.0);
+    }
 
     std::shared_ptr<Prototype> clone_impl() const override
     {

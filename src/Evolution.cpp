@@ -14,13 +14,25 @@
 
 namespace adef {
 
+Evolution::Evolution(unsigned int max_generation) :
+    max_generation_(max_generation)
+{
+}
+
 void Evolution::setup(const Configuration& config, const PrototypeManager& pm)
 {
+    (void)pm;
     max_generation_ = config.get_uint_value("max_generation");
+}
+
+void Evolution::set_max_generation(unsigned int max_generation)
+{
+    max_generation_ = max_generation;
 }
 
 void Evolution::init(std::shared_ptr<Repository> repos)
 {
+    (void)repos;
 }
 
 void Evolution::evolve(std::shared_ptr<Repository> repos) const

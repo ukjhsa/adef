@@ -35,6 +35,7 @@ public:
 
     ShekelFoxholes() : Problem("Shekel Foxholes")
     {
+        configure_defaults();
     }
     ShekelFoxholes(const ShekelFoxholes& rhs) = default;
 
@@ -60,12 +61,9 @@ ShekelFoxholes's configuration should be
 */
     void setup(const Configuration& config, const PrototypeManager& pm) override
     {
-        problem_kind_ = MIN;
-        dimension_of_decision_space_ = 2;
-        boundaries_of_decision_space_.resize(dimension_of_decision_space_,
-                                             Boundary(-65.536, 65.536));
-        dimension_of_objective_space_ = 1;
-        optimal_solution_ = 0.998004;
+        (void)config;
+        (void)pm;
+        configure_defaults();
     }
 
     void evaluation_function(std::shared_ptr<Individual> individual) const override
@@ -99,6 +97,14 @@ ShekelFoxholes's configuration should be
     }
 
 private:
+
+    void configure_defaults()
+    {
+        set_decision_space(2, -65.536, 65.536);
+        set_problem_kind(MIN);
+        dimension_of_objective_space_ = 1;
+        set_optimal_solution(0.998004);
+    }
 
     std::shared_ptr<Prototype> clone_impl() const override
     {

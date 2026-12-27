@@ -36,6 +36,7 @@ public:
 
     ShekelNo3() : Problem("Shekel No.3")
     {
+        configure_defaults();
     }
     ShekelNo3(const ShekelNo3& rhs) = default;
 
@@ -61,12 +62,9 @@ ShekelNo3's configuration should be
 */
     void setup(const Configuration& config, const PrototypeManager& pm) override
     {
-        problem_kind_ = MIN;
-        dimension_of_decision_space_ = 4;
-        boundaries_of_decision_space_.resize(dimension_of_decision_space_,
-                                             Boundary(0.0, 10.0));
-        dimension_of_objective_space_ = 1;
-        optimal_solution_ = -10.5364;
+        (void)config;
+        (void)pm;
+        configure_defaults();
     }
 
     void evaluation_function(std::shared_ptr<Individual> individual) const override
@@ -111,6 +109,14 @@ ShekelNo3's configuration should be
     }
 
 private:
+
+    void configure_defaults()
+    {
+        set_decision_space(4, 0.0, 10.0);
+        set_problem_kind(MIN);
+        dimension_of_objective_space_ = 1;
+        set_optimal_solution(-10.5364);
+    }
 
     std::shared_ptr<Prototype> clone_impl() const override
     {

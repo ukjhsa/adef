@@ -63,6 +63,14 @@ public:
     using AllIndividualsValueList = std::vector<double>;
 
     Statistics();
+/**
+@brief Construct a Statistics instance with the given recorded items and success threshold.
+@param items Distinct statistical items to collect and output.
+@param success_error Non-negative finite tolerance for optimality success (default 0.00001).
+@exception std::invalid_argument if @p items contains an invalid or duplicate
+           enumerator, or if @p success_error is negative or non-finite.
+*/
+    explicit Statistics(std::vector<Item> items, double success_error = 0.00001);
     Statistics(const Statistics& rhs) = default;
     virtual ~Statistics() = default;
     Statistics& operator=(const Statistics& rhs) = delete;
@@ -99,6 +107,29 @@ its configuration should be
 */
     virtual void setup(const Configuration& config,
                        const PrototypeManager& pm) override;
+
+/**
+@brief Configure which statistical items to collect and output, resetting runtime statistics.
+@param items Distinct statistical items to collect.
+@exception std::invalid_argument if @p items contains an invalid or duplicate
+           enumerator (preserving prior configuration and recorded state on failure).
+*/
+    void set_items(std::vector<Item> items);
+/**
+@brief Configure the success error tolerance, resetting runtime statistics.
+@param success_error Non-negative finite tolerance for optimality success.
+@exception std::invalid_argument if @p success_error is negative or non-finite
+           (preserving prior configuration and recorded state on failure).
+*/
+    void set_success_error(double success_error);
+/**
+@brief Return the configured statistical items in configured order.
+*/
+    std::vector<Item> items() const;
+/**
+@brief Return the configured success error tolerance.
+*/
+    double success_error() const noexcept { return success_error_; }
 
     virtual void init(std::shared_ptr<Repository> repos) override;
 
@@ -223,6 +254,10 @@ protected:
     unsigned int number_of_fitness_evaluations_;
 
 private:
+
+    std::vector<std::string> convert_and_validate_items(
+        const std::vector<Item>& items) const;
+    void reset_runtime_statistics();
 
     virtual std::shared_ptr<Prototype> clone_impl() const override
     {

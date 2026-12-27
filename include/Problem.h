@@ -64,6 +64,17 @@ public:
         MAX   ///< The maximization problem
     };
 
+/// Boundary encapsulates the lower bound and upper bound of a dimension.
+    struct Boundary
+    {
+        Boundary() = default;
+        Boundary(Object lb, Object ub) : lower_bound_(lb), upper_bound_(ub) {}
+        Boundary(const Boundary& rhs) = default;
+        Boundary& operator=(const Boundary& rhs) = default;
+        Object lower_bound_ = 0.0;  ///< The lower bound
+        Object upper_bound_ = 0.0;  ///< The upper bound
+    };
+
 /**
 @brief Construct a Problem with the name.
 */
@@ -287,16 +298,58 @@ Returns @c 0.0 when is_optimal_reached() holds; otherwise returns
 
 protected:
 
-/// Boundary encapsulates the lower bound and upper bound.
-    struct Boundary
-    {
-        Boundary() = default;
-        Boundary(Object lb, Object ub) : lower_bound_(lb), upper_bound_(ub) {}
-        Boundary(const Boundary& rhs) = default;
-        Boundary& operator=(const Boundary& rhs) = default;
-        Object lower_bound_;  ///< The lower bound
-        Object upper_bound_;  ///< The upper bound
-    };
+/**
+@name subclass configuration helpers
+Protected helpers for configuring custom C++ Problem subclasses atomically.
+*/
+///@{
+/**
+@brief Set the optimization direction (Problem::MIN or Problem::MAX).
+@param kind The optimization direction.
+@exception std::domain_error if @p kind is not MIN or MAX.
+*/
+    void set_problem_kind(ProblemKind kind);
+/**
+@brief Configure uniform decision-space boundaries across all dimensions.
+@param dimension Number of decision variables.
+@param lower_bound Uniform lower bound (must be finite and <= @p upper_bound).
+@param upper_bound Uniform upper bound (must be finite and >= @p lower_bound).
+@exception std::invalid_argument if bounds are non-finite or inverted.
+*/
+    void set_decision_space(unsigned int dimension,
+                            Object lower_bound,
+                            Object upper_bound);
+/**
+@brief Configure per-dimension decision-space boundaries.
+@param boundaries Per-dimension boundaries (size becomes the decision dimension).
+@exception std::invalid_argument if any boundary is non-finite, inverted, or
+           the size exceeds unsigned int capacity.
+*/
+    void set_decision_space(std::vector<Boundary> boundaries);
+/**
+@brief Configure uniform objective-space boundaries across all dimensions.
+@param dimension Number of objectives.
+@param lower_bound Uniform lower bound (must be finite and <= @p upper_bound).
+@param upper_bound Uniform upper bound (must be finite and >= @p lower_bound).
+@exception std::invalid_argument if bounds are non-finite or inverted.
+*/
+    void set_objective_space(unsigned int dimension,
+                             Object lower_bound,
+                             Object upper_bound);
+/**
+@brief Configure per-dimension objective-space boundaries.
+@param boundaries Per-dimension boundaries (size becomes the objective dimension).
+@exception std::invalid_argument if any boundary is non-finite, inverted, or
+           the size exceeds unsigned int capacity.
+*/
+    void set_objective_space(std::vector<Boundary> boundaries);
+/**
+@brief Set the reference optimal solution value in objective space.
+@param optimal The finite optimal objective value.
+@exception std::invalid_argument if @p optimal is not finite.
+*/
+    void set_optimal_solution(Object optimal);
+///@}
 
 protected:
 

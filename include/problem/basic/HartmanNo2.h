@@ -40,6 +40,7 @@ public:
 
     HartmanNo2() : Problem("Hartman No.2")
     {
+        configure_defaults();
     }
     HartmanNo2(const HartmanNo2& rhs) = default;
 
@@ -65,12 +66,9 @@ HartmanNo2's configuration should be
 */
     void setup(const Configuration& config, const PrototypeManager& pm) override
     {
-        problem_kind_ = MIN;
-        dimension_of_decision_space_ = 6;
-        boundaries_of_decision_space_.resize(dimension_of_decision_space_,
-                                             Boundary(0.0, 1.0));
-        dimension_of_objective_space_ = 1;
-        optimal_solution_ = -3.32;
+        (void)config;
+        (void)pm;
+        configure_defaults();
     }
 
     void evaluation_function(std::shared_ptr<Individual> individual) const override
@@ -111,6 +109,14 @@ HartmanNo2's configuration should be
     }
 
 private:
+
+    void configure_defaults()
+    {
+        set_decision_space(6, 0.0, 1.0);
+        set_problem_kind(MIN);
+        dimension_of_objective_space_ = 1;
+        set_optimal_solution(-3.32);
+    }
 
     std::shared_ptr<Prototype> clone_impl() const override
     {

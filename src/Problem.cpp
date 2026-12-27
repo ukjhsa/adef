@@ -15,6 +15,55 @@
 
 namespace adef {
 
+namespace {
+
+void validate_problem_kind(Problem::ProblemKind kind)
+{
+    if (kind != Problem::MIN && kind != Problem::MAX) {
+        throw std::domain_error("The problem type error.");
+    }
+}
+
+void validate_boundary(Problem::Object lower_bound,
+                       Problem::Object upper_bound,
+                       const char* space_name)
+{
+    if (!std::isfinite(lower_bound) || !std::isfinite(upper_bound)) {
+        throw std::invalid_argument(
+            std::string("Problem ") + space_name +
+            " bounds must be finite.");
+    }
+    if (lower_bound > upper_bound) {
+        throw std::invalid_argument(
+            std::string("Problem ") + space_name +
+            " lower_bound must be less than or equal to upper_bound.");
+    }
+}
+
+void validate_boundaries(const std::vector<Problem::Boundary>& boundaries,
+                         const char* space_name)
+{
+    if (boundaries.size() > std::numeric_limits<unsigned int>::max()) {
+        throw std::invalid_argument(
+            std::string("Problem ") + space_name +
+            " dimension exceeds unsigned int limit.");
+    }
+    for (const auto& boundary : boundaries) {
+        validate_boundary(boundary.lower_bound_,
+                          boundary.upper_bound_,
+                          space_name);
+    }
+}
+
+void validate_optimal_solution(Problem::Object optimal)
+{
+    if (!std::isfinite(optimal)) {
+        throw std::invalid_argument("Problem optimal_solution must be finite.");
+    }
+}
+
+} // namespace
+
 Problem::Problem(const std::string& name) :
     name_(name), problem_kind_(MIN),
     dimension_of_decision_space_(0), boundaries_of_decision_space_(),
@@ -50,6 +99,7 @@ void Problem::setup(const Configuration& config, const PrototypeManager& pm)
     auto ub_ds_config = config.get_config("upper_bound_of_decision_space");
     const auto ub_ds = ub_ds_config.is_null() ?
                         Object{0.0} : ub_ds_config.get_value<Object>();
+    validate_boundary(lb_ds, ub_ds, "decision space");
     std::vector<Boundary> parsed_boundaries_ds(parsed_dim_ds,
                                                Boundary(lb_ds, ub_ds));
 
@@ -64,12 +114,14 @@ void Problem::setup(const Configuration& config, const PrototypeManager& pm)
     auto ub_os_config = config.get_config("upper_bound_of_objective_space");
     const auto ub_os = ub_os_config.is_null() ?
                         Object{0.0} : ub_os_config.get_value<Object>();
+    validate_boundary(lb_os, ub_os, "objective space");
     std::vector<Boundary> parsed_boundaries_os(parsed_dim_os,
                                                Boundary(lb_os, ub_os));
 
     auto optimal_config = config.get_config("optimal_solution");
     const auto parsed_optimal = optimal_config.is_null() ?
                                 Object{0.0} : optimal_config.get_value<Object>();
+    validate_optimal_solution(parsed_optimal);
 
     problem_kind_ = parsed_kind;
     dimension_of_decision_space_ = parsed_dim_ds;
@@ -184,6 +236,54 @@ Problem::Object Problem::lower_bound_of_objective_space(std::size_t dimension) c
 Problem::Object Problem::upper_bound_of_objective_space(std::size_t dimension) const
 {
     return boundaries_of_objective_space_.at(dimension).upper_bound_;
+}
+
+void Problem::set_problem_kind(ProblemKind kind)
+{
+    validate_problem_kind(kind);
+    problem_kind_ = kind;
+}
+
+void Problem::set_decision_space(unsigned int dimension,
+                                 Object lower_bound,
+                                 Object upper_bound)
+{
+    validate_boundary(lower_bound, upper_bound, "decision space");
+    std::vector<Boundary> next_boundaries(dimension,
+                                          Boundary(lower_bound, upper_bound));
+    dimension_of_decision_space_ = dimension;
+    boundaries_of_decision_space_ = std::move(next_boundaries);
+}
+
+void Problem::set_decision_space(std::vector<Boundary> boundaries)
+{
+    validate_boundaries(boundaries, "decision space");
+    dimension_of_decision_space_ = static_cast<unsigned int>(boundaries.size());
+    boundaries_of_decision_space_ = std::move(boundaries);
+}
+
+void Problem::set_objective_space(unsigned int dimension,
+                                  Object lower_bound,
+                                  Object upper_bound)
+{
+    validate_boundary(lower_bound, upper_bound, "objective space");
+    std::vector<Boundary> next_boundaries(dimension,
+                                          Boundary(lower_bound, upper_bound));
+    dimension_of_objective_space_ = dimension;
+    boundaries_of_objective_space_ = std::move(next_boundaries);
+}
+
+void Problem::set_objective_space(std::vector<Boundary> boundaries)
+{
+    validate_boundaries(boundaries, "objective space");
+    dimension_of_objective_space_ = static_cast<unsigned int>(boundaries.size());
+    boundaries_of_objective_space_ = std::move(boundaries);
+}
+
+void Problem::set_optimal_solution(Object optimal)
+{
+    validate_optimal_solution(optimal);
+    optimal_solution_ = optimal;
 }
 
 }

@@ -27,8 +27,10 @@ class Evaluator : public Prototype, public EvolutionaryState
 {
 public:
 
+    Evaluator() = default;
+    Evaluator(const Evaluator& rhs) = default;
     virtual ~Evaluator() = default;
-    Evaluator& operator-(const Evaluator& rhs) = delete;
+    Evaluator& operator=(const Evaluator& rhs) = delete;
 
 /**
 @brief Clone the current class.

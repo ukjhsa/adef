@@ -205,7 +205,7 @@ Optimization direction (`Problem::ProblemKind`: `MIN` / `MAX`)
 
 Configurable output ordering in `SystemStatistics`
 - `SystemStatistics` writes four summary CSV files (`<prefix>_FEs.csv`, `<prefix>_Error.csv`, `<prefix>_Fitness_so_far.csv`, and `<prefix>_success_performance.csv`) with problems along the vertical axis (rows) and algorithms along the horizontal axis (columns, including each `NFE,SRun,SRate,SP` group in `_success_performance.csv`).
-- Two optional, independent JSON fields — `"problem_order"` and `"algorithm_order"` — control the ordering of each axis (also configurable programmatically via `SystemStatistics::OrderMode`, `set_problem_order_mode()`, `set_problem_order()`, `set_algorithm_order_mode()`, and `set_algorithm_order()`):
+- Two optional, independent JSON fields — `"problem_order"` and `"algorithm_order"` — control the ordering of each axis (also configurable programmatically via `SystemStatistics::OrderMode`, `SystemStatistics::Config` with `explicit SystemStatistics(Config)`, `set_problem_order_mode()`, `set_problem_order()`, `set_algorithm_order_mode()`, and `set_algorithm_order()`):
   - **omitted, `null`, or `"name"`** (default): ascending `std::string` lexicographical (byte) order (for example, uppercase `"SaDE"` precedes lowercase `"jDE"`), preserving exact backward compatibility with existing configurations.
   - **`"input"`**: order of first appearance as recorded by `take_statistics()` (matching the `"Experiment"` array order when run through `System::run()`). Re-recording a name or `(problem, algorithm)` pair preserves its original first-appearance position without duplication.
   - **array of strings (`string[]`)**: explicit custom order.
@@ -215,6 +215,56 @@ Configurable output ordering in `SystemStatistics`
   - Missing or unexpected names (including `classname` vs. `Problem::name()` mismatches) throw `std::invalid_argument` naming the axis and offending entries. An empty list `[]` is valid only when `0` distinct names exist on that axis. Sparse `(problem, algorithm)` matrices remain valid as long as the distinct problem and algorithm sets match their custom lists.
   - Through `System`, custom lists are validated during `System::setup()` (after all `Experiment` entries are initialized) and at the start of `System::run()`, before any experiment executes. In standalone `SystemStatistics::output_statistics()`, validation runs before any of the four CSV files is created, opened, or truncated.
 - Repeated `SystemStatistics::setup()` calls replace any prior ordering configuration and clear recorded statistics and first-appearance tracking; `Prototype::clone()` preserves deep-copy isolation.
+- In `SystemStatistics::Config`, pairing `OrderMode::Name` or `OrderMode::Input` with a non-empty custom list throws `std::invalid_argument` fail-fast (an empty list `{}` with `OrderMode::Custom` remains valid for zero-experiment sets).
+
+Direct C++ initialization (Core Foundations & `Problem` Hierarchy)
+- Core foundation classes can be constructed and configured directly in C++ without JSON configuration files while preserving default constructors (for `PrototypeManager` compatibility), fail-fast atomic validation (`std::invalid_argument` / `std::domain_error`, leaving prior state unchanged on failure), and `Prototype::clone()` deep-copy isolation:
+  - **`Problem` base class & custom C++ subclasses**:
+    - `Problem::Boundary` (`lower_bound_`, `upper_bound_`, default-initialized to `0.0`) is public.
+    - Protected helpers — `set_problem_kind()`, uniform and per-dimension `set_decision_space()`, uniform and per-dimension `set_objective_space()`, and `set_optimal_solution()` — atomically validate finite bounds (`lower_bound <= upper_bound`), finite optima, and valid `ProblemKind` (`MIN` / `MAX`). Keeping general space-mutating helpers `protected` prevents external callers from breaking dimension invariants on fixed-dimension benchmarks.
+    ```cpp
+    class WeightedMaxProblem : public adef::Problem
+    {
+    public:
+        WeightedMaxProblem() : adef::Problem("WeightedMax")
+        {
+            set_problem_kind(MAX);
+            set_decision_space({ Boundary(-5.0, 5.0), Boundary(0.0, 10.0) });
+            set_objective_space(1, -1000.0, 1000.0);
+            set_optimal_solution(100.0);
+        }
+        void setup(const adef::Configuration& config,
+                   const adef::PrototypeManager& pm) override
+        {
+            adef::Problem::setup(config, pm);
+        }
+        void evaluation_function(std::shared_ptr<adef::Individual> ind) const override
+        {
+            const double val = 100.0 - ind->variables(0) * ind->variables(0)
+                                     - (ind->variables(1) - 5.0) * (ind->variables(1) - 5.0);
+            ind->objectives() = val;
+            ind->set_fitness_value(val);
+        }
+    private:
+        std::shared_ptr<adef::Prototype> clone_impl() const override
+        {
+            return std::make_shared<WeightedMaxProblem>(*this);
+        }
+    };
+    ```
+  - **Built-in benchmark problems (`include/problem/basic/`)**:
+    - All 28 built-in benchmarks populate their standard defaults immediately upon default construction (matching `setup()` when optional JSON fields are omitted, including `HappyCat::alpha() == 0.125`, `HGBat::alpha() == 0.25`, and `GeneralizedSchwefel2pt26` dynamic optimum `-418.982887272433799807913601398 * dim`), so default-constructed instances are immediately usable without calling `setup()` (`QuarticFunctionWithNoise` still requires `init(repos)` to bind `Random` before evaluating noise).
+    - The 15 configurable 4-field benchmarks (`Ackley`, `BentCigar`, `Discus`, `GeneralizedPenalizedNo1`, `GeneralizedPenalizedNo2`, `GeneralizedSchwefel2pt26`, `Griewank`, `Katsuura`, `Rastrigin`, `Rosenbrock`, `Schwefel1pt2`, `Schwefel2pt21`, `Schwefel2pt22`, `Sphere`, `Step`) provide parameterized constructors (`explicit Benchmark(dim, lb = ..., ub = ..., optimal = ...)`; `GeneralizedSchwefel2pt26` accepts `std::optional<Object> optimal = std::nullopt`) and public `void` setters (`set_dimension_of_decision_space()`, `set_decision_space_bounds()`, `set_optimal_solution()`). `HappyCat` and `HGBat` additionally accept `alpha` in their constructors and expose `set_alpha()` / `alpha()`. `QuarticFunctionWithNoise` exposes `explicit QuarticFunctionWithNoise(dim)` and `set_dimension_of_decision_space()` while keeping `[-1.28, 1.28]` bounds and `0.0` optimum fixed. All 18 configurable benchmarks reject `dim == 0`, non-finite values, or `lower_bound > upper_bound` with `std::invalid_argument`, and repeated `setup()` calls cleanly replace prior decision-space boundaries.
+    - The 10 fixed-dimension benchmarks (`Branin`, `GoldsteinPrice`, `HartmanNo1`, `HartmanNo2`, `Kowalik`, `ShekelFoxholes`, `ShekelNo1`, `ShekelNo2`, `ShekelNo3`, `SixHumpCamelBack`) populate exact fixed dimensions, bounds, and optima on default construction and do not expose public dimension/bound mutators.
+  - **Core evolutionary states & containers**:
+    - **`Individual`**: default construction zero-initializes `fitness_` (`0.0`). Direct constructors `Individual(dim_var, dim_obj = 1, fitness = 0.0)` and `Individual(variables, objectives = {}, fitness = 0.0)` complement `resize_variables()`, `resize_objectives()`, `set_variables()`, and `set_objectives()`. Note that built-in single-objective `Problem::evaluate()` writes `objectives(0)`, so pass at least one objective slot (e.g., `Individual(dim)` or `Individual(vars, {0.0})`) when evaluating directly without `init()`.
+    - **`Population` (layered `std::shared_ptr` ownership)**:
+      - Prototype-replication overloads — `Population(size, prototype = nullptr)` and `set_individuals(size, prototype = nullptr)` — create `size` independent slots by cloning `prototype` `size` times (or constructing `size` default `Individual` instances when `prototype` is omitted/null).
+      - Explicit vector overloads — `Population(std::vector<std::shared_ptr<Individual>>)` and `set_individuals(std::vector<std::shared_ptr<Individual>>)` — store the provided `std::shared_ptr<Individual>` instances directly without cloning and reject any null element with `std::invalid_argument` (preserving prior state). Calling `Population::clone()` always deep-copies every slot independently.
+    - **`Evolution`**: default-initializes `max_generation_` to `0`; exposes `explicit Evolution(unsigned int max_generation)`, `set_max_generation()`, and `max_generation()`.
+    - **`Statistics`**: exposes `explicit Statistics(std::vector<Item> items, double success_error = 0.00001)`, `set_items()`, `set_success_error()`, `items()`, and `success_error()`. Rejects invalid/duplicate items and negative/non-finite `success_error` with `std::invalid_argument` (preserving prior state), and resets runtime statistics on valid configuration changes consistently with `setup()`.
+    - **`DEVariantY`**: default-initializes `number_of_difference_vector_` to `1`; exposes `explicit DEVariantY(unsigned int)`, `set_number_of_difference_vector()`, and `number_of_difference_vector()`, rejecting `0` with `std::invalid_argument` across constructor, setter, and `setup()`.
+    - **`Repository::clone()`**: dispatches polymorphically through `clone_impl()` so custom `Repository` subclasses preserve their dynamic type and state when cloned (for example, per run inside `Experiment::run()`).
 
 Read-only population fitness summary scope
 - `enter_read_only_population_scope()` returns a re-entrant RAII guard (`Repository::ReadOnlyPopulationScope`) bounding a phase during which `population()` is invariant (for example, `DEReproduction::reproduce()`, `DEMutation::mutate()`, `DECrossover::crossover()`, and `Repository::consolidate_control_mechanisms()`, excluding `repair()`).

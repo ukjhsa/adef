@@ -77,6 +77,27 @@ void validate_no_duplicates(const std::vector<std::string>& names,
     }
 }
 
+void validate_axis_config(SystemStatistics::OrderMode mode,
+                          const std::vector<std::string>& order,
+                          const std::string& field_name)
+{
+    if (mode == SystemStatistics::OrderMode::Name ||
+        mode == SystemStatistics::OrderMode::Input) {
+        if (!order.empty()) {
+            throw std::invalid_argument(
+                "Invalid SystemStatistics \"" + field_name +
+                "\": non-empty custom order requires OrderMode::Custom.");
+        }
+        return;
+    }
+    if (mode == SystemStatistics::OrderMode::Custom) {
+        validate_no_duplicates(order, field_name);
+        return;
+    }
+    throw std::invalid_argument(
+        "Invalid SystemStatistics \"" + field_name + "\" order mode.");
+}
+
 ParsedAxisOrder parse_axis_order(const Configuration& config,
                                  const std::string& field_name)
 {
@@ -205,6 +226,21 @@ std::vector<std::string> resolve_axis_order(
 }
 
 } // namespace
+
+SystemStatistics::SystemStatistics(Config config)
+{
+    validate_axis_config(config.problem_order_mode,
+                         config.problem_order,
+                         "problem_order");
+    validate_axis_config(config.algorithm_order_mode,
+                         config.algorithm_order,
+                         "algorithm_order");
+
+    problem_order_mode_ = config.problem_order_mode;
+    problem_order_ = std::move(config.problem_order);
+    algorithm_order_mode_ = config.algorithm_order_mode;
+    algorithm_order_ = std::move(config.algorithm_order);
+}
 
 void SystemStatistics::setup(const Configuration& config,
                              const PrototypeManager& pm)

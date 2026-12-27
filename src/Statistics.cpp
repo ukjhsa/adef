@@ -1,6 +1,7 @@
 #include <memory>
 #include <vector>
 #include <map>
+#include <set>
 #include <string>
 #include <limits>
 #include <cmath>
@@ -20,6 +21,18 @@
 
 namespace adef {
 
+namespace {
+
+void validate_success_error(double success_error)
+{
+    if (!std::isfinite(success_error) || success_error < 0.0) {
+        throw std::invalid_argument(
+            "Statistics success_error must be finite and non-negative.");
+    }
+}
+
+} // namespace
+
 Statistics::Statistics() :
     success_error_(0.00001),
     best_fitness_so_far_(Problem::worst_fitness(Problem::MIN)),
@@ -33,23 +46,107 @@ Statistics::Statistics() :
     map_item_to_name_[Item::f] = "f";
 }
 
+Statistics::Statistics(std::vector<Item> items, double success_error) :
+    Statistics()
+{
+    validate_success_error(success_error);
+    auto validated_names = convert_and_validate_items(items);
+
+    success_error_ = success_error;
+    names_of_items_ = std::move(validated_names);
+}
+
 void Statistics::setup(const Configuration& config, const PrototypeManager& pm)
 {
     (void)pm;
     auto success_error_config = config.get_config("success_error");
     const double parsed_success_error = success_error_config.is_null() ?
                         0.00001 : success_error_config.get_double_value();
+    validate_success_error(parsed_success_error);
 
     std::vector<std::string> parsed_names;
+    std::set<std::string> seen_names;
     auto item_config = config.get_config("item");
     auto item_config_size = item_config.get_array_size();
     parsed_names.reserve(item_config_size);
     for (decltype(item_config_size) idx = 0; idx < item_config_size; ++idx) {
-        parsed_names.push_back(item_config.get_string_value(idx));
+        std::string item_name = item_config.get_string_value(idx);
+        const auto found = std::find_if(
+            map_item_to_name_.begin(),
+            map_item_to_name_.end(),
+            [&item_name](const auto& pair) {
+                return pair.second == item_name;
+            });
+        if (found == map_item_to_name_.end()) {
+            throw std::invalid_argument(
+                "Invalid Statistics item name: \"" + item_name + "\".");
+        }
+        if (!seen_names.insert(item_name).second) {
+            throw std::invalid_argument(
+                "Duplicate Statistics item name: \"" + item_name + "\".");
+        }
+        parsed_names.push_back(std::move(item_name));
     }
 
     success_error_ = parsed_success_error;
     names_of_items_ = std::move(parsed_names);
+    reset_runtime_statistics();
+}
+
+void Statistics::set_items(std::vector<Item> items)
+{
+    auto validated_names = convert_and_validate_items(items);
+    names_of_items_ = std::move(validated_names);
+    reset_runtime_statistics();
+}
+
+void Statistics::set_success_error(double success_error)
+{
+    validate_success_error(success_error);
+    success_error_ = success_error;
+    reset_runtime_statistics();
+}
+
+std::vector<Statistics::Item> Statistics::items() const
+{
+    std::vector<Item> result;
+    result.reserve(names_of_items_.size());
+    for (const auto& name : names_of_items_) {
+        const auto found = std::find_if(
+            map_item_to_name_.begin(),
+            map_item_to_name_.end(),
+            [&name](const auto& pair) {
+                return pair.second == name;
+            });
+        if (found != map_item_to_name_.end()) {
+            result.push_back(found->first);
+        }
+    }
+    return result;
+}
+
+std::vector<std::string> Statistics::convert_and_validate_items(
+    const std::vector<Item>& items) const
+{
+    std::vector<std::string> names;
+    names.reserve(items.size());
+    std::set<Item> seen;
+    for (const auto item : items) {
+        const auto found = map_item_to_name_.find(item);
+        if (found == map_item_to_name_.end()) {
+            throw std::invalid_argument("Invalid Statistics::Item enumerator.");
+        }
+        if (!seen.insert(item).second) {
+            throw std::invalid_argument(
+                "Duplicate Statistics item: \"" + found->second + "\".");
+        }
+        names.push_back(found->second);
+    }
+    return names;
+}
+
+void Statistics::reset_runtime_statistics()
+{
     statistics_all_individuals_.clear();
     best_fitness_.clear();
     problem_kind_ = Problem::MIN;
