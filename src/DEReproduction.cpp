@@ -9,25 +9,28 @@
 
 namespace adef {
 
-void DEReproduction::setup(const Configuration& config,
-                           const PrototypeManager& pm)
+namespace {
+
+void generate_trial_offspring(const std::shared_ptr<Repository>& repos)
+{
+    auto read_only_scope = repos->enter_read_only_population_scope();
+    repos->mutation()->mutate(repos);
+    repos->crossover()->crossover(repos);
+}
+
+}
+
+void DEReproduction::setup(const Configuration&, const PrototypeManager&)
 {
 }
 
-void DEReproduction::init(std::shared_ptr<Repository> repos)
+void DEReproduction::init(std::shared_ptr<Repository>)
 {
 }
 
 void DEReproduction::reproduce(std::shared_ptr<Repository> repos) const
 {
-    {
-        auto scope = repos->enter_read_only_population_scope();
-        // mutation
-        repos->mutation()->mutate(repos);
-        // crossover
-        repos->crossover()->crossover(repos);
-    }
-    // repair
+    generate_trial_offspring(repos);
     repos->repair()->repair(repos);
 }
 

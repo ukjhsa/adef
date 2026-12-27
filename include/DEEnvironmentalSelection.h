@@ -14,39 +14,21 @@ class Population;
 class Individual;
 
 /**
-@brief DEEnvironmentalSelection selects which individuals can survive
-according to the DE algorithm.
+@brief Pairwise DE survivor selection between parents and offspring.
 
-select() calls ControlMechanism::select() of the parameter @em CR and @em F.
-
-@par The configuration
-DEEnvironmentalSelection has no extra configurations.@n
-See setup() for the details.
+select() retrieves @c "f" and @c "cr" ControlMechanisms from
+Repository::parameters(), stores @c "target_index" per individual, and invokes
+their select() hooks before replacing parents with better-or-equal offspring.
 */
 class DEEnvironmentalSelection : public EnvironmentalSelection
 {
 public:
 
-/**
-@brief Clone the current class.
-@sa clone_impl()
-*/
     std::shared_ptr<DEEnvironmentalSelection> clone() const
     {
         return std::dynamic_pointer_cast<DEEnvironmentalSelection>(clone_impl());
     }
-/**
-@brief Set up the internal states.
 
-DEEnvironmentalSelection's configuration should be
-- JSON configuration
-@code
-"EnvironmentalSelection": {
-    "classname" : "DEEnvironmentalSelection"
-}
-@endcode
-.
-*/
     void setup(const Configuration& config,
                const PrototypeManager& pm) override;
 
@@ -56,18 +38,10 @@ DEEnvironmentalSelection's configuration should be
 
 private:
 
-/**
-@brief Select which individual can survive according to @p kind.
-@param lhs The parent individual.
-@param rhs The offspring individual.
-@param kind The optimization direction (Problem::MIN or Problem::MAX).
-*/
     std::shared_ptr<Individual> select(
-                                std::shared_ptr<const Individual> lhs,
-                                std::shared_ptr<const Individual> rhs,
-                                Problem::ProblemKind kind) const;
-
-private:
+        std::shared_ptr<const Individual> lhs,
+        std::shared_ptr<const Individual> rhs,
+        Problem::ProblemKind kind) const;
 
     std::shared_ptr<Prototype> clone_impl() const override
     {

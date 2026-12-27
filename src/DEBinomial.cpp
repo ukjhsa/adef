@@ -1,5 +1,5 @@
-#include <memory>
 #include <cstddef>
+#include <memory>
 #include <random>
 #include "DEBinomial.h"
 #include "Random.h"
@@ -10,7 +10,14 @@
 
 namespace adef {
 
-void DEBinomial::setup(const Configuration& config, const PrototypeManager& pm)
+namespace {
+
+constexpr double kProbabilityLowerBound = 0.0;
+constexpr double kProbabilityUpperBound = 1.0;
+
+}
+
+void DEBinomial::setup(const Configuration&, const PrototypeManager&)
 {
 }
 
@@ -20,21 +27,24 @@ void DEBinomial::init(std::shared_ptr<Repository> repos)
 }
 
 std::shared_ptr<Individual> DEBinomial::crossover(
-                                std::shared_ptr<const Individual> mutant_vector,
-                                std::shared_ptr<const Individual> target_vector,
-                                double crossover_rate) const
+    std::shared_ptr<const Individual> mutant_vector,
+    std::shared_ptr<const Individual> target_vector,
+    double crossover_rate) const
 {
     auto trial = target_vector->clone();
 
-    std::size_t ind_size = mutant_vector->dimension_of_variable();
-    if (ind_size == 0) {
+    const std::size_t dimension_count = mutant_vector->dimension_of_variable();
+    if (dimension_count == 0) {
         return trial;
     }
-    std::size_t rnd = random_->uniform_index(ind_size);
-    std::uniform_real_distribution<> uniform(0, 1);
-    for (std::size_t idx = 0; idx < ind_size; ++idx) {
-        if ((random_->generate(uniform) < crossover_rate) || (rnd == idx)) {
-            trial->variables(idx) = mutant_vector->variables(idx);
+
+    const std::size_t guaranteed_mutant_dim = random_->uniform_index(dimension_count);
+    std::uniform_real_distribution<> unit_uniform(
+        kProbabilityLowerBound, kProbabilityUpperBound);
+    for (std::size_t dimension = 0; dimension < dimension_count; ++dimension) {
+        const double random_probability = random_->generate(unit_uniform);
+        if (random_probability < crossover_rate || dimension == guaranteed_mutant_dim) {
+            trial->variables(dimension) = mutant_vector->variables(dimension);
         }
     }
     return trial;

@@ -13,47 +13,25 @@ class PrototypeManager;
 class Individual;
 class Population;
 
-/**
-@brief DERand is the variant of taking random individual in
-the variant @e x in the DE algorithm.
-
-@par The configuration
-DERand has no extra configurations.@n
-See setup() for the details.
-*/
+/// Selects a randomly sampled individual as the DE mutation base vector (DE/rand/y/z).
 class DERand : public DEVariantX
 {
 public:
 
-/**
-@brief Clone the current class.
-@sa clone_impl()
-*/
     std::shared_ptr<DERand> clone() const
     {
         return std::dynamic_pointer_cast<DERand>(clone_impl());
     }
-/**
-@brief Set up the internal states.
 
-DERand's configuration should be
-- JSON configuration
-@code
-"DEVariantX" : {
-    "classname" : "DERand"
-}
-@endcode
-.
-*/
     void setup(const Configuration& config,
-                       const PrototypeManager& pm) override;
+               const PrototypeManager& pm) override;
 
     unsigned int number_of_indexes() const override;
 
     std::shared_ptr<Individual> base_vector(
-                std::size_t target_index,
-                const std::vector<std::size_t>& random_indexes,
-                std::shared_ptr<const Population> population) const override;
+        std::size_t target_index,
+        const std::vector<std::size_t>& random_indexes,
+        std::shared_ptr<const Population> population) const override;
 
 private:
 
@@ -65,4 +43,4 @@ private:
 
 }
 
-#endif // DE_RAND_H
+#endif

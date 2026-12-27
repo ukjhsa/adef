@@ -13,41 +13,16 @@ class Repository;
 class Individual;
 class Problem;
 
-/**
-@brief ReflectiveRepair repairs infeasible solution
-by inversion through the nearest boundary.
-
-If it still infeasible after doing a inversion through the nearest boundary,
-then it is assigned the nearest boundary.
-
-@par The configuration
-ReflectiveRepair has no extra configurations.@n
-See setup() for the details.
-*/
+/// Repairs out-of-bounds variables by reflecting across the nearest boundary, falling back to clamping if still infeasible.
 class ReflectiveRepair : public Repair
 {
 public:
 
-/**
-@brief Clone the current class.
-@sa clone_impl()
-*/
     std::shared_ptr<ReflectiveRepair> clone() const
     {
         return std::dynamic_pointer_cast<ReflectiveRepair>(clone_impl());
     }
-/**
-@brief Set up the internal states.
 
-ReflectiveRepair's configuration should be
-- JSON configuration
-@code
-"Repair": {
-    "classname" : "ReflectiveRepair"
-}
-@endcode
-.
-*/
     void setup(const Configuration& config,
                const PrototypeManager& pm) override;
 
@@ -59,6 +34,10 @@ ReflectiveRepair's configuration should be
 
 private:
 
+    void clamp_to_nearest_bound(std::shared_ptr<Individual> individual,
+                                std::size_t dimension,
+                                std::shared_ptr<const Problem> problem) const;
+
     std::shared_ptr<Prototype> clone_impl() const override
     {
         return std::make_shared<ReflectiveRepair>(*this);
@@ -67,4 +46,4 @@ private:
 
 }
 
-#endif // REFLECTIVE_REPAIR_H
+#endif

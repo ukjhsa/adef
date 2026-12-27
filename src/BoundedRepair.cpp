@@ -1,5 +1,5 @@
-#include <memory>
 #include <cstddef>
+#include <memory>
 #include "BoundedRepair.h"
 #include "Configuration.h"
 #include "PrototypeManager.h"
@@ -9,24 +9,21 @@
 
 namespace adef {
 
-void BoundedRepair::setup(const Configuration& config,
-                          const PrototypeManager& pm)
+void BoundedRepair::setup(const Configuration&, const PrototypeManager&)
 {
 }
 
-void BoundedRepair::init(std::shared_ptr<Repository> repos)
+void BoundedRepair::init(std::shared_ptr<Repository>)
 {
 }
 
 void BoundedRepair::repair_function(std::shared_ptr<Individual> individual,
-                                    std::size_t dim,
+                                    std::size_t dimension,
                                     std::shared_ptr<const Problem> problem) const
 {
-    auto gene = individual->variables(dim);
-
-    auto nearest_bound = Repair::find_nearest_bound(gene, problem, dim);
-
-    individual->variables(dim) = nearest_bound;
+    const double infeasible_value = individual->variables(dimension);
+    individual->variables(dimension) =
+        Repair::find_nearest_bound(infeasible_value, problem, dimension);
 }
 
 }

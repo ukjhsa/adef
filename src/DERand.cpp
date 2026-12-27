@@ -1,5 +1,5 @@
-#include <memory>
 #include <cstddef>
+#include <memory>
 #include <vector>
 #include "DERand.h"
 #include "Configuration.h"
@@ -9,22 +9,28 @@
 
 namespace adef {
 
-void DERand::setup(const Configuration& config, const PrototypeManager& pm)
+namespace {
+
+constexpr unsigned int kRequiredRandomIndexCount = 1;
+
+}
+
+void DERand::setup(const Configuration&, const PrototypeManager&)
 {
 }
 
 unsigned int DERand::number_of_indexes() const
 {
-    return 1;
+    return kRequiredRandomIndexCount;
 }
 
 std::shared_ptr<Individual> DERand::base_vector(
-                            std::size_t target_index,
-                            const std::vector<std::size_t>& random_indexes,
-                            std::shared_ptr<const Population> population) const
+    std::size_t,
+    const std::vector<std::size_t>& random_indexes,
+    std::shared_ptr<const Population> population) const
 {
-    auto idx = random_indexes.front();
-    return population->at(idx)->clone();
+    const std::size_t selected_index = random_indexes.front();
+    return population->at(selected_index)->clone();
 }
 
 }

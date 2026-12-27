@@ -10,37 +10,16 @@ class Configuration;
 class PrototypeManager;
 class Repository;
 
-/**
-@brief DEReproduction reproduces offspring according to the DE algorithm.
-
-@par The configuration
-DEReproduction has no extra configurations.@n
-See setup() for the details.
-*/
+/// Reproduces DE offspring by running mutation, crossover, and repair in sequence.
 class DEReproduction : public Reproduction
 {
 public:
 
-/**
-@brief Clone the current class.
-@sa clone_impl()
-*/
     std::shared_ptr<DEReproduction> clone() const
     {
         return std::dynamic_pointer_cast<DEReproduction>(clone_impl());
     }
-/**
-@brief Set up the internal states.
 
-DEReproduction's configuration should be
-- JSON configuration
-@code
-"Reproduction": {
-    "classname" : "DEReproduction"
-}
-@endcode
-.
-*/
     void setup(const Configuration& config,
                const PrototypeManager& pm) override;
 

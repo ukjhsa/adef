@@ -1,3 +1,4 @@
+#include <cstddef>
 #include <memory>
 #include <stdexcept>
 #include <string>
@@ -13,12 +14,40 @@
 
 namespace adef {
 
-void DEEnvironmentalSelection::setup(const Configuration& /*config*/,
-                                     const PrototypeManager& /*pm*/)
+namespace {
+
+constexpr const char* kFParameterKey = "f";
+constexpr const char* kCrParameterKey = "cr";
+constexpr const char* kTargetIndexParameterKey = "target_index";
+
+Problem::ProblemKind resolve_and_validate_problem_kind(const Repository& repos)
+{
+    const auto kind = repos.problem()
+                          ? repos.problem()->problem_type()
+                          : Problem::MIN;
+    (void)Problem::worst_fitness(kind);
+    return kind;
+}
+
+void notify_parameter_mechanisms_for_selection(
+    const std::shared_ptr<Repository>& repos,
+    BaseControlMechanism& f_mechanism,
+    BaseControlMechanism& cr_mechanism,
+    std::size_t target_index)
+{
+    repos->parameters()->store(kTargetIndexParameterKey, target_index);
+    f_mechanism.select(repos);
+    cr_mechanism.select(repos);
+}
+
+}
+
+void DEEnvironmentalSelection::setup(const Configuration&,
+                                     const PrototypeManager&)
 {
 }
 
-void DEEnvironmentalSelection::init(std::shared_ptr<Repository> /*repos*/)
+void DEEnvironmentalSelection::init(std::shared_ptr<Repository>)
 {
 }
 
@@ -29,41 +58,42 @@ void DEEnvironmentalSelection::select(std::shared_ptr<Repository> repos) const
             "DEEnvironmentalSelection received an incomplete Repository");
     }
 
-    const auto kind = repos->problem()
-                          ? repos->problem()->problem_type()
-                          : Problem::MIN;
-    (void)Problem::worst_fitness(kind);
+    const auto kind = resolve_and_validate_problem_kind(*repos);
 
-    // Call select of parameter f and cr for all individuals
-    auto f = repos->parameters()->take_out<std::shared_ptr<BaseControlMechanism>>("f");
-    auto cr = repos->parameters()->take_out<std::shared_ptr<BaseControlMechanism>>("cr");
+    auto f_mechanism =
+        repos->parameters()->take_out<std::shared_ptr<BaseControlMechanism>>(
+            kFParameterKey);
+    auto cr_mechanism =
+        repos->parameters()->take_out<std::shared_ptr<BaseControlMechanism>>(
+            kCrParameterKey);
 
-    auto parent = repos->population();
-    auto children = repos->offspring();
-    auto pop_size = parent->population_size();
-    if (pop_size != children->population_size()) {
+    auto parents = repos->population();
+    auto offspring = repos->offspring();
+    const auto population_size = parents->population_size();
+    if (population_size != offspring->population_size()) {
         throw std::runtime_error("The size of two Population are not equal");
     }
-    for (decltype(pop_size) idx = 0; idx < pop_size; ++idx) {
-        repos->parameters()->store("target_index", idx);
-        f->select(repos);
-        cr->select(repos);
 
-        *parent->at(idx) = *select(parent->at(idx), children->at(idx), kind);
+    for (std::size_t target_index = 0;
+         target_index < population_size;
+         ++target_index) {
+        notify_parameter_mechanisms_for_selection(
+            repos, *f_mechanism, *cr_mechanism, target_index);
+
+        *parents->at(target_index) = *select(
+            parents->at(target_index), offspring->at(target_index), kind);
     }
 }
 
 std::shared_ptr<Individual> DEEnvironmentalSelection::select(
-                                    std::shared_ptr<const Individual> lhs,
-                                    std::shared_ptr<const Individual> rhs,
-                                    Problem::ProblemKind kind) const
+    std::shared_ptr<const Individual> parent,
+    std::shared_ptr<const Individual> offspring,
+    Problem::ProblemKind kind) const
 {
-    if (Problem::is_better_or_equal(kind, rhs->fitness(), lhs->fitness())) {
-        return rhs->clone();
+    if (Problem::is_better_or_equal(kind, offspring->fitness(), parent->fitness())) {
+        return offspring->clone();
     }
-    else {
-        return lhs->clone();
-    }
+    return parent->clone();
 }
 
 }
