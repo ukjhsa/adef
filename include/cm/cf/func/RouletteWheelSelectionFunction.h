@@ -70,6 +70,18 @@ public:
     using Score = typename ScoredFunction<T>::Score;
 
 /**
+@brief Aggregate configuration for direct C++ construction of RouletteWheelSelectionFunction.
+*/
+    struct Config
+    {
+        std::shared_ptr<ScoringFunction> scoring_function;
+        unsigned int score_size = 0;
+        std::vector<Object> objects;
+        Score probability_floor = Score{0};
+        MemoryRetention memory_retention = MemoryRetention::Reset;
+    };
+
+/**
 @brief The default constructor.
 
 The default value of the maximum of score size is 0, probability floor is 0.0,
@@ -82,6 +94,38 @@ and memory retention is MemoryRetention::Reset.
         generation_window_mode_(false),
         active_generation_(1)
     {
+    }
+/**
+@brief Construct a RouletteWheelSelectionFunction directly from a Config aggregate.
+@param config Configuration specifying non-null scoring_function, per-candidate
+       score capacity, non-empty objects list (cloned via ControlledObject::create()
+       for @c std::shared_ptr<Prototype> types), finite non-negative probability_floor,
+       and memory_retention policy.
+@exception std::invalid_argument if any configuration invariant is violated.
+*/
+    explicit RouletteWheelSelectionFunction(Config config) :
+        score_size_(0),
+        probability_floor_(Score{0}),
+        memory_retention_(MemoryRetention::Reset),
+        generation_window_mode_(false),
+        active_generation_(1)
+    {
+        if (!config.scoring_function) {
+            throw std::invalid_argument(
+                "RouletteWheelSelectionFunction requires a non-null \"scoring_function\".");
+        }
+        validate_probability_floor(config.probability_floor);
+        validate_memory_retention(
+            config.memory_retention, "RouletteWheelSelectionFunction", false);
+        auto parsed_objects = make_valued_objects(config.objects);
+
+        scoring_function_ = std::move(config.scoring_function);
+        score_size_ = config.score_size;
+        probability_floor_ = config.probability_floor;
+        memory_retention_ = config.memory_retention;
+        valued_objects_ = std::move(parsed_objects);
+        generation_window_mode_ = false;
+        active_generation_ = 1;
     }
 /**
 @brief The copy constructor.
@@ -213,6 +257,51 @@ its configuration should be
         valued_objects_ = std::move(parsed_objects);
         generation_window_mode_ = false;
         active_generation_ = 1;
+    }
+
+/**
+@brief Configure the per-candidate score buffer capacity and reset recorded scores.
+*/
+    void set_score_size(unsigned int score_size)
+    {
+        score_size_ = score_size;
+        for (auto& valued_object : valued_objects_) {
+            valued_object.score_counter_ = 0;
+            valued_object.scores_.clear();
+            valued_object.windowed_scores_.clear();
+            valued_object.score_ = 0;
+        }
+    }
+/**
+@brief Return the configured per-candidate score buffer capacity.
+*/
+    unsigned int score_size() const noexcept
+    {
+        return score_size_;
+    }
+/**
+@brief Atomically replace the candidate objects list.
+@param objects Non-empty vector of candidates. For @c std::shared_ptr<Prototype>
+       types, every element must be non-null and is cloned via ControlledObject::create().
+@exception std::invalid_argument if @p objects is empty or contains a null/uncloneable
+           @c std::shared_ptr element (preserving prior state).
+*/
+    void set_objects(std::vector<Object> objects)
+    {
+        auto parsed_objects = make_valued_objects(objects);
+        valued_objects_ = std::move(parsed_objects);
+    }
+/**
+@brief Return the configured candidate objects in slot order.
+*/
+    std::vector<Object> objects() const
+    {
+        std::vector<Object> result;
+        result.reserve(valued_objects_.size());
+        for (const auto& valued_object : valued_objects_) {
+            result.push_back(valued_object.object_.object);
+        }
+        return result;
     }
 
 /**
@@ -514,6 +603,36 @@ private:
                 "Invalid RouletteWheelSelectionFunction \"probability_floor\": "
                 "must be a finite non-negative number.");
         }
+    }
+
+    static std::vector<ValuedObject> make_valued_objects(const std::vector<Object>& objects)
+    {
+        if (objects.empty()) {
+            throw std::invalid_argument(
+                "RouletteWheelSelectionFunction requires a non-empty \"object\" list.");
+        }
+        std::vector<ValuedObject> parsed_objects;
+        parsed_objects.reserve(objects.size());
+        for (const auto& elem : objects) {
+            if constexpr (is_shared_ptr<Object>::value) {
+                if (!elem) {
+                    throw std::invalid_argument(
+                        "RouletteWheelSelectionFunction does not allow null \"object\" elements.");
+                }
+            }
+            ValuedObject v;
+            v.score_counter_ = 0;
+            v.score_ = 0;
+            v.object_ = CO::create(elem);
+            if constexpr (is_shared_ptr<Object>::value) {
+                if (!v.object_.object) {
+                    throw std::invalid_argument(
+                        "RouletteWheelSelectionFunction failed to clone \"object\" element.");
+                }
+            }
+            parsed_objects.push_back(std::move(v));
+        }
+        return parsed_objects;
     }
 
     std::vector<Score>& active_generation_bucket(ValuedObject& valued_object)

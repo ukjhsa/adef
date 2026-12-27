@@ -52,6 +52,28 @@ public:
     using Score = typename ScoredFunction<T>::Score;
 
 /**
+@brief Aggregate configuration for direct C++ construction of WeightedAverageFunction.
+*/
+    struct Config
+    {
+        std::shared_ptr<ScoringFunction> scoring_function;
+        unsigned int object_size = 0;
+        Object initial_value = 0.0;
+        MemoryRetention memory_retention = MemoryRetention::Reset;
+    };
+
+    WeightedAverageFunction() = default;
+/**
+@brief Construct a WeightedAverageFunction directly from a Config aggregate.
+@param config Configuration specifying non-null scoring_function, capacity,
+       initial value, and memory retention policy.
+@exception std::invalid_argument if @c config.scoring_function is null or
+           @c config.memory_retention is invalid.
+*/
+    explicit WeightedAverageFunction(Config config);
+    WeightedAverageFunction(const WeightedAverageFunction& rhs) = default;
+
+/**
 @brief Clone the current class.
 @sa clone_impl()
 */
@@ -87,6 +109,23 @@ its configuration should be
     void setup(const Configuration& config, const PrototypeManager& pm) override;
 
 /**
+@brief Configure the sample buffer capacity and reset buffered entries.
+*/
+    void set_object_size(unsigned int object_size);
+/**
+@brief Return the configured sample buffer capacity.
+*/
+    unsigned int object_size() const noexcept { return object_size_; }
+/**
+@brief Configure the initial value and reset the current weighted average to @p initial_value.
+*/
+    void set_initial_value(Object initial_value);
+/**
+@brief Return the configured initial weighted average value.
+*/
+    Object initial_value() const noexcept { return initial_value_; }
+
+/**
 @brief Set the post-consolidation sample memory retention policy.
 @exception std::invalid_argument if @a retention is invalid or conflicts with active generation-window mode.
 */
@@ -117,6 +156,8 @@ its configuration should be
 
 private:
 
+/// The configured initial weighted average value.
+    Object initial_value_ = 0.0;
 /// The value of weighted average.
     Object weighted_average_ = 0.0;
 /// The size of valued object.

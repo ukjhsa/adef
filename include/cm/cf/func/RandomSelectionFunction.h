@@ -60,6 +60,18 @@ public:
         objects_()
     {
     }
+/**
+@brief Construct a RandomSelectionFunction with a non-empty list of candidate objects.
+@param objects Non-empty vector of candidates. For @c std::shared_ptr<Prototype>
+       types, every element must be non-null and is cloned via ControlledObject::create().
+@exception std::invalid_argument if @p objects is empty or contains a null/uncloneable
+           @c std::shared_ptr element.
+*/
+    explicit RandomSelectionFunction(std::vector<Object> objects) :
+        objects_()
+    {
+        set_objects(std::move(objects));
+    }
 
 /**
 @brief The copy constructor.
@@ -141,6 +153,54 @@ its configuration should be
         }
 
         objects_ = std::move(parsed_objects);
+    }
+
+/**
+@brief Atomically replace the candidate objects list.
+@param objects Non-empty vector of candidates. For @c std::shared_ptr<Prototype>
+       types, every element must be non-null and is cloned via ControlledObject::create().
+@exception std::invalid_argument if @p objects is empty or contains a null/uncloneable
+           @c std::shared_ptr element (preserving prior state).
+*/
+    void set_objects(std::vector<Object> objects)
+    {
+        if (objects.empty()) {
+            throw std::invalid_argument(
+                "RandomSelectionFunction requires a non-empty \"object\" list.");
+        }
+
+        std::vector<CO> parsed_objects;
+        parsed_objects.reserve(objects.size());
+        for (const auto& elem : objects) {
+            if constexpr (is_shared_ptr<Object>::value) {
+                if (!elem) {
+                    throw std::invalid_argument(
+                        "RandomSelectionFunction does not allow null \"object\" elements.");
+                }
+                CO cloned = CO::create(elem);
+                if (!cloned.object) {
+                    throw std::invalid_argument(
+                        "RandomSelectionFunction failed to clone \"object\" element.");
+                }
+                parsed_objects.push_back(std::move(cloned));
+            }
+            else {
+                parsed_objects.push_back(CO::create(elem));
+            }
+        }
+        objects_ = std::move(parsed_objects);
+    }
+/**
+@brief Return the configured candidate objects in slot order.
+*/
+    std::vector<Object> objects() const
+    {
+        std::vector<Object> result;
+        result.reserve(objects_.size());
+        for (const auto& elem : objects_) {
+            result.push_back(elem.object);
+        }
+        return result;
     }
 
     void init(std::shared_ptr<Repository> repos) override

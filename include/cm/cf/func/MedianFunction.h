@@ -54,6 +54,27 @@ public:
 /// @copydoc GatherInfoFunction::Object
     using Object = typename GatherInfoFunction<T>::Object;
 
+    MedianFunction() = default;
+/**
+@brief Construct a MedianFunction with explicit capacity, initial value, and memory retention.
+@param storage_size Maximum number of buffered samples (0 disables sample recording).
+@param initial_value Initial median returned prior to the first non-empty consolidation.
+@param retention Post-consolidation sample memory retention policy (defaults to Reset).
+@exception std::invalid_argument if @p retention is not a valid MemoryRetention enumerator.
+*/
+    MedianFunction(unsigned int storage_size,
+                   Object initial_value,
+                   MemoryRetention retention = MemoryRetention::Reset)
+    {
+        validate_memory_retention(retention, "MedianFunction", false);
+        storage_size_ = storage_size;
+        initial_value_ = initial_value;
+        median_ = initial_value;
+        memory_retention_ = retention;
+        storage_.reserve(storage_size);
+    }
+    MedianFunction(const MedianFunction& rhs) = default;
+
 /**
 @brief Clone the current class.
 @sa clone_impl()
@@ -95,6 +116,7 @@ its configuration should be
         parsed_storage.reserve(parsed_storage_size);
         GatherInfoFunction<T>::setup(config, pm);
 
+        initial_value_ = parsed_initial_value;
         median_ = parsed_initial_value;
         memory_retention_ = parsed_retention;
 
@@ -104,6 +126,41 @@ its configuration should be
         generation_window_mode_ = false;
         active_generation_ = 1;
         windowed_storage_.clear();
+    }
+
+/**
+@brief Configure the sample storage capacity and reset buffered samples.
+*/
+    void set_storage_size(unsigned int storage_size)
+    {
+        std::vector<Object> next_storage;
+        next_storage.reserve(storage_size);
+        storage_size_ = storage_size;
+        storage_counter_ = 0;
+        storage_.swap(next_storage);
+        windowed_storage_.clear();
+    }
+/**
+@brief Return the configured sample storage capacity.
+*/
+    unsigned int storage_size() const noexcept
+    {
+        return storage_size_;
+    }
+/**
+@brief Configure the initial value and reset the current median to @p initial_value.
+*/
+    void set_initial_value(Object initial_value)
+    {
+        initial_value_ = initial_value;
+        median_ = initial_value;
+    }
+/**
+@brief Return the configured initial median value.
+*/
+    Object initial_value() const noexcept
+    {
+        return initial_value_;
     }
 
 /**
@@ -245,6 +302,8 @@ private:
         std::vector<Object> values;
     };
 
+/// The configured initial median value.
+    Object initial_value_{};
 /// The median value.
     Object median_{};
 /// @copydoc GatherInfoFunction::storage_size_

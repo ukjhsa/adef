@@ -155,6 +155,25 @@ its configuration should be
 protected:
 
     template<typename ChildObject = Object>
+    static std::shared_ptr<Function<ChildObject>> clone_named_child(
+        const std::shared_ptr<Function<ChildObject>>& child,
+        const char* key,
+        const char* owner)
+    {
+        if (!child) {
+            throw std::invalid_argument(
+                std::string(owner) + " requires a non-null \"" + key + "\" Function.");
+        }
+        auto cloned = child->clone();
+        if (!cloned) {
+            throw std::invalid_argument(
+                std::string(owner) + " failed to clone \"" + key + "\" Function.");
+        }
+        cloned->set_function_name(key);
+        return cloned;
+    }
+
+    template<typename ChildObject = Object>
     static std::shared_ptr<Function<ChildObject>> parse_required_child(
         const Configuration& config,
         const PrototypeManager& pm,
