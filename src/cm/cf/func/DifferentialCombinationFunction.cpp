@@ -5,6 +5,7 @@
 #include <memory>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 #include "cm/cf/func/DifferentialCombinationFunction.h"
 #include "Configuration.h"
@@ -16,6 +17,14 @@ namespace adef {
 DifferentialCombinationFunction::DifferentialCombinationFunction() :
     scale_key_("scale")
 {
+}
+
+DifferentialCombinationFunction::DifferentialCombinationFunction(
+    FunctionPtr scale_fn,
+    unsigned int number_of_parameters) :
+    scale_key_("scale")
+{
+    configure_impl(std::move(scale_fn), number_of_parameters, "scale");
 }
 
 DifferentialCombinationFunction::DifferentialCombinationFunction(const char* scale_key) :
@@ -32,6 +41,49 @@ void DifferentialCombinationFunction::setup(const Configuration& config,
                                             const PrototypeManager& pm)
 {
     setup_impl(config, pm, "scale");
+}
+
+void DifferentialCombinationFunction::configure_impl(FunctionPtr scale_fn,
+                                                     unsigned int number_of_parameters,
+                                                     const char* scale_key)
+{
+    const char* cls_cstr = class_name();
+    const std::string cls = cls_cstr;
+    const char* resolved_key = scale_key ? scale_key : "scale";
+
+    if (number_of_parameters < 3 || number_of_parameters % 2 == 0) {
+        throw std::invalid_argument(
+            cls + " requires an odd integer \"number_of_parameters\" >= 3.");
+    }
+    auto cloned_scale = clone_named_child(scale_fn, resolved_key, cls_cstr);
+    std::vector<Object> parsed_params(number_of_parameters, Object{0});
+
+    functions_.clear();
+    add_function(std::move(cloned_scale));
+    parameters_.swap(parsed_params);
+    scale_key_ = resolved_key;
+}
+
+void DifferentialCombinationFunction::set_scale(FunctionPtr scale_fn)
+{
+    set_scale_impl(std::move(scale_fn));
+}
+
+void DifferentialCombinationFunction::set_scale_impl(FunctionPtr scale_fn)
+{
+    auto cloned = clone_named_child(scale_fn, scale_key_.c_str(), class_name());
+    replace_named_child(scale_key_, std::move(cloned));
+}
+
+void DifferentialCombinationFunction::set_number_of_parameters(
+    unsigned int number_of_parameters)
+{
+    if (number_of_parameters < 3 || number_of_parameters % 2 == 0) {
+        throw std::invalid_argument(
+            std::string(class_name()) +
+            " requires an odd integer \"number_of_parameters\" >= 3.");
+    }
+    parameters_.assign(number_of_parameters, Object{0});
 }
 
 void DifferentialCombinationFunction::setup_impl(const Configuration& config,

@@ -134,6 +134,46 @@ void BaseFunction::add_function(BaseFunctionPtr function)
     functions_.push_back(function);
 }
 
+void BaseFunction::replace_named_child(const std::string& key, BaseFunctionPtr child)
+{
+    if (!child) {
+        erase_named_child(key);
+        return;
+    }
+
+    bool replaced = false;
+    for (auto it = functions_.begin(); it != functions_.end(); ) {
+        if (*it && (*it)->function_name() == key) {
+            if (!replaced) {
+                *it = child;
+                replaced = true;
+                ++it;
+            }
+            else {
+                it = functions_.erase(it);
+            }
+        }
+        else {
+            ++it;
+        }
+    }
+    if (!replaced) {
+        functions_.push_back(std::move(child));
+    }
+}
+
+void BaseFunction::erase_named_child(const std::string& key)
+{
+    functions_.erase(
+        std::remove_if(
+            functions_.begin(),
+            functions_.end(),
+            [&key](const BaseFunctionPtr& target) {
+                return target && target->function_name() == key;
+            }),
+        functions_.end());
+}
+
 BaseFunction::BaseFunctionPtr BaseFunction::get_function(const std::string & name) const
 {
     auto it = std::find_if(

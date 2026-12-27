@@ -4,6 +4,7 @@
 #include <cmath>
 #include <random>
 #include <stdexcept>
+#include <utility>
 #include "cm/cf/func/FitnessGuidedFunction.h"
 #include "Configuration.h"
 #include "PrototypeManager.h"
@@ -23,9 +24,43 @@ FitnessGuidedFunction::FitnessGuidedFunction(Object default_lower_bound,
 {
 }
 
+FitnessGuidedFunction::FitnessGuidedFunction(Config config) :
+    FitnessGuidedFunction(0.0, 1.0)
+{
+    configure_from_parts(std::move(config.object),
+                         std::move(config.best_input),
+                         config.best_input_mode,
+                         std::move(config.average),
+                         std::move(config.current),
+                         std::move(config.tau),
+                         std::move(config.lower_bound),
+                         std::move(config.upper_bound),
+                         true);
+}
+
+bool FitnessGuidedFunction::allows_bound_override() const noexcept
+{
+    return true;
+}
+
 const char* FitnessGuidedFunction::class_name() const noexcept
 {
     return "FitnessGuidedFunction";
+}
+
+const char* FitnessGuidedFunction::best_input_name_for_mode(BestInputMode mode,
+                                                            const char* cls)
+{
+    switch (mode) {
+    case BestInputMode::Best:
+        return "best";
+    case BestInputMode::Min:
+        return "min";
+    case BestInputMode::Max:
+        return "max";
+    }
+    throw std::invalid_argument(
+        std::string(cls) + " received an invalid BestInputMode enumerator.");
 }
 
 const char* FitnessGuidedFunction::best_input_name() const noexcept
@@ -39,6 +74,135 @@ const char* FitnessGuidedFunction::best_input_name() const noexcept
         return "max";
     }
     return "min";
+}
+
+void FitnessGuidedFunction::configure_from_parts(FunctionPtr object,
+                                                 FunctionPtr best_input,
+                                                 BestInputMode best_input_mode,
+                                                 FunctionPtr average,
+                                                 FunctionPtr current,
+                                                 FunctionPtr tau,
+                                                 FunctionPtr lower_bound,
+                                                 FunctionPtr upper_bound,
+                                                 bool allow_bound_config)
+{
+    const char* cls_cstr = class_name();
+    const char* best_key = best_input_name_for_mode(best_input_mode, cls_cstr);
+
+    auto cloned_object = clone_named_child(object, "object", cls_cstr);
+    auto cloned_best = clone_named_child(best_input, best_key, cls_cstr);
+    auto cloned_average = clone_named_child(average, "average", cls_cstr);
+    auto cloned_current = clone_named_child(current, "current", cls_cstr);
+    auto cloned_tau = clone_named_child(tau, "tau", cls_cstr);
+
+    FunctionPtr cloned_lb = nullptr;
+    FunctionPtr cloned_ub = nullptr;
+    if (allow_bound_config) {
+        if (lower_bound) {
+            cloned_lb = clone_named_child(lower_bound, "lower_bound", cls_cstr);
+        }
+        if (upper_bound) {
+            cloned_ub = clone_named_child(upper_bound, "upper_bound", cls_cstr);
+        }
+    }
+
+    functions_.clear();
+    add_function(std::move(cloned_object));
+    add_function(std::move(cloned_best));
+    add_function(std::move(cloned_average));
+    add_function(std::move(cloned_current));
+    add_function(std::move(cloned_tau));
+    if (cloned_lb) {
+        add_function(std::move(cloned_lb));
+    }
+    if (cloned_ub) {
+        add_function(std::move(cloned_ub));
+    }
+
+    has_lower_bound_child_ = (lower_bound != nullptr && allow_bound_config);
+    has_upper_bound_child_ = (upper_bound != nullptr && allow_bound_config);
+    best_input_mode_ = best_input_mode;
+    problem_kind_ = (best_input_mode == BestInputMode::Max) ? Problem::MAX : Problem::MIN;
+    object_ = 0.0;
+    best_ = 0.0;
+    average_ = 0.0;
+    current_ = 0.0;
+    tau_ = 0.1;
+    lower_bound_ = default_lower_bound_;
+    upper_bound_ = default_upper_bound_;
+}
+
+void FitnessGuidedFunction::set_object(FunctionPtr object)
+{
+    auto cloned = clone_named_child(object, "object", class_name());
+    replace_named_child("object", std::move(cloned));
+}
+
+void FitnessGuidedFunction::set_best_input(FunctionPtr best_input, BestInputMode mode)
+{
+    const char* cls_cstr = class_name();
+    const char* best_key = best_input_name_for_mode(mode, cls_cstr);
+    auto cloned = clone_named_child(best_input, best_key, cls_cstr);
+
+    erase_named_child("best");
+    erase_named_child("min");
+    erase_named_child("max");
+    add_function(std::move(cloned));
+
+    best_input_mode_ = mode;
+    problem_kind_ = (mode == BestInputMode::Max) ? Problem::MAX : Problem::MIN;
+}
+
+void FitnessGuidedFunction::set_average(FunctionPtr average)
+{
+    auto cloned = clone_named_child(average, "average", class_name());
+    replace_named_child("average", std::move(cloned));
+}
+
+void FitnessGuidedFunction::set_current(FunctionPtr current)
+{
+    auto cloned = clone_named_child(current, "current", class_name());
+    replace_named_child("current", std::move(cloned));
+}
+
+void FitnessGuidedFunction::set_tau(FunctionPtr tau)
+{
+    auto cloned = clone_named_child(tau, "tau", class_name());
+    replace_named_child("tau", std::move(cloned));
+}
+
+void FitnessGuidedFunction::set_lower_bound(FunctionPtr lower_bound)
+{
+    if (!allows_bound_override()) {
+        throw std::invalid_argument(
+            std::string(class_name()) + " uses fixed bounds and does not allow overriding \"lower_bound\".");
+    }
+    if (!lower_bound) {
+        erase_named_child("lower_bound");
+        has_lower_bound_child_ = false;
+        lower_bound_ = default_lower_bound_;
+        return;
+    }
+    auto cloned = clone_named_child(lower_bound, "lower_bound", class_name());
+    replace_named_child("lower_bound", std::move(cloned));
+    has_lower_bound_child_ = true;
+}
+
+void FitnessGuidedFunction::set_upper_bound(FunctionPtr upper_bound)
+{
+    if (!allows_bound_override()) {
+        throw std::invalid_argument(
+            std::string(class_name()) + " uses fixed bounds and does not allow overriding \"upper_bound\".");
+    }
+    if (!upper_bound) {
+        erase_named_child("upper_bound");
+        has_upper_bound_child_ = false;
+        upper_bound_ = default_upper_bound_;
+        return;
+    }
+    auto cloned = clone_named_child(upper_bound, "upper_bound", class_name());
+    replace_named_child("upper_bound", std::move(cloned));
+    has_upper_bound_child_ = true;
 }
 
 void FitnessGuidedFunction::setup(const Configuration& config,

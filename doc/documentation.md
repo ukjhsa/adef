@@ -543,6 +543,51 @@ JSON examples:
 | `"reflect"` | Bounded arithmetic `ControlRange` with both endpoints closed (`[a, b]`) | Non-arithmetic; one-sided or unbounded ranges; any open endpoint |
 | `{"lower": L, "upper": U}` | Arithmetic `ControlRange` where each side using `"clamp"` has a finite, closed bound on that side (sides using `"resample"` accept closed, open, or unbounded endpoints) | Non-arithmetic; `"lower": "clamp"` on open/unbounded lower; `"upper": "clamp"` on open/unbounded upper; missing `"lower"`/`"upper"` keys or unsupported side actions |
 
+##### Direct C++ Initialization (`ControlMechanism`, `ControlParameter`, `ControlFunction`)
+All parameter-control components can be constructed and mutated directly in C++ without JSON files or `PrototypeManager`, preserving default constructibility, fail-fast atomic validation (`std::invalid_argument`, leaving prior state unchanged on failure), and `Prototype::clone()` deep-copy isolation:
+
+- **`ControlMechanism<T>`**:
+  - Exposes nested aggregate `ControlMechanism<T>::Config` (`range`, `parameter`, `function`, `selection`, optional `updates` [defaults to empty], optional `std::optional<ParameterRepairPolicy> repair_policy` [defaults to `default_repair_policy()`]) with `explicit ControlMechanism(Config)`.
+  - Exposes `void` setters (`set_range()`, `set_parameter()`, `set_function()`, `set_selection()`, `set_updates()`, `set_repair_policy()`) validating cross-field invariants whenever companion components are present, plus read-only getters (`range()`, `parameter()`, `function()`, `selection()`, `updates()`, `repair_policy()`).
+- **`IndirectControlMechanism<T>`**:
+  - Exposes nested aggregate `IndirectControlMechanism<T>::Config` (`range`, `parameter`, `selection`, `updates`, `inner_mechanism`, optional `repair_policy`), `explicit IndirectControlMechanism(Config)`, `set_inner_mechanism()`, and `inner_mechanism()`. Calling `set_function()` is disallowed at compile time (`= delete`) and rejected with `std::invalid_argument` if invoked polymorphically through `ControlMechanism<T>&`.
+- **`SadeCrControlMechanism` & `SdeFControlMechanism`**:
+  - Both expose `using Config = ControlMechanism<double>::Config` and `explicit Class(Config)`. When `config.repair_policy` is `std::nullopt`, `SdeFControlMechanism` resolves to `ParameterRepairPolicy::fractional()` (matching `setup()`), and `set_parameter()` invalidates any cached parent-generation snapshot.
+- **`ControlParameter`**:
+  - `SingleControlParameter<T>` (arithmetic specialization): parameterized constructors and `void` setters for omitted initial value, constant `Object`, and `std::shared_ptr<Function<Object>>` (rejecting null), plus `clear_initial_value()`.
+  - `MultipleControlParameter<T>`: arithmetic specialization supports `(number_of_objects)`, `(number_of_objects, initial_value)`, `(number_of_objects, initial_function)`, `set_number_of_objects()`, `set_initial_value()`, and `clear_initial_value()`; non-arithmetic specialization supports `(number_of_objects)` and `set_number_of_objects()`.
+- **`ControlFunction`**:
+  - `SingleControlFunction`: `explicit SingleControlFunction(std::shared_ptr<BaseFunction>)`, `set_function()`, and `function()`.
+  - `MultipleControlFunction`: prototype-replication `(number_of_functions, prototype)` (cloning `prototype` independently for each slot) and explicit `std::vector<std::shared_ptr<BaseFunction>>` overloads (storing provided pointers directly without cloning), `set_functions()`, `number_of_functions()`, and `functions()`. Repeated `MultipleControlFunction::setup()` calls atomically replace prior functions.
+
+Layered `std::shared_ptr` ownership and cloning semantics across the parameter-control subsystem:
+
+| Category | Ownership & Cloning Contract |
+| --- | --- |
+| General composition slots (`ControlMechanism`, `IndirectControlMechanism`, `SingleControlFunction`, `ControlParameter` initial-value function, `ScoredFunction` scoring function, explicit `std::vector` on `MultipleControlFunction`) | Stores the passed `std::shared_ptr` directly without defensive cloning. |
+| Prototype-replication container (`MultipleControlFunction(count, prototype)`) | Clones `prototype` `count` times so every slot maintains independent state. |
+| Composite `Function` named children (`UniformDisFunction`, `NormalDisFunction`, `CauchyDisFunction`, `ProbabilisticSwitchFunction`, `LearningPeriodFunction`, `FitnessGuidedFunction`, `Isade*`, `Jde*`, `ExtremumRatioFunction`, `DepdFFunction`, `DifferentialCombinationFunction`, `SdeFFunction`) | Clones each child before setting its internal lookup name (`set_function_name()`), so passing the same `shared_ptr` to multiple slots (for example, `RealNormalDisFunction(c, c)`) never aliases or overwrites child names. |
+| Function-valued `ControlledObject<std::shared_ptr<T>>` elements (`ConstantFunction`, `VariableFunction`, `RandomSelectionFunction`, `RouletteWheelSelectionFunction`) | Clones elements via `ControlledObject::create(...)` so candidate `Function` instances remain isolated. |
+
+Example (constructing a SaDE-style `SadeCrControlMechanism` purely in C++ without `PrototypeManager`):
+```cpp
+auto cr_cm = std::make_shared<adef::SadeCrControlMechanism>(
+    adef::SadeCrControlMechanism::Config{
+        std::make_shared<adef::RealControlRange>(0.0, 1.0),
+        std::make_shared<adef::RealMultipleControlParameter>(50),
+        std::make_shared<adef::SingleControlFunction>(
+            std::make_shared<adef::RealNormalDisFunction>(
+                std::make_shared<adef::RealLearningPeriodFunction>(
+                    std::make_shared<adef::RealMedianFunction>(50, 0.5),
+                    50,
+                    adef::LearningPeriodMode::SlidingWindow),
+                std::make_shared<adef::RealConstantFunction>(0.1))),
+        std::make_shared<adef::RealBetterOffspringControlSelection>(),
+        { std::make_shared<adef::GenerationControlUpdate>() },
+        std::nullopt
+    });
+```
+
 ### ControlRange
 http://ukjhsa.github.io/adef/classadef_1_1_control_range.html
 ##### Description
@@ -1043,6 +1088,27 @@ Hardened `setup()` validation across `Function` classes:
 - Required and optional child functions, function-valued controlled objects, and `"scoring_function"` on `ScoredFunction` subclasses (`RouletteWheelSelectionFunction`, `WeightedAverageFunction`) must specify a non-empty, registered `classname` compatible with the expected type. The parser checks compatibility before invoking the child's `setup()`. Optional children may be omitted or `null`.
 - `RandomSelectionFunction` and `RouletteWheelSelectionFunction` require a non-empty `object` array during `setup()` (while preserving the `std::logic_error` guard in `generate()` for default-constructed instances). The `bool` specializations of `ConstantFunction`, `VariableFunction`, `RandomSelectionFunction`, and `RouletteWheelSelectionFunction` accept JSON `true` and `false` and reject numeric substitutes.
 - `FitnessGuidedFunction`, `ProbabilisticSwitchFunction`, `ExtremumRatioFunction`, `DifferentialCombinationFunction`, their legacy counterparts (`IsadeFFunction`, `IsadeCrFunction`, `JdeFFunction`, `JdeCrFunction`, `DepdFFunction`, `SdeFFunction`), and existing composite/container/scored/memory functions (`NormalDisFunction`, `CauchyDisFunction`, `UniformDisFunction`, `RandomSelectionFunction`, `RouletteWheelSelectionFunction`, `WeightedAverageFunction`, `MedianFunction`, `GatherInfoFunction`, `ScoredFunction`, `LearningPeriodFunction`, `ConstantFunction`, `VariableFunction`) validate child/element types and numeric formats—including non-negative integer capacity/period fields (`score_size`, `object_size`, `storage_size`, `learning_period`) within `unsigned int` range while still permitting explicit `0`—fail-fast with `std::invalid_argument` (preserving prior valid state on failure) and atomically replace prior state on repeated `setup()` calls. `NormalDisFunction::generate()` (finite `mean` and `stddev >= 0`, returning `mean` directly when `stddev == 0`), `CauchyDisFunction::generate()` (finite `location` and `scale > 0`), `UniformDisFunction::generate()` (finite bounds/span with `lower_bound <= upper_bound`), and `FitnessGuidedFunction::generate()` (unconditional upfront finite bounds validation prior to RNG consumption) guard against invalid distribution parameters with `std::invalid_argument`.
+
+Direct C++ initialization across `Function` subclasses:
+- **Leaf, selection, and memory functions**:
+  - `ConstantFunction<T>(object)` / `set_object()` / `object()` (rejects null on `std::shared_ptr` variants; clones via `ControlledObject::create(...)`).
+  - `VariableFunction<T>(object)` / `set_object()` / `object()` (preserves empty/`nullptr` support; clones non-null `std::shared_ptr` values via `ControlledObject::create(...)`).
+  - `RandomSelectionFunction<T>(objects)` / `set_objects()` / `objects()` (rejects empty lists and null `std::shared_ptr` elements; clones each candidate independently).
+  - `MedianFunction<T>(storage_size, initial_value, retention = MemoryRetention::Reset)` / `set_storage_size()` / `set_initial_value()` / `set_memory_retention()` / `storage_size()` / `initial_value()` / `memory_retention()`.
+  - `ScoredFunction<T>::set_scoring_function()` (rejects null; stores directly without cloning) and `scoring_function()`.
+  - `WeightedAverageFunction(WeightedAverageFunction::Config)` / `set_object_size()` / `set_initial_value()` / `object_size()` / `initial_value()`.
+  - `RouletteWheelSelectionFunction<T>(Config)` / `set_score_size()` / `set_objects()` / `score_size()` / `objects()` (alongside `set_probability_floor()` / `probability_floor()` and `set_memory_retention()` / `memory_retention()`).
+- **Period-gating function (`LearningPeriodFunction<T>`)**:
+  - `LearningPeriodFunction<T>(object, learning_period, mode = LearningPeriodMode::FixedPeriod)` and `set_object()` / `set_learning_period()` / `set_mode()` instantiate the internal `"generation"` (`IntegerVariableFunction`) child directly without requiring `PrototypeManager`, enforce all nesting and `SlidingWindow` vs. `MemoryRetention::Rolling` invariants, and synchronize generation-window mode on `"object"`.
+- **Distribution functions (`UniformDisFunction<T>`, `NormalDisFunction<T>`, `CauchyDisFunction<T>`)**:
+  - Accept strongly typed `FunctionPtr` children in constructors and `void` setters (`set_lower_bound()` / `set_upper_bound()`, `set_mean()` / `set_stddev()`, `set_location()` / `set_scale()`), cloning each child before naming so passing the same `shared_ptr` to both slots (e.g., `RealNormalDisFunction(c, c)`) never clobbers child lookup names.
+  - Also provide scalar convenience constructors (`RealUniformDisFunction(0.1, 1.0)`, `IntegerUniformDisFunction(0, 10)`, `RealNormalDisFunction(0.5, 0.3)`, `RealCauchyDisFunction(0.0, 1.0)`) that validate scalar parameters fail-fast and automatically wrap them into `ConstantFunction<T>` children.
+- **Composite & generalized formula functions**:
+  - `ProbabilisticSwitchFunction<T>(object, candidate, probability)` and `set_object()` / `set_candidate()` / `set_probability()`.
+  - `FitnessGuidedFunction` exposes public `enum class BestInputMode { Best, Min, Max }`, aggregate `Config`, `explicit FitnessGuidedFunction(Config)`, `set_object()` / `set_best_input()` / `set_average()` / `set_current()` / `set_tau()` / `set_lower_bound()` / `set_upper_bound()` (passing `nullptr` restores defaults `0.0` / `1.0`), and `best_input_mode()`. `IsadeCrFunction` and `IsadeFFunction` expose 5-child aggregate `Config` structs (excluding bound overrides) and disallow `set_lower_bound()` / `set_upper_bound()` to preserve fixed `[0.0, 1.0]` / `[0.1, 1.0]` bounds.
+  - `JdeCrFunction(object, tau)` and `JdeFFunction(object, lower_bound, upper_bound, tau)` with matching `void` setters.
+  - `ExtremumRatioFunction(min_fn, max_fn, lower_bound = nullptr)` with `set_min()` / `set_max()` / `set_lower_bound()` (clearing optional `lower_bound` restores `0.0`), and `DepdFFunction(min_fn, max_fn, lower_bound)` requiring a non-null `lower_bound`.
+  - `DifferentialCombinationFunction(scale_fn, number_of_parameters)` (`set_scale()`, `set_number_of_parameters()`) and `SdeFFunction(rand_fn, number_of_parameters)` (`set_rand()`, `set_number_of_parameters()`), enforcing odd `number_of_parameters >= 3`.
 
 ##### Design issue
 What the use does `BaseFunction` have?

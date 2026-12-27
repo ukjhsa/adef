@@ -5,10 +5,12 @@
 #include <memory>
 #include <optional>
 #include <stdexcept>
+#include <utility>
 #include <vector>
 #include <string>
 #include "Function.h"
 #include "MemoryRetention.h"
+#include "VariableFunction.h"
 #include "Configuration.h"
 #include "PrototypeManager.h"
 #include "Individual.h"
@@ -79,6 +81,8 @@ public:
 
 /// @copydoc Function::Object
     using Object = typename Function<T>::Object;
+/// @copydoc Function::FunctionPtr
+    using FunctionPtr = typename Function<T>::FunctionPtr;
 
 /**
 @brief The default constructor.
@@ -90,6 +94,34 @@ The default value of learning period is 0 and mode is LearningPeriodMode::FixedP
         mode_(LearningPeriodMode::FixedPeriod),
         last_updated_generation_(std::nullopt)
     {
+    }
+/**
+@brief Construct a LearningPeriodFunction directly without PrototypeManager.
+@param object Non-null wrapped Function (cloned before naming @c "object").
+@param learning_period Learning period length in generations.
+@param mode Schedule and window mode (defaults to LearningPeriodMode::FixedPeriod).
+@exception std::invalid_argument if @p object is null, contains a nested
+           LearningPeriodFunction in its consolidate() chain, uses
+           MemoryRetention::Rolling under LearningPeriodMode::SlidingWindow,
+           or if @p mode is invalid.
+*/
+    LearningPeriodFunction(FunctionPtr object,
+                           unsigned int learning_period,
+                           LearningPeriodMode mode = LearningPeriodMode::FixedPeriod) :
+        learning_period_(0),
+        mode_(LearningPeriodMode::FixedPeriod),
+        last_updated_generation_(std::nullopt)
+    {
+        validate_mode(mode);
+        auto cloned_object = prepare_object_child(object, learning_period, mode);
+        auto generation = make_generation_child();
+
+        Function<T>::add_function(std::move(cloned_object));
+        BaseFunction::add_function(std::move(generation));
+
+        learning_period_ = learning_period;
+        mode_ = mode;
+        last_updated_generation_.reset();
     }
 /**
 @brief The copy constructor; preserves mode and deep-cloned child state while resetting per-run generation deduplication.
@@ -180,19 +212,64 @@ its configuration should be
         object->set_generation_window_mode(
             parsed_mode == LearningPeriodMode::SlidingWindow && parsed_learning_period > 0);
 
-        auto generation = pm.make_type<Function<int>>("IntegerVariableFunction");
-        if (!generation) {
-            throw std::invalid_argument(
-                "LearningPeriodFunction requires registered \"IntegerVariableFunction\".");
-        }
-        generation->set_function_name("generation");
+        auto generation = make_generation_child();
 
         BaseFunction::functions_.clear();
         Function<T>::add_function(object);
-        Function<T>::add_function(generation);
+        BaseFunction::add_function(generation);
 
         mode_ = parsed_mode;
         learning_period_ = parsed_learning_period;
+        last_updated_generation_.reset();
+    }
+
+/**
+@brief Replace the wrapped @c "object" Function (cloned for isolation) and ensure
+the internal @c "generation" counter child exists.
+@exception std::invalid_argument if @p object is null, contains a nested
+           LearningPeriodFunction in its consolidate() chain, or uses
+           MemoryRetention::Rolling while mode is LearningPeriodMode::SlidingWindow
+           (preserving prior state on failure).
+*/
+    void set_object(FunctionPtr object)
+    {
+        auto cloned_object = prepare_object_child(object, learning_period_, mode_);
+        BaseFunction::replace_named_child("object", std::move(cloned_object));
+        ensure_generation_child();
+        last_updated_generation_.reset();
+    }
+/**
+@brief Configure the learning period length and synchronize generation-window mode on @c "object".
+*/
+    void set_learning_period(unsigned int learning_period)
+    {
+        if (auto object = BaseFunction::get_function("object")) {
+            object->set_generation_window_mode(
+                mode_ == LearningPeriodMode::SlidingWindow && learning_period > 0);
+        }
+        learning_period_ = learning_period;
+        last_updated_generation_.reset();
+    }
+/**
+@brief Configure the learning-period mode and synchronize generation-window mode on @c "object".
+@exception std::invalid_argument if @p mode is invalid or conflicts with
+           MemoryRetention::Rolling on @c "object" (preserving prior state).
+*/
+    void set_mode(LearningPeriodMode mode)
+    {
+        validate_mode(mode);
+        if (auto object = BaseFunction::get_function("object")) {
+            if (mode == LearningPeriodMode::SlidingWindow &&
+                object->memory_retention() == MemoryRetention::Rolling) {
+                throw std::invalid_argument(
+                    "Invalid LearningPeriodFunction configuration: \"mode\": \"sliding_window\" "
+                    "uses generation-age windowing and cannot be combined with a wrapped object "
+                    "using \"memory_retention\": \"rolling\".");
+            }
+            object->set_generation_window_mode(
+                mode == LearningPeriodMode::SlidingWindow && learning_period_ > 0);
+        }
+        mode_ = mode;
         last_updated_generation_.reset();
     }
 
@@ -204,7 +281,12 @@ its configuration should be
 
     Object generate() override
     {
-        return Function<T>::get_function("object")->generate();
+        auto object = Function<T>::get_function("object");
+        if (!object) {
+            throw std::logic_error(
+                "LearningPeriodFunction is missing \"object\" Function.");
+        }
+        return object->generate();
     }
 
     void prepare() override
@@ -320,6 +402,53 @@ private:
     std::optional<int> last_updated_generation_;
 
 private:
+
+    static void validate_mode(LearningPeriodMode mode)
+    {
+        if (mode != LearningPeriodMode::FixedPeriod &&
+            mode != LearningPeriodMode::SlidingWindow) {
+            throw std::invalid_argument(
+                "Invalid LearningPeriodFunction \"mode\": "
+                "expected LearningPeriodMode::FixedPeriod or LearningPeriodMode::SlidingWindow.");
+        }
+    }
+
+    static FunctionPtr prepare_object_child(const FunctionPtr& object,
+                                            unsigned int learning_period,
+                                            LearningPeriodMode mode)
+    {
+        auto cloned = Function<T>::clone_named_child(
+            object, "object", "LearningPeriodFunction");
+        if (cloned->contains_learning_period_in_consolidate_chain()) {
+            throw std::invalid_argument(
+                "Invalid LearningPeriodFunction configuration: nested LearningPeriodFunction "
+                "sharing the same consolidate() chain is not supported.");
+        }
+        if (mode == LearningPeriodMode::SlidingWindow &&
+            cloned->memory_retention() == MemoryRetention::Rolling) {
+            throw std::invalid_argument(
+                "Invalid LearningPeriodFunction configuration: \"mode\": \"sliding_window\" "
+                "uses generation-age windowing and cannot be combined with a wrapped object "
+                "using \"memory_retention\": \"rolling\".");
+        }
+        cloned->set_generation_window_mode(
+            mode == LearningPeriodMode::SlidingWindow && learning_period > 0);
+        return cloned;
+    }
+
+    static std::shared_ptr<Function<int>> make_generation_child()
+    {
+        auto generation = std::make_shared<IntegerVariableFunction>();
+        generation->set_function_name("generation");
+        return generation;
+    }
+
+    void ensure_generation_child()
+    {
+        if (!BaseFunction::get_function("generation")) {
+            BaseFunction::add_function(make_generation_child());
+        }
+    }
 
     std::shared_ptr<Prototype> clone_impl() const override
     {

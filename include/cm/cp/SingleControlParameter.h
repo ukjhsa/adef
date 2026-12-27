@@ -43,6 +43,28 @@ public:
         already_generated_(false)
     {
     }
+/**
+@brief Construct a SingleControlParameter with an explicit constant initial value.
+@param initial_value Constant initial value stored until overridden by generate().
+*/
+    explicit SingleControlParameter(Object initial_value) :
+        object_(initial_value),
+        already_generated_(false),
+        constant_initial_value_(initial_value)
+    {
+    }
+/**
+@brief Construct a SingleControlParameter with a Function-based initial value.
+@param initial_function Non-null Function stored directly (without cloning) and
+       executed by ControlMechanism during init().
+@exception std::invalid_argument if @p initial_function is null.
+*/
+    explicit SingleControlParameter(std::shared_ptr<Function<Object>> initial_function) :
+        object_{},
+        already_generated_(false)
+    {
+        set_initial_value(std::move(initial_function));
+    }
     SingleControlParameter(const SingleControlParameter& rhs) :
         ControlParameter<T>(rhs),
         object_(rhs.object_),
@@ -161,6 +183,48 @@ its configuration should be
     std::shared_ptr<Function<Object>> initial_value_function() const override
     {
         return initial_function_;
+    }
+
+/**
+@brief Configure an explicit constant initial value and clear any initial-value Function.
+
+Stores @p initial_value and resets the already-generated flag.
+*/
+    void set_initial_value(Object initial_value)
+    {
+        object_ = initial_value;
+        already_generated_ = false;
+        constant_initial_value_ = initial_value;
+        initial_function_.reset();
+    }
+/**
+@brief Configure a Function-based initial value and clear any constant initial value.
+@param initial_function Non-null Function stored directly without cloning.
+@exception std::invalid_argument if @p initial_function is null (preserving prior state).
+*/
+    void set_initial_value(std::shared_ptr<Function<Object>> initial_function)
+    {
+        if (!initial_function) {
+            throw std::invalid_argument(
+                "SingleControlParameter requires a non-null initial_value Function.");
+        }
+        object_ = Object{};
+        already_generated_ = false;
+        constant_initial_value_.reset();
+        initial_function_ = std::move(initial_function);
+    }
+/**
+@brief Clear any configured constant or Function-based initial value.
+
+Resets stored object to default-initialized @c Object{} and resets the
+already-generated flag.
+*/
+    void clear_initial_value()
+    {
+        object_ = Object{};
+        already_generated_ = false;
+        constant_initial_value_.reset();
+        initial_function_.reset();
     }
 
 /**

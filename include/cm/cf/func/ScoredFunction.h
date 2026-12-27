@@ -2,6 +2,7 @@
 #define SCORED_FUNCTION_H
 
 #include <memory>
+#include <stdexcept>
 #include <utility>
 #include <vector>
 #include <string>
@@ -82,6 +83,27 @@ its configuration should be
             Function<T>::template parse_prototype<ScoringFunction>(
                 scoring_function_config, pm, "\"scoring_function\"", "ScoredFunction");
         scoring_function_ = std::move(parsed_scoring_function);
+    }
+
+/**
+@brief Replace the ScoringFunction, storing @p scoring_function directly without cloning.
+@param scoring_function Non-null ScoringFunction.
+@exception std::invalid_argument if @p scoring_function is null (preserving prior state).
+*/
+    void set_scoring_function(std::shared_ptr<ScoringFunction> scoring_function)
+    {
+        if (!scoring_function) {
+            throw std::invalid_argument(
+                "ScoredFunction requires a non-null \"scoring_function\".");
+        }
+        scoring_function_ = std::move(scoring_function);
+    }
+/**
+@brief Return the configured ScoringFunction (or @c nullptr if unset).
+*/
+    std::shared_ptr<ScoringFunction> scoring_function() const noexcept
+    {
+        return scoring_function_;
     }
 
     virtual void init(std::shared_ptr<Repository> repos) override

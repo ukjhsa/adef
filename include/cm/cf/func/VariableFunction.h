@@ -49,6 +49,20 @@ public:
 /// @copydoc Function::Object
     using Object = typename Function<T>::Object;
 
+    VariableFunction() = default;
+/**
+@brief Construct a VariableFunction initialized with @p object.
+@param object Initial value. For @c std::shared_ptr<Prototype> types, a null
+       pointer is permitted (matching omitted JSON @c "object"); non-null
+       pointers are cloned via ControlledObject::create().
+@exception std::invalid_argument if a non-null @c std::shared_ptr fails to clone.
+*/
+    explicit VariableFunction(Object object)
+    {
+        set_object(std::move(object));
+    }
+    VariableFunction(const VariableFunction& rhs) = default;
+
 /**
 @brief Clone the current class.
 @sa clone_impl()
@@ -114,6 +128,41 @@ its configuration should be
                 object_config, pm, "VariableFunction", "\"object\"");
         }
         object_ = std::move(parsed_object);
+    }
+
+/**
+@brief Replace the stored variable object.
+@param object New value. For @c std::shared_ptr<Prototype> types, a null
+       pointer clears the stored object; non-null pointers are cloned via
+       ControlledObject::create().
+@exception std::invalid_argument if a non-null @c std::shared_ptr fails to clone
+           (preserving prior state).
+*/
+    void set_object(Object object)
+    {
+        if constexpr (is_shared_ptr<Object>::value) {
+            if (object) {
+                CO cloned = CO::create(object);
+                if (!cloned.object) {
+                    throw std::invalid_argument(
+                        "VariableFunction failed to clone \"object\".");
+                }
+                object_ = std::move(cloned);
+            }
+            else {
+                object_ = CO::create(Object{});
+            }
+        }
+        else {
+            object_ = CO::create(object);
+        }
+    }
+/**
+@brief Return the currently stored object.
+*/
+    const Object& object() const noexcept
+    {
+        return object_.object;
     }
 
     void init(std::shared_ptr<Repository> repos) override

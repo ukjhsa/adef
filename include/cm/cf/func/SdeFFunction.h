@@ -41,9 +41,20 @@ public:
     using T = DifferentialCombinationFunction::T;
 /// @copydoc Function::Object
     using Object = DifferentialCombinationFunction::Object;
+/// @copydoc Function::FunctionPtr
+    using FunctionPtr = DifferentialCombinationFunction::FunctionPtr;
 
     SdeFFunction();
+/**
+@brief Construct an SdeFFunction with cloned @c "rand" child and odd
+@p number_of_parameters >= 3.
+@exception std::invalid_argument if @p rand_fn is null, fails to clone, or
+           @p number_of_parameters is < 3 or even.
+*/
+    SdeFFunction(FunctionPtr rand_fn, unsigned int number_of_parameters);
     SdeFFunction(const SdeFFunction& rhs) = default;
+
+    void set_scale(FunctionPtr) = delete;
 
 /**
 @brief Clone the current class.
@@ -85,6 +96,13 @@ its configuration should be
 .
 */
     void setup(const Configuration& config, const PrototypeManager& pm) override;
+
+/**
+@brief Replace the @c "rand" child Function (cloned for isolation).
+@exception std::invalid_argument if @p rand_fn is null or fails to clone
+           (preserving prior state).
+*/
+    void set_rand(FunctionPtr rand_fn);
 
 protected:
 

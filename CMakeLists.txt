@@ -256,4 +256,15 @@ if(BUILD_TESTING)
              COMMAND test_direct_init_foundations
              WORKING_DIRECTORY $<TARGET_FILE_DIR:test_direct_init_foundations>)
     set_tests_properties(test_direct_init_foundations PROPERTIES TIMEOUT 120)
+
+    add_executable(test_direct_init_cm_and_functions
+                   test/test_direct_init_cm_and_functions.cpp)
+    target_link_libraries(test_direct_init_cm_and_functions PRIVATE adef::adef)
+    set_target_properties(test_direct_init_cm_and_functions PROPERTIES
+                          RUNTIME_OUTPUT_DIRECTORY ${PROJECT_BINARY_DIR}
+                          CXX_EXTENSIONS OFF)
+    add_test(NAME test_direct_init_cm_and_functions
+             COMMAND test_direct_init_cm_and_functions
+             WORKING_DIRECTORY $<TARGET_FILE_DIR:test_direct_init_cm_and_functions>)
+    set_tests_properties(test_direct_init_cm_and_functions PROPERTIES TIMEOUT 120)
 endif()

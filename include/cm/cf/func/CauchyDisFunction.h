@@ -7,7 +7,9 @@
 #include <string>
 #include <random>
 #include <stdexcept>
+#include <utility>
 #include "Function.h"
+#include "ConstantFunction.h"
 #include "Configuration.h"
 #include "PrototypeManager.h"
 #include "Random.h"
@@ -54,6 +56,8 @@ public:
 
 /// @copydoc Function::Object
     using Object = typename Function<T>::Object;
+/// @copydoc Function::FunctionPtr
+    using FunctionPtr = typename Function<T>::FunctionPtr;
 
 public:
 
@@ -65,6 +69,42 @@ The default value of location is 0, scale is 1.
     CauchyDisFunction() :
         location_(0), scale_(1)
     {
+    }
+/**
+@brief Construct a CauchyDisFunction with cloned @c "location" and @c "scale" child Functions.
+@exception std::invalid_argument if either child Function is null or fails to clone.
+*/
+    CauchyDisFunction(FunctionPtr location, FunctionPtr scale) :
+        location_(0), scale_(1)
+    {
+        auto cloned_location = Function<T>::clone_named_child(
+            location, "location", "CauchyDisFunction");
+        auto cloned_scale = Function<T>::clone_named_child(
+            scale, "scale", "CauchyDisFunction");
+
+        Function<T>::add_function(std::move(cloned_location));
+        Function<T>::add_function(std::move(cloned_scale));
+    }
+/**
+@brief Construct a CauchyDisFunction from scalar parameters wrapped in ConstantFunction<T>.
+@exception std::invalid_argument if @p location is non-finite or @p scale is non-finite or <= 0.
+*/
+    CauchyDisFunction(Object location, Object scale) :
+        location_(0), scale_(1)
+    {
+        if (!std::isfinite(location) || !std::isfinite(scale) || scale <= Object{0}) {
+            throw std::invalid_argument(
+                "CauchyDisFunction requires finite location and finite positive scale.");
+        }
+        auto location_fn = std::make_shared<ConstantFunction<T>>(location);
+        location_fn->set_function_name("location");
+        auto scale_fn = std::make_shared<ConstantFunction<T>>(scale);
+        scale_fn->set_function_name("scale");
+
+        BaseFunction::add_function(std::move(location_fn));
+        BaseFunction::add_function(std::move(scale_fn));
+        location_ = location;
+        scale_ = scale;
     }
 /**
 @brief The copy constructor.
@@ -121,6 +161,29 @@ its configuration should be
 
         location_ = 0;
         scale_ = 1;
+    }
+
+/**
+@brief Replace the @c "location" child Function (cloned for isolation).
+@exception std::invalid_argument if @p location is null or fails to clone
+           (preserving prior state).
+*/
+    void set_location(FunctionPtr location)
+    {
+        auto cloned = Function<T>::clone_named_child(
+            location, "location", "CauchyDisFunction");
+        BaseFunction::replace_named_child("location", std::move(cloned));
+    }
+/**
+@brief Replace the @c "scale" child Function (cloned for isolation).
+@exception std::invalid_argument if @p scale is null or fails to clone
+           (preserving prior state).
+*/
+    void set_scale(FunctionPtr scale)
+    {
+        auto cloned = Function<T>::clone_named_child(
+            scale, "scale", "CauchyDisFunction");
+        BaseFunction::replace_named_child("scale", std::move(cloned));
     }
 
     Object generate() override

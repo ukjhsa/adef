@@ -48,6 +48,20 @@ public:
 /// @copydoc Function::Object
     using Object = typename Function<T>::Object;
 
+    ConstantFunction() = default;
+/**
+@brief Construct a ConstantFunction with the given constant @p object.
+@param object Value to generate. For @c std::shared_ptr<Prototype> types,
+       @p object must be non-null and is cloned via ControlledObject::create().
+@exception std::invalid_argument if @p object is a null @c std::shared_ptr or
+           fails to clone.
+*/
+    explicit ConstantFunction(Object object)
+    {
+        set_object(std::move(object));
+    }
+    ConstantFunction(const ConstantFunction& rhs) = default;
+
 /**
 @brief Clone the current class.
 @sa clone_impl()
@@ -94,6 +108,39 @@ its configuration should be
         auto parsed_object = Function<T>::parse_controlled_object(
             config.get_config("object"), pm, "ConstantFunction", "\"object\"");
         object_ = std::move(parsed_object);
+    }
+
+/**
+@brief Replace the constant object.
+@param object New value. For @c std::shared_ptr<Prototype> types, @p object
+       must be non-null and is cloned via ControlledObject::create().
+@exception std::invalid_argument if @p object is a null @c std::shared_ptr or
+           fails to clone (preserving prior state).
+*/
+    void set_object(Object object)
+    {
+        if constexpr (is_shared_ptr<Object>::value) {
+            if (!object) {
+                throw std::invalid_argument(
+                    "ConstantFunction requires a non-null \"object\".");
+            }
+            CO cloned = CO::create(object);
+            if (!cloned.object) {
+                throw std::invalid_argument(
+                    "ConstantFunction failed to clone \"object\".");
+            }
+            object_ = std::move(cloned);
+        }
+        else {
+            object_ = CO::create(object);
+        }
+    }
+/**
+@brief Return the configured constant object.
+*/
+    const Object& object() const noexcept
+    {
+        return object_.object;
     }
 
     void init(std::shared_ptr<Repository> repos) override

@@ -1,5 +1,7 @@
 #include <algorithm>
 #include <memory>
+#include <stdexcept>
+#include <utility>
 #include <vector>
 #include <string>
 #include <any>
@@ -69,6 +71,29 @@ void update_weighted_average_from_entries(WeightedAverageFunction::Object& weigh
 
 } // namespace
 
+WeightedAverageFunction::WeightedAverageFunction(Config config)
+{
+    if (!config.scoring_function) {
+        throw std::invalid_argument(
+            "WeightedAverageFunction requires a non-null \"scoring_function\".");
+    }
+    validate_memory_retention(config.memory_retention, "WeightedAverageFunction", false);
+
+    std::vector<ValuedObject> parsed_objects;
+    parsed_objects.reserve(config.object_size);
+
+    scoring_function_ = std::move(config.scoring_function);
+    object_size_ = config.object_size;
+    initial_value_ = config.initial_value;
+    weighted_average_ = config.initial_value;
+    memory_retention_ = config.memory_retention;
+    valued_objects_.swap(parsed_objects);
+    valued_object_counter_ = 0;
+    generation_window_mode_ = false;
+    active_generation_ = 1;
+    windowed_buckets_.clear();
+}
+
 void WeightedAverageFunction::setup(const Configuration & config, const PrototypeManager & pm)
 {
     const auto parsed_retention = parse_memory_retention(config, "WeightedAverageFunction");
@@ -85,11 +110,28 @@ void WeightedAverageFunction::setup(const Configuration & config, const Prototyp
     valued_objects_.swap(parsed_objects);
 
     valued_object_counter_ = 0;
+    initial_value_ = parsed_initial_value;
     weighted_average_ = parsed_initial_value;
 
     generation_window_mode_ = false;
     active_generation_ = 1;
     windowed_buckets_.clear();
+}
+
+void WeightedAverageFunction::set_object_size(unsigned int object_size)
+{
+    std::vector<ValuedObject> next_objects;
+    next_objects.reserve(object_size);
+    object_size_ = object_size;
+    valued_object_counter_ = 0;
+    valued_objects_.swap(next_objects);
+    windowed_buckets_.clear();
+}
+
+void WeightedAverageFunction::set_initial_value(Object initial_value)
+{
+    initial_value_ = initial_value;
+    weighted_average_ = initial_value;
 }
 
 void WeightedAverageFunction::set_memory_retention(MemoryRetention retention)

@@ -3,6 +3,7 @@
 
 #include <cstddef>
 #include <functional>
+#include <optional>
 #include <stdexcept>
 #include <utility>
 #include <vector>
@@ -76,8 +77,49 @@ public:
 
 /// The type of the object.
     using Object = typename ControlledObject<T>::Object;
+/// The type of pointer to the ControlRange.
+    using CRPtr = std::shared_ptr<ControlRange<Object>>;
+/// The type of pointer to the ControlParameter.
+    using CPPtr = std::shared_ptr<ControlParameter<Object>>;
+/// The type of pointer to the ControlFunction.
+    using CFPtr = std::shared_ptr<ControlFunction>;
+/// The type of pointer to the ControlSelection.
+    using CSPtr = std::shared_ptr<ControlSelection>;
+/// The type of pointer to the ControlUpdate.
+    using CUPtr = std::shared_ptr<ControlUpdate>;
+
+/**
+@brief Aggregate configuration for direct C++ construction of ControlMechanism.
+
+All provided @c std::shared_ptr components are stored directly without cloning.
+@c updates defaults to empty; @c repair_policy defaults to @c std::nullopt
+(resolved to default_repair_policy(), i.e. ParameterRepairPolicy::resample()
+for ControlMechanism / SadeCrControlMechanism and ParameterRepairPolicy::fractional()
+for SdeFControlMechanism).
+*/
+    struct Config
+    {
+        CRPtr range;
+        CPPtr parameter;
+        CFPtr function;
+        CSPtr selection;
+        std::vector<CUPtr> updates;
+        std::optional<ParameterRepairPolicy> repair_policy;
+    };
 
     ControlMechanism() = default;
+/**
+@brief Construct a ControlMechanism directly from a Config aggregate.
+@param config Configuration containing non-null range, parameter, function,
+       selection, non-null updates entries, and optional repair_policy.
+@exception std::invalid_argument if any required component or update entry is
+           null, @c repair_policy is incompatible with @c range, or a constant
+           initial value on @c parameter lies outside @c range.
+*/
+    explicit ControlMechanism(Config config) :
+        ControlMechanism(std::move(config), ParameterRepairPolicy::resample())
+    {
+    }
     ControlMechanism(const ControlMechanism& rhs) :
         BaseControlMechanism(rhs),
         repair_policy_(rhs.repair_policy_)
@@ -198,6 +240,122 @@ its configuration should be
         function_ = std::move(parsed_function);
         selection_ = std::move(parsed_selection);
         updates_ = std::move(parsed_updates);
+        on_parameter_changed();
+    }
+/**
+@brief Set the ControlRange (stored directly without cloning), validating
+compatibility with repair_policy() and any configured constant initial value.
+@exception std::invalid_argument if @p range is null, incompatible with
+           repair_policy(), or rejects parameter()->constant_initial_value()
+           (preserving prior state).
+*/
+    void set_range(CRPtr range)
+    {
+        if (!range) {
+            throw std::invalid_argument(
+                "ControlMechanism requires a non-null ControlRange.");
+        }
+        validate_repair_policy(repair_policy_, *range);
+        if (parameter_) {
+            validate_initial_value(*parameter_, *range);
+        }
+        range_ = std::move(range);
+    }
+/**
+@brief Return the configured ControlRange (or @c nullptr if unset).
+*/
+    CRPtr range() const noexcept
+    {
+        return range_;
+    }
+/**
+@brief Set the ControlParameter (stored directly without cloning), validating
+any constant initial value against range() when set.
+@exception std::invalid_argument if @p parameter is null or its constant
+           initial value lies outside range() (preserving prior state).
+*/
+    void set_parameter(CPPtr parameter)
+    {
+        if (!parameter) {
+            throw std::invalid_argument(
+                "ControlMechanism requires a non-null ControlParameter.");
+        }
+        if (range_) {
+            validate_initial_value(*parameter, *range_);
+        }
+        parameter_ = std::move(parameter);
+        on_parameter_changed();
+    }
+/**
+@brief Return the configured ControlParameter (or @c nullptr if unset).
+*/
+    CPPtr parameter() const noexcept
+    {
+        return parameter_;
+    }
+/**
+@brief Set the ControlFunction (stored directly without cloning).
+@exception std::invalid_argument if this mechanism does not own a ControlFunction
+           (e.g., IndirectControlMechanism) or @p function is null (preserving prior state).
+*/
+    void set_function(CFPtr function)
+    {
+        if (!supports_control_function()) {
+            throw std::invalid_argument(
+                "This ControlMechanism does not support a direct ControlFunction.");
+        }
+        if (!function) {
+            throw std::invalid_argument(
+                "ControlMechanism requires a non-null ControlFunction.");
+        }
+        function_ = std::move(function);
+    }
+/**
+@brief Return the configured ControlFunction (or @c nullptr if unset).
+*/
+    CFPtr function() const noexcept
+    {
+        return function_;
+    }
+/**
+@brief Set the ControlSelection (stored directly without cloning).
+@exception std::invalid_argument if @p selection is null (preserving prior state).
+*/
+    void set_selection(CSPtr selection)
+    {
+        if (!selection) {
+            throw std::invalid_argument(
+                "ControlMechanism requires a non-null ControlSelection.");
+        }
+        selection_ = std::move(selection);
+    }
+/**
+@brief Return the configured ControlSelection (or @c nullptr if unset).
+*/
+    CSPtr selection() const noexcept
+    {
+        return selection_;
+    }
+/**
+@brief Atomically replace the ControlUpdate list (elements stored directly without cloning).
+@exception std::invalid_argument if any element in @p updates is null (preserving prior state).
+*/
+    void set_updates(std::vector<CUPtr> updates)
+    {
+        for (const auto& update : updates) {
+            if (!update) {
+                throw std::invalid_argument(
+                    "ControlMechanism does not allow null ControlUpdate entries.");
+            }
+        }
+        updates_ = std::move(updates);
+    }
+/**
+@brief Return the configured ControlUpdate entries.
+*/
+    const std::vector<CUPtr>& updates() const noexcept
+    {
+        return updates_;
     }
 /**
 @brief Return the configured out-of-range repair policy.
@@ -208,12 +366,16 @@ its configuration should be
     }
 /**
 @brief Set the out-of-range repair policy, validating against ControlRange when set.
-@exception std::invalid_argument if @a policy is incompatible with the current ControlRange.
+@exception std::invalid_argument if @a policy is invalid or incompatible with
+           the controlled type or current ControlRange (preserving prior state).
 */
     void set_repair_policy(const ParameterRepairPolicy& policy)
     {
         if (range_) {
             validate_repair_policy(policy, *range_);
+        }
+        else {
+            validate_repair_policy_without_range<Object>(policy);
         }
         repair_policy_ = policy;
     }
@@ -231,6 +393,10 @@ its configuration should be
 */
     virtual Object generate(std::shared_ptr<Repository> repos)
     {
+        if (!parameter_) {
+            throw std::logic_error(
+                "ControlMechanism has no ControlParameter configured.");
+        }
         auto index = repos->parameters()->take_out<std::size_t>("target_index");
 
         if (parameter_->is_already_generated(index))
@@ -238,6 +404,10 @@ its configuration should be
             return parameter_->load(index);
         }
         else {
+            if (!function_) {
+                throw std::logic_error(
+                    "ControlMechanism has no ControlFunction configured.");
+            }
             auto func = std::dynamic_pointer_cast<Function<Object>>(function_->at(index));
             if (!func) {
                 throw std::runtime_error(
@@ -253,6 +423,10 @@ its configuration should be
 */
     virtual void select(std::shared_ptr<Repository> repos) override
     {
+        if (!selection_ || !parameter_ || !function_) {
+            throw std::logic_error(
+                "ControlMechanism is missing required components for select().");
+        }
         auto index = repos->parameters()->take_out<std::size_t>("target_index");
         selection_->select(repos, parameter_, function_->at(index));
     }
@@ -410,6 +584,66 @@ generated in the current generation.
     }
 
 protected:
+
+/**
+@brief Construct a ControlMechanism from Config using an explicit fallback repair policy.
+
+Subclasses with custom default policies (such as SdeFControlMechanism) pass
+their fallback policy explicitly because virtual dispatch is unavailable during
+base-class construction.
+*/
+    ControlMechanism(Config config, const ParameterRepairPolicy& fallback_policy)
+    {
+        if (!config.range) {
+            throw std::invalid_argument(
+                "ControlMechanism requires a non-null ControlRange.");
+        }
+        if (!config.parameter) {
+            throw std::invalid_argument(
+                "ControlMechanism requires a non-null ControlParameter.");
+        }
+        if (!config.function) {
+            throw std::invalid_argument(
+                "ControlMechanism requires a non-null ControlFunction.");
+        }
+        if (!config.selection) {
+            throw std::invalid_argument(
+                "ControlMechanism requires a non-null ControlSelection.");
+        }
+        for (const auto& update : config.updates) {
+            if (!update) {
+                throw std::invalid_argument(
+                    "ControlMechanism does not allow null ControlUpdate entries.");
+            }
+        }
+
+        const ParameterRepairPolicy resolved_policy =
+            config.repair_policy.value_or(fallback_policy);
+        validate_repair_policy(resolved_policy, *config.range);
+        validate_initial_value(*config.parameter, *config.range);
+
+        range_ = std::move(config.range);
+        parameter_ = std::move(config.parameter);
+        function_ = std::move(config.function);
+        selection_ = std::move(config.selection);
+        updates_ = std::move(config.updates);
+        repair_policy_ = resolved_policy;
+    }
+
+/**
+@brief Return whether this mechanism supports direct ControlFunction ownership.
+*/
+    virtual bool supports_control_function() const noexcept
+    {
+        return true;
+    }
+
+/**
+@brief Hook invoked whenever parameter_ is replaced via setup() or set_parameter().
+*/
+    virtual void on_parameter_changed()
+    {
+    }
 
 /**
 @brief Return the default out-of-range repair policy used when omitted in JSON.
@@ -600,29 +834,19 @@ protected:
         return false;
     }
 
-/// The type of pointer to the ControlRange.
-    using CRPtr = std::shared_ptr<ControlRange<Object>>;
 /// The range.
     CRPtr range_;
 
-/// The type of pointer to the ControlParameter.
-    using CPPtr = std::shared_ptr<ControlParameter<Object>>;
 /// The parameter.
     CPPtr parameter_;
 
-/// The type of pointer to the ControlFunction.
-    using CFPtr = std::shared_ptr<ControlFunction>;
 /// The function.
     CFPtr function_;
 
-/// The type of pointer to the ControlSelection.
-    using CSPtr = std::shared_ptr<ControlSelection>;
-/// The function.
+/// The selection.
     CSPtr selection_;
 
-/// The type of pointer to the ControlUpdate.
-    using CUPtr = std::shared_ptr<ControlUpdate>;
-/// The function.
+/// The updates.
     std::vector<CUPtr> updates_;
 
 /// Configured out-of-range repair policy.

@@ -77,9 +77,46 @@ public:
 
 /// @copydoc Function::Object
     using Object = typename Function<T>::Object;
+/// @copydoc Function::FunctionPtr
+    using FunctionPtr = typename Function<T>::FunctionPtr;
+
+/// Selects which named child supplies the population best fitness input.
+    enum class BestInputMode
+    {
+/// Direction-agnostic "best" child (pair with BestFitnessControlUpdate).
+        Best,
+/// Minimization-only "min" child (pair with MinFitnessControlUpdate).
+        Min,
+/// Maximization-only "max" child (pair with MaxFitnessControlUpdate).
+        Max
+    };
+
+/**
+@brief Aggregate configuration for direct C++ construction of FitnessGuidedFunction.
+*/
+    struct Config
+    {
+        FunctionPtr object;
+        FunctionPtr best_input;
+        BestInputMode best_input_mode = BestInputMode::Best;
+        FunctionPtr average;
+        FunctionPtr current;
+        FunctionPtr tau;
+        FunctionPtr lower_bound = nullptr;
+        FunctionPtr upper_bound = nullptr;
+    };
 
     explicit FitnessGuidedFunction(Object default_lower_bound = 0.0,
                                    Object default_upper_bound = 1.0);
+/**
+@brief Construct a FitnessGuidedFunction directly from a Config aggregate.
+
+All provided child Functions are cloned before assigning internal lookup names.
+Optional @c lower_bound and @c upper_bound default to 0.0 and 1.0 when null.
+@exception std::invalid_argument if any required child is null, fails to clone,
+           or @c best_input_mode is invalid.
+*/
+    explicit FitnessGuidedFunction(Config config);
     FitnessGuidedFunction(const FitnessGuidedFunction& rhs) = default;
 
 /**
@@ -127,6 +164,60 @@ Example JSON configuration reproducing ISADE F with direction-agnostic "best":
 */
     void setup(const Configuration& config, const PrototypeManager& pm) override;
 
+/**
+@brief Replace the @c "object" child Function (cloned for isolation).
+@exception std::invalid_argument if @p object is null or fails to clone.
+*/
+    void set_object(FunctionPtr object);
+/**
+@brief Replace the best-fitness child Function and its lookup mode (@c "best", @c "min", or @c "max").
+
+Removes any prior best-input child before attaching the cloned @p best_input
+under the key corresponding to @p mode.
+@exception std::invalid_argument if @p best_input is null, fails to clone, or
+           @p mode is invalid (preserving prior state).
+*/
+    void set_best_input(FunctionPtr best_input,
+                        BestInputMode mode = BestInputMode::Best);
+/**
+@brief Replace the @c "average" child Function (cloned for isolation).
+@exception std::invalid_argument if @p average is null or fails to clone.
+*/
+    void set_average(FunctionPtr average);
+/**
+@brief Replace the @c "current" child Function (cloned for isolation).
+@exception std::invalid_argument if @p current is null or fails to clone.
+*/
+    void set_current(FunctionPtr current);
+/**
+@brief Replace the @c "tau" child Function (cloned for isolation).
+@exception std::invalid_argument if @p tau is null or fails to clone.
+*/
+    void set_tau(FunctionPtr tau);
+/**
+@brief Set or clear the optional @c "lower_bound" child Function (cloned for isolation).
+
+Passing @c nullptr removes the child and restores the default lower bound.
+@exception std::invalid_argument if bound overrides are disallowed on this subclass
+           or a non-null child fails to clone (preserving prior state).
+*/
+    void set_lower_bound(FunctionPtr lower_bound);
+/**
+@brief Set or clear the optional @c "upper_bound" child Function (cloned for isolation).
+
+Passing @c nullptr removes the child and restores the default upper bound.
+@exception std::invalid_argument if bound overrides are disallowed on this subclass
+           or a non-null child fails to clone (preserving prior state).
+*/
+    void set_upper_bound(FunctionPtr upper_bound);
+/**
+@brief Return the configured best-fitness input mode.
+*/
+    BestInputMode best_input_mode() const noexcept
+    {
+        return best_input_mode_;
+    }
+
     void init(std::shared_ptr<Repository> repos) override;
 
     Object generate() override;
@@ -141,17 +232,23 @@ protected:
                     const PrototypeManager& pm,
                     bool allow_bound_config);
 
+    void configure_from_parts(FunctionPtr object,
+                              FunctionPtr best_input,
+                              BestInputMode best_input_mode,
+                              FunctionPtr average,
+                              FunctionPtr current,
+                              FunctionPtr tau,
+                              FunctionPtr lower_bound,
+                              FunctionPtr upper_bound,
+                              bool allow_bound_config);
+
+    virtual bool allows_bound_override() const noexcept;
+
     virtual const char* class_name() const noexcept;
 
 private:
 
-    enum class BestInputMode
-    {
-        Best,
-        Min,
-        Max
-    };
-
+    static const char* best_input_name_for_mode(BestInputMode mode, const char* cls);
     const char* best_input_name() const noexcept;
 
 /// The value of the parameter.

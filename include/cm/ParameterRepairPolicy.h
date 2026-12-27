@@ -382,6 +382,57 @@ inline ParameterRepairPolicy parse_repair_policy(
 }
 
 /**
+@brief Validate standalone ParameterRepairPolicy invariants when ControlRange is not yet set.
+@tparam Object The controlled object type.
+@exception std::invalid_argument if @a policy has an invalid kind/action or is
+           incompatible with @tparam Object regardless of ControlRange bounds.
+*/
+template<typename Object>
+void validate_repair_policy_without_range(const ParameterRepairPolicy& policy)
+{
+    if constexpr (!std::is_arithmetic_v<Object>) {
+        if (policy.kind != RepairPolicyKind::Resample) {
+            throw std::invalid_argument(
+                "Invalid ControlMechanism \"repair_policy\": non-arithmetic "
+                "ControlMechanism only supports \"resample\".");
+        }
+        return;
+    }
+    else {
+        switch (policy.kind) {
+        case RepairPolicyKind::Resample:
+        case RepairPolicyKind::Clamp:
+        case RepairPolicyKind::Reflect:
+            return;
+
+        case RepairPolicyKind::Fractional:
+            if constexpr (!std::is_floating_point_v<Object>) {
+                throw std::invalid_argument(
+                    "Invalid ControlMechanism \"repair_policy\": \"fractional\" "
+                    "is only supported for floating-point ControlMechanism types.");
+            }
+            return;
+
+        case RepairPolicyKind::Asymmetric: {
+            const bool lower_valid =
+                (policy.lower_action == BoundRepairAction::Resample ||
+                 policy.lower_action == BoundRepairAction::Clamp);
+            const bool upper_valid =
+                (policy.upper_action == BoundRepairAction::Resample ||
+                 policy.upper_action == BoundRepairAction::Clamp);
+            if (!lower_valid || !upper_valid) {
+                throw std::invalid_argument(
+                    "Invalid ControlMechanism \"repair_policy\": asymmetric "
+                    "actions must be BoundRepairAction::Resample or BoundRepairAction::Clamp.");
+            }
+            return;
+        }
+        }
+        throw std::invalid_argument("Invalid ControlMechanism \"repair_policy\" kind.");
+    }
+}
+
+/**
 @brief Validate compatibility between a ParameterRepairPolicy and a ControlRange.
 @tparam Object The controlled object type.
 @exception std::invalid_argument if @a policy cannot safely satisfy @a range.
@@ -390,13 +441,10 @@ template<typename Object>
 void validate_repair_policy(const ParameterRepairPolicy& policy,
                             const ControlRange<Object>& range)
 {
+    validate_repair_policy_without_range<Object>(policy);
+
     if constexpr (!std::is_arithmetic_v<Object>) {
         (void)range;
-        if (policy.kind != RepairPolicyKind::Resample) {
-            throw std::invalid_argument(
-                "Invalid ControlMechanism \"repair_policy\": non-arithmetic "
-                "ControlMechanism only supports \"resample\".");
-        }
         return;
     }
     else {
@@ -423,12 +471,7 @@ void validate_repair_policy(const ParameterRepairPolicy& policy,
             return;
 
         case RepairPolicyKind::Fractional:
-            if constexpr (!std::is_floating_point_v<Object>) {
-                throw std::invalid_argument(
-                    "Invalid ControlMechanism \"repair_policy\": \"fractional\" "
-                    "is only supported for floating-point ControlMechanism types.");
-            }
-            else {
+            if constexpr (std::is_floating_point_v<Object>) {
                 const bool lower_ok = !range.has_lower_bound() ||
                     (*range.lower_bound() < Object{0}) ||
                     (*range.lower_bound() == Object{0} && range.is_lower_inclusive());

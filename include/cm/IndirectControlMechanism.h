@@ -2,6 +2,7 @@
 #define INDIRECT_CONTROL_MECHANISM_H
 
 #include <cstddef>
+#include <optional>
 #include <stdexcept>
 #include <unordered_set>
 #include <utility>
@@ -81,12 +82,86 @@ public:
 
 /// The type of the object.
     using Object = typename ControlMechanism<T>::Object;
+/// @copydoc ControlMechanism::CRPtr
+    using CRPtr = typename ControlMechanism<T>::CRPtr;
+/// @copydoc ControlMechanism::CPPtr
+    using CPPtr = typename ControlMechanism<T>::CPPtr;
+/// @copydoc ControlMechanism::CSPtr
+    using CSPtr = typename ControlMechanism<T>::CSPtr;
+/// @copydoc ControlMechanism::CUPtr
+    using CUPtr = typename ControlMechanism<T>::CUPtr;
+/// The type of pointer to the inner Function-producing ControlMechanism.
+    using InnerCMPtr = std::shared_ptr<ControlMechanism<std::shared_ptr<Function<Object>>>>;
+
+/**
+@brief Aggregate configuration for direct C++ construction of IndirectControlMechanism.
+
+All provided @c std::shared_ptr components are stored directly without cloning.
+@c updates defaults to empty; @c repair_policy defaults to @c std::nullopt
+(resolved to ParameterRepairPolicy::resample()).
+*/
+    struct Config
+    {
+        CRPtr range;
+        CPPtr parameter;
+        CSPtr selection;
+        std::vector<CUPtr> updates;
+        InnerCMPtr inner_mechanism;
+        std::optional<ParameterRepairPolicy> repair_policy;
+    };
 
     IndirectControlMechanism() = default;
+/**
+@brief Construct an IndirectControlMechanism directly from a Config aggregate.
+@param config Configuration containing non-null range, parameter, selection,
+       inner_mechanism, non-null updates entries, and optional repair_policy.
+@exception std::invalid_argument if any required component or update entry is
+           null, @c repair_policy is incompatible with @c range, or a constant
+           initial value on @c parameter lies outside @c range.
+*/
+    explicit IndirectControlMechanism(Config config)
+    {
+        if (!config.range) {
+            throw std::invalid_argument(
+                "IndirectControlMechanism requires a non-null ControlRange.");
+        }
+        if (!config.parameter) {
+            throw std::invalid_argument(
+                "IndirectControlMechanism requires a non-null ControlParameter.");
+        }
+        if (!config.selection) {
+            throw std::invalid_argument(
+                "IndirectControlMechanism requires a non-null ControlSelection.");
+        }
+        if (!config.inner_mechanism) {
+            throw std::invalid_argument(
+                "IndirectControlMechanism requires a non-null inner ControlMechanism.");
+        }
+        for (const auto& update : config.updates) {
+            if (!update) {
+                throw std::invalid_argument(
+                    "IndirectControlMechanism does not allow null ControlUpdate entries.");
+            }
+        }
+
+        const ParameterRepairPolicy resolved_policy =
+            config.repair_policy.value_or(ParameterRepairPolicy::resample());
+        validate_repair_policy(resolved_policy, *config.range);
+        this->validate_initial_value(*config.parameter, *config.range);
+
+        range_ = std::move(config.range);
+        parameter_ = std::move(config.parameter);
+        selection_ = std::move(config.selection);
+        updates_ = std::move(config.updates);
+        cm_ = std::move(config.inner_mechanism);
+        this->repair_policy_ = resolved_policy;
+    }
     IndirectControlMechanism(const IndirectControlMechanism& rhs) :
         ControlMechanism<T>(rhs), cm_(rhs.cm_ ? rhs.cm_->clone() : nullptr)
     {
     }
+
+    void set_function(typename ControlMechanism<T>::CFPtr) = delete;
 
 /**
 @brief Clone the current class.
@@ -193,6 +268,27 @@ its configuration should be
         selection_ = std::move(parsed_selection);
         updates_ = std::move(parsed_updates);
         cm_ = std::move(parsed_cm);
+        this->on_parameter_changed();
+    }
+
+/**
+@brief Set the inner Function-producing ControlMechanism (stored directly without cloning).
+@exception std::invalid_argument if @p inner_mechanism is null (preserving prior state).
+*/
+    void set_inner_mechanism(InnerCMPtr inner_mechanism)
+    {
+        if (!inner_mechanism) {
+            throw std::invalid_argument(
+                "IndirectControlMechanism requires a non-null inner ControlMechanism.");
+        }
+        cm_ = std::move(inner_mechanism);
+    }
+/**
+@brief Return the configured inner ControlMechanism (or @c nullptr if unset).
+*/
+    InnerCMPtr inner_mechanism() const noexcept
+    {
+        return cm_;
     }
 
     void init(std::shared_ptr<Repository> repos) override
@@ -203,6 +299,10 @@ its configuration should be
 
     Object generate(std::shared_ptr<Repository> repos) override
     {
+        if (!parameter_) {
+            throw std::logic_error(
+                "IndirectControlMechanism has no ControlParameter configured.");
+        }
         auto index = repos->parameters()->take_out<std::size_t>("target_index");
 
         if (parameter_->is_already_generated(index))
@@ -210,6 +310,10 @@ its configuration should be
             return parameter_->load(index);
         }
         else {
+            if (!cm_) {
+                throw std::logic_error(
+                    "IndirectControlMechanism has no inner ControlMechanism configured.");
+            }
             auto func = cm_->generate(repos);
             if (!func) {
                 throw std::runtime_error(
@@ -223,6 +327,10 @@ its configuration should be
 
     void select(std::shared_ptr<Repository> repos) override
     {
+        if (!selection_ || !parameter_ || !cm_) {
+            throw std::logic_error(
+                "IndirectControlMechanism is missing required components for select().");
+        }
         selection_->select(repos, parameter_, cm_->generate(repos));
 
         cm_->select(repos);
@@ -326,10 +434,17 @@ its configuration should be
         cm_->consolidate(repos);
     }
 
+protected:
+
+    bool supports_control_function() const noexcept override
+    {
+        return false;
+    }
+
 private:
 
 /// The component of type %Function<Object>
-    std::shared_ptr<ControlMechanism<std::shared_ptr<Function<Object>>>> cm_;
+    InnerCMPtr cm_;
 
     using ControlMechanism<T>::range_;
     using ControlMechanism<T>::parameter_;

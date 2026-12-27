@@ -49,6 +49,16 @@ public:
 
 /// @copydoc Function::Object
     using Object = typename Function<T>::Object;
+/// @copydoc Function::FunctionPtr
+    using FunctionPtr = typename Function<T>::FunctionPtr;
+
+    JdeCrFunction() = default;
+/**
+@brief Construct a JdeCrFunction with cloned @c "object" and @c "tau" child Functions.
+@exception std::invalid_argument if either child Function is null or fails to clone.
+*/
+    JdeCrFunction(FunctionPtr object, FunctionPtr tau);
+    JdeCrFunction(const JdeCrFunction& rhs) = default;
 
 /**
 @brief Clone the current class.
@@ -84,6 +94,19 @@ its configuration should be
 .
 */
     void setup(const Configuration& config, const PrototypeManager& pm) override;
+
+/**
+@brief Replace the @c "object" child Function (cloned for isolation).
+@exception std::invalid_argument if @p object is null or fails to clone
+           (preserving prior state).
+*/
+    void set_object(FunctionPtr object);
+/**
+@brief Replace the @c "tau" child Function (cloned for isolation).
+@exception std::invalid_argument if @p tau is null or fails to clone
+           (preserving prior state).
+*/
+    void set_tau(FunctionPtr tau);
 
     Object generate() override;
 

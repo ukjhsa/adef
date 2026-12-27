@@ -46,6 +46,19 @@ public:
 
 /// @copydoc Function::Object
     using Object = ExtremumRatioFunction::Object;
+/// @copydoc Function::FunctionPtr
+    using FunctionPtr = ExtremumRatioFunction::FunctionPtr;
+
+    DepdFFunction() = default;
+/**
+@brief Construct a DepdFFunction with required cloned @c "min", @c "max",
+and @c "lower_bound" child Functions.
+@exception std::invalid_argument if any child Function is null or fails to clone.
+*/
+    DepdFFunction(FunctionPtr min_fn,
+                  FunctionPtr max_fn,
+                  FunctionPtr lower_bound);
+    DepdFFunction(const DepdFFunction& rhs) = default;
 
 /**
 @brief Clone the current class.
@@ -82,6 +95,13 @@ its configuration should be
 .
 */
     void setup(const Configuration& config, const PrototypeManager& pm) override;
+
+/**
+@brief Replace the required @c "lower_bound" child Function (cloned for isolation).
+@exception std::invalid_argument if @p lower_bound is null or fails to clone
+           (preserving prior state).
+*/
+    void set_lower_bound(FunctionPtr lower_bound) override;
 
 protected:
 

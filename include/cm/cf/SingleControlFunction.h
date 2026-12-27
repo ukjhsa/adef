@@ -27,6 +27,12 @@ class SingleControlFunction : public ControlFunction
 public:
 
     SingleControlFunction() = default;
+/**
+@brief Construct a SingleControlFunction directly owning @p function.
+@param function Non-null BaseFunction stored directly without cloning.
+@exception std::invalid_argument if @p function is null.
+*/
+    explicit SingleControlFunction(std::shared_ptr<BaseFunction> function);
     SingleControlFunction(const SingleControlFunction& rhs);
 
 /**
@@ -57,6 +63,20 @@ its configuration should be
 .
 */
     void setup(const Configuration& config, const PrototypeManager& pm) override;
+
+/**
+@brief Replace the managed Function, storing @p function directly without cloning.
+@param function Non-null BaseFunction.
+@exception std::invalid_argument if @p function is null (preserving prior state).
+*/
+    void set_function(std::shared_ptr<BaseFunction> function);
+/**
+@brief Return the managed BaseFunction (or @c nullptr if unset).
+*/
+    std::shared_ptr<BaseFunction> function() const noexcept
+    {
+        return function_;
+    }
 
     void init(std::shared_ptr<Repository> repos) override;
 /**

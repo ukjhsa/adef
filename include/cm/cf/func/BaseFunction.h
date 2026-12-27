@@ -171,6 +171,18 @@ chain (functions_) is a LearningPeriodFunction.
 
 protected:
 
+/**
+@brief Replace the first child component named @p key with @p child, removing any
+duplicate entries with the same name, or append @p child if absent.
+
+If @p child is null, removes all child components named @p key.
+*/
+    void replace_named_child(const std::string& key, BaseFunctionPtr child);
+/**
+@brief Remove all child components named @p key.
+*/
+    void erase_named_child(const std::string& key);
+
 /// The name of the current Function.
     std::string name_;
 /// The list of contained Function.

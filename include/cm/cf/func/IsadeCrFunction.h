@@ -56,9 +56,36 @@ public:
     using T = FitnessGuidedFunction::T;
 /// @copydoc Function::Object
     using Object = FitnessGuidedFunction::Object;
+/// @copydoc Function::FunctionPtr
+    using FunctionPtr = FitnessGuidedFunction::FunctionPtr;
+/// @copydoc FitnessGuidedFunction::BestInputMode
+    using BestInputMode = FitnessGuidedFunction::BestInputMode;
+
+/**
+@brief Aggregate configuration for direct C++ construction of IsadeCrFunction
+with fixed [0.0, 1.0] bounds.
+*/
+    struct Config
+    {
+        FunctionPtr object;
+        FunctionPtr best_input;
+        BestInputMode best_input_mode = BestInputMode::Best;
+        FunctionPtr average;
+        FunctionPtr current;
+        FunctionPtr tau;
+    };
 
     IsadeCrFunction();
+/**
+@brief Construct an IsadeCrFunction directly from a 5-child Config aggregate.
+@exception std::invalid_argument if any child Function is null, fails to clone,
+           or @c best_input_mode is invalid.
+*/
+    explicit IsadeCrFunction(Config config);
     IsadeCrFunction(const IsadeCrFunction& rhs) = default;
+
+    void set_lower_bound(FunctionPtr) = delete;
+    void set_upper_bound(FunctionPtr) = delete;
 
 /**
 @brief Clone the current class.
@@ -104,6 +131,8 @@ its configuration should be
     void setup(const Configuration& config, const PrototypeManager& pm) override;
 
 protected:
+
+    bool allows_bound_override() const noexcept override;
 
     const char* class_name() const noexcept override;
 

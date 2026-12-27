@@ -44,6 +44,40 @@ public:
     using Object = typename ControlParameter<T>::Object;
 
     MultipleControlParameter() = default;
+/**
+@brief Construct a MultipleControlParameter with @p number_of_objects default-initialized slots.
+@param number_of_objects Number of managed object slots.
+*/
+    explicit MultipleControlParameter(unsigned int number_of_objects) :
+        objects_(number_of_objects, Object{}),
+        already_generated_(number_of_objects, false)
+    {
+    }
+/**
+@brief Construct a MultipleControlParameter with @p number_of_objects slots initialized to a constant value.
+@param number_of_objects Number of managed object slots.
+@param initial_value Constant initial value applied to all slots.
+*/
+    MultipleControlParameter(unsigned int number_of_objects, Object initial_value) :
+        objects_(number_of_objects, initial_value),
+        already_generated_(number_of_objects, false),
+        constant_initial_value_(initial_value)
+    {
+    }
+/**
+@brief Construct a MultipleControlParameter with @p number_of_objects slots and a Function-based initial value.
+@param number_of_objects Number of managed object slots.
+@param initial_function Non-null Function stored directly (without cloning) and
+       executed by ControlMechanism during init().
+@exception std::invalid_argument if @p initial_function is null.
+*/
+    MultipleControlParameter(unsigned int number_of_objects,
+                             std::shared_ptr<Function<Object>> initial_function) :
+        objects_(number_of_objects, Object{}),
+        already_generated_(number_of_objects, false)
+    {
+        set_initial_value(std::move(initial_function));
+    }
     MultipleControlParameter(const MultipleControlParameter& rhs) :
         ControlParameter<T>(rhs),
         objects_(rhs.objects_),
@@ -172,6 +206,60 @@ its configuration should be
     {
         return initial_function_;
     }
+
+/**
+@brief Resize managed object storage and reset already-generated flags.
+
+All slots are initialized to the configured constant initial value (if any) or
+default-initialized @c Object{} otherwise.
+*/
+    void set_number_of_objects(unsigned int number_of_objects)
+    {
+        const Object fill_value = constant_initial_value_.value_or(Object{});
+        objects_.assign(number_of_objects, fill_value);
+        already_generated_.assign(number_of_objects, false);
+    }
+/**
+@brief Configure an explicit constant initial value and clear any initial-value Function.
+
+Populates all current slots with @p initial_value and resets already-generated flags.
+*/
+    void set_initial_value(Object initial_value)
+    {
+        objects_.assign(objects_.size(), initial_value);
+        already_generated_.assign(already_generated_.size(), false);
+        constant_initial_value_ = initial_value;
+        initial_function_.reset();
+    }
+/**
+@brief Configure a Function-based initial value and clear any constant initial value.
+@param initial_function Non-null Function stored directly without cloning.
+@exception std::invalid_argument if @p initial_function is null (preserving prior state).
+*/
+    void set_initial_value(std::shared_ptr<Function<Object>> initial_function)
+    {
+        if (!initial_function) {
+            throw std::invalid_argument(
+                "MultipleControlParameter requires a non-null initial_value Function.");
+        }
+        objects_.assign(objects_.size(), Object{});
+        already_generated_.assign(already_generated_.size(), false);
+        constant_initial_value_.reset();
+        initial_function_ = std::move(initial_function);
+    }
+/**
+@brief Clear any configured constant or Function-based initial value.
+
+Resets all current slots to default-initialized @c Object{} and resets
+already-generated flags.
+*/
+    void clear_initial_value()
+    {
+        objects_.assign(objects_.size(), Object{});
+        already_generated_.assign(already_generated_.size(), false);
+        constant_initial_value_.reset();
+        initial_function_.reset();
+    }
 /**
 @name object access
 */
@@ -265,6 +353,18 @@ public:
 /// The type of the object.
     using Object = typename ControlParameter<T>::Object;
 
+    MultipleControlParameter() = default;
+/**
+@brief Construct a MultipleControlParameter with @p number_of_objects default-initialized slots.
+@param number_of_objects Number of managed object slots.
+*/
+    explicit MultipleControlParameter(unsigned int number_of_objects) :
+        objects_(number_of_objects, Object{}),
+        already_generated_(number_of_objects, false)
+    {
+    }
+    MultipleControlParameter(const MultipleControlParameter& rhs) = default;
+
 /**
 @brief Clone the current class.
 @sa clone_impl()
@@ -293,8 +393,17 @@ its configuration should be
     void setup(const Configuration& config, const PrototypeManager& /*pm*/) override
     {
         const auto size = config.get_uint_value("number_of_objects");
-        objects_.assign(size, Object{});
-        already_generated_.assign(size, false);
+        set_number_of_objects(size);
+    }
+
+/**
+@brief Resize managed object storage to @p number_of_objects default-initialized slots
+and reset already-generated flags.
+*/
+    void set_number_of_objects(unsigned int number_of_objects)
+    {
+        objects_.assign(number_of_objects, Object{});
+        already_generated_.assign(number_of_objects, false);
     }
 
 /**

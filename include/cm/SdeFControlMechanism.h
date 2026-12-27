@@ -44,8 +44,20 @@ public:
     using T = double;
 /// The type of the object.
     using Object = typename ControlMechanism<T>::Object;
+/// @copydoc ControlMechanism::Config
+    using Config = ControlMechanism<double>::Config;
 
     SdeFControlMechanism();
+/**
+@brief Construct an SdeFControlMechanism directly from a ControlMechanism<double>::Config.
+
+When @c config.repair_policy is @c std::nullopt, resolves to
+ParameterRepairPolicy::fractional() (matching setup()).
+@exception std::invalid_argument if any required component or update entry is
+           null, the resolved repair policy is incompatible with @c range, or
+           a constant initial value lies outside @c range.
+*/
+    explicit SdeFControlMechanism(Config config);
     SdeFControlMechanism(const SdeFControlMechanism& rhs);
 
 /**
@@ -68,6 +80,8 @@ public:
 protected:
 
     ParameterRepairPolicy default_repair_policy() const noexcept override;
+
+    void on_parameter_changed() override;
 
     std::shared_ptr<BaseControlParameter> resolve_update_parameter() const override;
 
