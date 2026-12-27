@@ -22,13 +22,56 @@ namespace adef {
 
 namespace {
 
-// 64-bit SplitMix64 mixing step (strong avalanche across all 64 bits).
-std::uint64_t splitmix64(std::uint64_t x) noexcept
+constexpr std::uint64_t kGoldenRatio64 = 0x9e3779b97f4a7c15ULL;
+constexpr std::uint64_t kSplitMixMultiplier1 = 0xbf58476d1ce4e5b9ULL;
+constexpr std::uint64_t kSplitMixMultiplier2 = 0x94d049bb133111ebULL;
+constexpr std::uint32_t kGoldenRatio32 = 0x9e3779b9U;
+constexpr std::uint32_t kLowBias32Multiplier1 = 0x7feb352dU;
+constexpr std::uint32_t kLowBias32Multiplier2 = 0x846ca68bU;
+constexpr std::size_t kSmallExcludedThreshold = 16;
+constexpr std::size_t kMaxRejectionsPerDraw = 64;
+constexpr std::size_t kMaxFallbackPoolSize = 1000000;
+
+std::uint64_t splitmix64(std::uint64_t state) noexcept
 {
-    x += 0x9e3779b97f4a7c15ULL;
-    x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9ULL;
-    x = (x ^ (x >> 27)) * 0x94d049bb133111ebULL;
-    return x ^ (x >> 31);
+    state += kGoldenRatio64;
+    state = (state ^ (state >> 30)) * kSplitMixMultiplier1;
+    state = (state ^ (state >> 27)) * kSplitMixMultiplier2;
+    return state ^ (state >> 31);
+}
+
+std::uint64_t read_os_entropy_or_fallback()
+{
+    try {
+        std::random_device device;
+        return (static_cast<std::uint64_t>(device()) << 32) ^
+               static_cast<std::uint64_t>(device());
+    }
+    catch (...) {
+        return kGoldenRatio64;
+    }
+}
+
+Random::SeedType mix_entropy_sources(std::uint64_t os_entropy,
+                                     std::uint64_t steady_ticks,
+                                     std::uint64_t system_ticks,
+                                     std::uint64_t sequence,
+                                     std::uint64_t thread_hash) noexcept
+{
+    std::uint64_t mixed = splitmix64(os_entropy ^ steady_ticks);
+    mixed = splitmix64(mixed ^ system_ticks ^ (sequence * kGoldenRatio64));
+    mixed = splitmix64(mixed ^ thread_hash);
+    return static_cast<Random::SeedType>(mixed ^ (mixed >> 32));
+}
+
+std::uint32_t apply_lowbias32_finalizer(std::uint32_t value) noexcept
+{
+    value ^= value >> 16;
+    value *= kLowBias32Multiplier1;
+    value ^= value >> 15;
+    value *= kLowBias32Multiplier2;
+    value ^= value >> 16;
+    return value;
 }
 
 std::string to_lower_ascii(std::string text)
@@ -40,21 +83,19 @@ std::string to_lower_ascii(std::string text)
     return text;
 }
 
-constexpr std::size_t kSmallExcludedThreshold = 16;
-
 std::unordered_set<std::size_t> collect_in_range(
     const std::vector<std::size_t>& values,
     std::size_t min_inclusive,
     std::size_t max_exclusive)
 {
-    std::unordered_set<std::size_t> out;
-    out.reserve(values.size());
-    for (std::size_t val : values) {
-        if (val >= min_inclusive && val < max_exclusive) {
-            out.insert(val);
+    std::unordered_set<std::size_t> in_range;
+    in_range.reserve(values.size());
+    for (std::size_t value : values) {
+        if (value >= min_inclusive && value < max_exclusive) {
+            in_range.insert(value);
         }
     }
-    return out;
+    return in_range;
 }
 
 std::size_t count_unique_in_range(
@@ -77,7 +118,120 @@ std::size_t count_unique_in_range(
     return unique_count;
 }
 
-} // namespace
+std::unordered_set<std::size_t>& ensure_excluded_set(
+    const std::vector<std::size_t>& excluded,
+    std::size_t min_inclusive,
+    std::size_t max_exclusive,
+    std::unordered_set<std::size_t>& excluded_set)
+{
+    if (excluded_set.empty() && !excluded.empty()) {
+        excluded_set = collect_in_range(excluded, min_inclusive, max_exclusive);
+    }
+    return excluded_set;
+}
+
+bool should_use_fisher_yates(std::size_t count,
+                             std::size_t used_in_range,
+                             std::size_t range_size) noexcept
+{
+    const std::size_t half_range_ceil = range_size / 2 + (range_size % 2);
+    return count + used_in_range >= half_range_ceil;
+}
+
+std::size_t compute_max_rejection_attempts(std::size_t count) noexcept
+{
+    if (count > std::numeric_limits<std::size_t>::max() / kMaxRejectionsPerDraw) {
+        return std::numeric_limits<std::size_t>::max();
+    }
+    return count * kMaxRejectionsPerDraw;
+}
+
+void sample_by_partial_fisher_yates(
+    Random& rng,
+    std::size_t target_count,
+    std::size_t min_inclusive,
+    std::size_t max_exclusive,
+    std::vector<std::size_t>& excluded,
+    std::unordered_set<std::size_t>& excluded_set,
+    std::vector<std::size_t>& sampled)
+{
+    const auto& used =
+        ensure_excluded_set(excluded, min_inclusive, max_exclusive, excluded_set);
+    const std::size_t range_size = max_exclusive - min_inclusive;
+    std::vector<std::size_t> available_pool;
+    available_pool.reserve(range_size - used.size());
+    for (std::size_t candidate = min_inclusive; candidate < max_exclusive; ++candidate) {
+        if (used.find(candidate) == used.end()) {
+            available_pool.push_back(candidate);
+        }
+    }
+    const std::size_t remaining = target_count - sampled.size();
+    for (std::size_t slot = 0; slot < remaining; ++slot) {
+        const std::size_t swap_index =
+            rng.uniform_int<std::size_t>(slot, available_pool.size() - 1);
+        std::swap(available_pool[slot], available_pool[swap_index]);
+        sampled.push_back(available_pool[slot]);
+        excluded.push_back(available_pool[slot]);
+    }
+}
+
+std::vector<std::size_t> sample_by_bounded_rejection(
+    Random& rng,
+    std::size_t count,
+    std::size_t min_inclusive,
+    std::size_t max_exclusive,
+    std::vector<std::size_t>& excluded,
+    std::unordered_set<std::size_t>& excluded_set)
+{
+    const bool use_hash =
+        !excluded_set.empty() || (excluded.size() + count > kSmallExcludedThreshold);
+    if (use_hash) {
+        ensure_excluded_set(excluded, min_inclusive, max_exclusive, excluded_set);
+    }
+
+    const std::size_t range_size = max_exclusive - min_inclusive;
+    const std::size_t max_attempts = compute_max_rejection_attempts(count);
+    const std::size_t initial_excluded_size = excluded.size();
+
+    std::vector<std::size_t> sampled;
+    sampled.reserve(count);
+
+    for (std::size_t attempts = 0; sampled.size() < count; ++attempts) {
+        if (attempts >= max_attempts) {
+            if (range_size <= kMaxFallbackPoolSize) {
+                sample_by_partial_fisher_yates(rng,
+                                               count,
+                                               min_inclusive,
+                                               max_exclusive,
+                                               excluded,
+                                               excluded_set,
+                                               sampled);
+                return sampled;
+            }
+            excluded.resize(initial_excluded_size);
+            throw std::runtime_error(
+                "Random::sample_exclusive_indices failed to find distinct "
+                "indices after excessive rejections.");
+        }
+
+        const std::size_t candidate =
+            rng.uniform_int<std::size_t>(min_inclusive, max_exclusive - 1);
+        const bool already_used = use_hash
+            ? (excluded_set.find(candidate) != excluded_set.end())
+            : (std::find(excluded.begin(), excluded.end(), candidate) != excluded.end());
+        if (!already_used) {
+            sampled.push_back(candidate);
+            excluded.push_back(candidate);
+            if (use_hash) {
+                excluded_set.insert(candidate);
+            }
+        }
+    }
+
+    return sampled;
+}
+
+}
 
 Random::Random() :
     seed_(0),
@@ -112,7 +266,7 @@ Random::Random(const Random& rhs) :
 Random::~Random() = default;
 
 void Random::setup(const Configuration& config,
-                   const PrototypeManager& /*pm*/)
+                   const PrototypeManager&)
 {
     auto seed_config = config.get_config("seed");
     if (seed_config.is_null()) {
@@ -164,55 +318,30 @@ Random::SeedType Random::auto_seed()
 
 Random::SeedType Random::generate_seed()
 {
-    // Monotonic atomic counter ensures distinct inputs even when called
-    // multiple times within the same clock tick or across threads.
-    static std::atomic<std::uint64_t> counter{0};
-
-    // Combine two 32-bit OS entropy draws into a 64-bit value, falling back to
-    // a fixed non-zero constant (golden ratio) if std::random_device fails.
-    std::uint64_t entropy = 0;
-    try {
-        std::random_device rd;
-        entropy = (static_cast<std::uint64_t>(rd()) << 32) ^
-                  static_cast<std::uint64_t>(rd());
-    }
-    catch (...) {
-        entropy = 0x9e3779b97f4a7c15ULL;
-    }
-
-    // Mix high-resolution monotonic clock, wall-clock time, sequence counter,
-    // and thread ID so rapid or concurrent calls do not collide even if
-    // std::random_device is low-entropy on a given platform.
+    // Mix clocks, atomic counter, and thread ID because std::random_device may be deterministic or throw on some platforms.
+    static std::atomic<std::uint64_t> sequence_counter{0};
+    const std::uint64_t os_entropy = read_os_entropy_or_fallback();
     const auto steady_ticks = static_cast<std::uint64_t>(
         std::chrono::steady_clock::now().time_since_epoch().count());
     const auto system_ticks = static_cast<std::uint64_t>(
         std::chrono::system_clock::now().time_since_epoch().count());
-    const auto seq = counter.fetch_add(1, std::memory_order_relaxed) + 1ULL;
-    const auto tid = static_cast<std::uint64_t>(
+    const auto sequence =
+        sequence_counter.fetch_add(1, std::memory_order_relaxed) + 1ULL;
+    const auto thread_hash = static_cast<std::uint64_t>(
         std::hash<std::thread::id>{}(std::this_thread::get_id()));
 
-    // Three rounds of SplitMix64 diffuse all entropy sources without simple
-    // XOR cancellation, then fold 64 bits down to 32 bits.
-    std::uint64_t mixed = splitmix64(entropy ^ steady_ticks);
-    mixed = splitmix64(mixed ^ system_ticks ^ (seq * 0x9e3779b97f4a7c15ULL));
-    mixed = splitmix64(mixed ^ tid);
-    return static_cast<SeedType>(mixed ^ (mixed >> 32));
+    return mix_entropy_sources(
+        os_entropy, steady_ticks, system_ticks, sequence, thread_hash);
 }
 
 Random::SeedType Random::derive_seed(SeedType master_seed,
                                      std::size_t stream_index) noexcept
 {
-    // Bijective 32-bit mixing (golden ratio stride + lowbias32 finalizer)
-    // guarantees distinct seeds across all stream indices for a fixed master seed.
-    std::uint32_t h = static_cast<std::uint32_t>(
+    const auto strided = static_cast<std::uint32_t>(
         static_cast<std::uint64_t>(master_seed) +
-        (static_cast<std::uint64_t>(stream_index) + 1ULL) * 0x9e3779b9ULL);
-    h ^= h >> 16;
-    h *= 0x7feb352dU;
-    h ^= h >> 15;
-    h *= 0x846ca68bU;
-    h ^= h >> 16;
-    return h;
+        (static_cast<std::uint64_t>(stream_index) + 1ULL) *
+            static_cast<std::uint64_t>(kGoldenRatio32));
+    return apply_lowbias32_finalizer(strided);
 }
 
 std::shared_ptr<Random> Random::spawn(SeedType new_seed) const
@@ -278,84 +407,21 @@ std::vector<std::size_t> Random::sample_exclusive_indices(
             "Requested number of exclusive random indices exceeds available range.");
     }
 
-    auto ensure_excluded_set = [&]() -> std::unordered_set<std::size_t>& {
-        if (excluded_set.empty() && !excluded.empty()) {
-            excluded_set = collect_in_range(excluded, min_inclusive, max_exclusive);
-        }
-        return excluded_set;
-    };
-
-    auto finish_with_fisher_yates = [&](std::vector<std::size_t>& out) {
-        const auto& used = ensure_excluded_set();
-        std::vector<std::size_t> pool;
-        pool.reserve(range_size - used.size());
-        for (std::size_t val = min_inclusive; val < max_exclusive; ++val) {
-            if (used.find(val) == used.end()) {
-                pool.push_back(val);
-            }
-        }
-        const std::size_t remaining = count - out.size();
-        for (std::size_t i = 0; i < remaining; ++i) {
-            const std::size_t j = uniform_int<std::size_t>(i, pool.size() - 1);
-            std::swap(pool[i], pool[j]);
-            out.push_back(pool[i]);
-            excluded.push_back(pool[i]);
-        }
-    };
-
-    std::vector<std::size_t> result;
-    result.reserve(count);
-
-    // High fill ratio (>= 50%): sample directly via partial Fisher-Yates.
-    if (count + used_in_range >= range_size / 2 + (range_size % 2)) {
-        finish_with_fisher_yates(result);
-        return result;
+    if (should_use_fisher_yates(count, used_in_range, range_size)) {
+        std::vector<std::size_t> sampled;
+        sampled.reserve(count);
+        sample_by_partial_fisher_yates(*this,
+                                       count,
+                                       min_inclusive,
+                                       max_exclusive,
+                                       excluded,
+                                       excluded_set,
+                                       sampled);
+        return sampled;
     }
 
-    // Low fill ratio: rejection sampling with bounded retries fallback
-    // (prevents unbounded retries on repeated collisions while expecting
-    // a standard-conforming URBG for underlying <random> distributions).
-    const bool use_hash =
-        !excluded_set.empty() || (excluded.size() + count > kSmallExcludedThreshold);
-    if (use_hash) {
-        ensure_excluded_set();
-    }
-
-    constexpr std::size_t kMaxRejectionsPerDraw = 64;
-    const std::size_t max_attempts =
-        (count > std::numeric_limits<std::size_t>::max() / kMaxRejectionsPerDraw)
-            ? std::numeric_limits<std::size_t>::max()
-            : count * kMaxRejectionsPerDraw;
-    const std::size_t initial_excluded_size = excluded.size();
-
-    for (std::size_t attempts = 0; result.size() < count; ++attempts) {
-        if (attempts >= max_attempts) {
-            constexpr std::size_t kMaxFallbackPoolSize = 1000000;
-            if (range_size <= kMaxFallbackPoolSize) {
-                finish_with_fisher_yates(result);
-                return result;
-            }
-            excluded.resize(initial_excluded_size);
-            throw std::runtime_error(
-                "Random::sample_exclusive_indices failed to find distinct "
-                "indices after excessive rejections.");
-        }
-
-        const std::size_t candidate =
-            uniform_int<std::size_t>(min_inclusive, max_exclusive - 1);
-        const bool already_used = use_hash
-            ? (excluded_set.find(candidate) != excluded_set.end())
-            : (std::find(excluded.begin(), excluded.end(), candidate) != excluded.end());
-        if (!already_used) {
-            result.push_back(candidate);
-            excluded.push_back(candidate);
-            if (use_hash) {
-                excluded_set.insert(candidate);
-            }
-        }
-    }
-
-    return result;
+    return sample_by_bounded_rejection(
+        *this, count, min_inclusive, max_exclusive, excluded, excluded_set);
 }
 
 std::vector<std::size_t> Random::sample_exclusive_indices(
@@ -367,4 +433,4 @@ std::vector<std::size_t> Random::sample_exclusive_indices(
     return sample_exclusive_indices(count, min_inclusive, max_exclusive, excluded);
 }
 
-} // namespace adef
+}
