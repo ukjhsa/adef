@@ -10,48 +10,30 @@ class BaseFunction;
 class Repository;
 
 /**
-@brief SadeCrControlMechanism adjusts the object according to
-the procedure of the Cr value in the SaDE algorithm.
+@brief SaDE Cr control mechanism that routes select() and ControlUpdates to the @c "mean" sub-function.
 
-The difference between this and ControlMechanism:
-- select(): the function to record is inside function "mean".
-- resolve_update_target(): routes both pre-reproduction and post-selection
-  ControlUpdates to the sub-function "mean".
-
-@par Requirement
-Take out parameters from Parameters:
-- type @c std::size_t and name "target_index" in
+@par Parameters requirement
+Reads @c "target_index" (@c std::size_t) from Repository::parameters() in
 generate(), select(), prepare(), and prepare_individual().
-.
-
-@par The configuration
-SadeCrControlMechanism has no extra configurations.@n
-See setup() for the details.
 */
 class SadeCrControlMechanism : public ControlMechanism<double>
 {
 public:
 
     using T = double;
-/// The type of the object.
     using Object = typename ControlMechanism<T>::Object;
-/// @copydoc ControlMechanism::Config
     using Config = ControlMechanism<double>::Config;
 
     SadeCrControlMechanism() = default;
-/**
-@brief Construct a SadeCrControlMechanism directly from a ControlMechanism<double>::Config.
-@exception std::invalid_argument if any required component or update entry is
-           null, @c repair_policy is incompatible with @c range, or a constant
-           initial value lies outside @c range.
-*/
+
+    /**
+    @exception std::invalid_argument if any required component or update entry is
+               null, @c repair_policy is incompatible with @c range, or a constant
+               initial value lies outside @c range.
+    */
     explicit SadeCrControlMechanism(Config config);
     SadeCrControlMechanism(const SadeCrControlMechanism& rhs) = default;
 
-/**
-@brief Clone the current class.
-@sa clone_impl()
-*/
     std::shared_ptr<SadeCrControlMechanism> clone() const
     {
         return std::dynamic_pointer_cast<SadeCrControlMechanism>(clone_impl());
@@ -74,4 +56,4 @@ private:
 
 }
 
-#endif // SADE_CR_CONTROL_MECHANISM_H
+#endif

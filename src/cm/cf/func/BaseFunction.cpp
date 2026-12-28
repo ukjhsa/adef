@@ -9,74 +9,84 @@
 
 namespace adef {
 
-BaseFunction::BaseFunction() : name_("root"), functions_()
+namespace {
+
+constexpr const char* kDefaultFunctionName = "root";
+
+template<typename Children, typename Action>
+void for_each_non_null_child(Children& children, Action&& action)
+{
+    for (auto& child : children) {
+        if (child) {
+            action(*child);
+        }
+    }
+}
+
+void ensure_no_nested_learning_period(const BaseFunction::BaseFunctionPtrList& children)
+{
+    for (const auto& child : children) {
+        if (child && child->contains_learning_period_in_consolidate_chain()) {
+            throw std::invalid_argument(
+                "Invalid BaseFunction configuration: generation-window mode cannot "
+                "propagate through a nested LearningPeriodFunction.");
+        }
+    }
+}
+
+}
+
+BaseFunction::BaseFunction() : name_(kDefaultFunctionName), functions_()
 {
 }
 
-BaseFunction::BaseFunction(const BaseFunction & rhs) : Prototype(rhs), name_(rhs.name_)
+BaseFunction::BaseFunction(const BaseFunction& rhs) : Prototype(rhs), name_(rhs.name_)
 {
     functions_.reserve(rhs.functions_.size());
-    for (auto&& func : rhs.functions_) {
-        if (func) { functions_.push_back(func->clone()); }
-        else { functions_.push_back(nullptr); }
+    for (const auto& child : rhs.functions_) {
+        functions_.push_back(child ? child->clone() : nullptr);
     }
 }
 
 void BaseFunction::init(std::shared_ptr<Repository> repos)
 {
     random_ = repos->random();
-    for (auto& func : functions_) {
-        if (func) {
-            func->init(repos);
-        }
-    }
+    for_each_non_null_child(functions_, [&repos](BaseFunction& child) {
+        child.init(repos);
+    });
 }
 
 void BaseFunction::prepare()
 {
-    for (auto& func : functions_) {
-        if (func) {
-            func->prepare();
-        }
-    }
+    for_each_non_null_child(functions_, [](BaseFunction& child) {
+        child.prepare();
+    });
 }
 
 void BaseFunction::consolidate()
 {
-    for (auto& func : functions_) {
-        if (func) {
-            func->consolidate();
-        }
-    }
+    for_each_non_null_child(functions_, [](BaseFunction& child) {
+        child.consolidate();
+    });
 }
 
 void BaseFunction::for_each_controlled_function(
     const std::function<void(BaseFunctionPtr)>& func) const
 {
-    for (const auto& child : functions_) {
-        if (child) {
-            child->for_each_controlled_function(func);
-        }
-    }
+    for_each_non_null_child(functions_, [&func](const BaseFunction& child) {
+        child.for_each_controlled_function(func);
+    });
 }
 
 void BaseFunction::set_generation_window_mode(bool enabled)
 {
     validate_generation_window_mode(enabled, memory_retention(), "BaseFunction");
     if (enabled) {
-        for (const auto& child : functions_) {
-            if (child && child->contains_learning_period_in_consolidate_chain()) {
-                throw std::invalid_argument(
-                    "Invalid BaseFunction configuration: generation-window mode cannot "
-                    "propagate through a nested LearningPeriodFunction.");
-            }
-        }
+        ensure_no_nested_learning_period(functions_);
     }
-    for (auto& child : functions_) {
-        if (child) {
-            child->set_generation_window_mode(enabled);
-        }
-    }
+    for_each_non_null_child(functions_, [enabled](BaseFunction& child) {
+        child.set_generation_window_mode(enabled);
+    });
 }
 
 MemoryRetention BaseFunction::memory_retention() const noexcept
@@ -91,29 +101,23 @@ MemoryRetention BaseFunction::memory_retention() const noexcept
 
 void BaseFunction::reset_generation_window()
 {
-    for (auto& child : functions_) {
-        if (child) {
-            child->reset_generation_window();
-        }
-    }
+    for_each_non_null_child(functions_, [](BaseFunction& child) {
+        child.reset_generation_window();
+    });
 }
 
 void BaseFunction::set_active_generation(int generation)
 {
-    for (auto& child : functions_) {
-        if (child) {
-            child->set_active_generation(generation);
-        }
-    }
+    for_each_non_null_child(functions_, [generation](BaseFunction& child) {
+        child.set_active_generation(generation);
+    });
 }
 
 void BaseFunction::evict_before_generation(int min_generation)
 {
-    for (auto& child : functions_) {
-        if (child) {
-            child->evict_before_generation(min_generation);
-        }
-    }
+    for_each_non_null_child(functions_, [min_generation](BaseFunction& child) {
+        child.evict_before_generation(min_generation);
+    });
 }
 
 bool BaseFunction::contains_learning_period_in_consolidate_chain() const noexcept
@@ -141,23 +145,23 @@ void BaseFunction::replace_named_child(const std::string& key, BaseFunctionPtr c
         return;
     }
 
-    bool replaced = false;
-    for (auto it = functions_.begin(); it != functions_.end(); ) {
-        if (*it && (*it)->function_name() == key) {
-            if (!replaced) {
-                *it = child;
-                replaced = true;
-                ++it;
+    bool has_replaced = false;
+    for (auto child_it = functions_.begin(); child_it != functions_.end(); ) {
+        if (*child_it && (*child_it)->function_name() == key) {
+            if (!has_replaced) {
+                *child_it = child;
+                has_replaced = true;
+                ++child_it;
             }
             else {
-                it = functions_.erase(it);
+                child_it = functions_.erase(child_it);
             }
         }
         else {
-            ++it;
+            ++child_it;
         }
     }
-    if (!replaced) {
+    if (!has_replaced) {
         functions_.push_back(std::move(child));
     }
 }
@@ -168,27 +172,21 @@ void BaseFunction::erase_named_child(const std::string& key)
         std::remove_if(
             functions_.begin(),
             functions_.end(),
-            [&key](const BaseFunctionPtr& target) {
-                return target && target->function_name() == key;
+            [&key](const BaseFunctionPtr& child) {
+                return child && child->function_name() == key;
             }),
         functions_.end());
 }
 
-BaseFunction::BaseFunctionPtr BaseFunction::get_function(const std::string & name) const
+BaseFunction::BaseFunctionPtr BaseFunction::get_function(const std::string& name) const
 {
-    auto it = std::find_if(
+    const auto child_it = std::find_if(
         functions_.begin(),
         functions_.end(),
-        [&](const BaseFunctionPtr& target) {
-        if (target && target->function_name() == name) { return true; }
-        else { return false; }
-    });
-    if (it != functions_.end()) {
-        return *it;
-    }
-    else {
-        return nullptr;
-    }
+        [&name](const BaseFunctionPtr& child) {
+            return child && child->function_name() == name;
+        });
+    return child_it != functions_.end() ? *child_it : nullptr;
 }
 
 BaseFunction::BaseFunctionPtrList BaseFunction::get_all_functions() const

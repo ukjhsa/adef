@@ -9,10 +9,17 @@
 
 namespace adef {
 
+namespace {
+
+constexpr Problem::Object kNoiseLowerBound = 0.0;
+constexpr Problem::Object kNoiseUpperBound = 1.0;
+
+}
+
 QuarticFunctionWithNoise::QuarticFunctionWithNoise() :
     Problem("Quartic Function with Noise")
 {
-    configure(30);
+    configure(kDefaultDimension);
 }
 
 QuarticFunctionWithNoise::QuarticFunctionWithNoise(unsigned int dim) :
@@ -26,42 +33,42 @@ void QuarticFunctionWithNoise::set_dimension_of_decision_space(unsigned int dim)
     configure(dim);
 }
 
-void QuarticFunctionWithNoise::configure(unsigned int dim)
+void QuarticFunctionWithNoise::configure(unsigned int dimension)
 {
-    if (dim == 0) {
+    if (dimension == 0) {
         throw std::invalid_argument(
             "QuarticFunctionWithNoise dimension_of_decision_space must be greater than 0.");
     }
-    set_decision_space(dim, -1.28, 1.28);
+    set_decision_space(dimension, kLowerBound, kUpperBound);
     set_problem_kind(MIN);
-    dimension_of_objective_space_ = 1;
-    set_optimal_solution(0.0);
+    dimension_of_objective_space_ = kObjectiveDimension;
+    set_optimal_solution(kOptimalSolution);
 }
 
 void QuarticFunctionWithNoise::setup(const Configuration& config, const PrototypeManager& pm)
 {
     (void)pm;
 
-    auto dim_ds_config = config.get_config("dimension_of_decision_space");
-    const unsigned int parsed_dim = dim_ds_config.is_null() ?
-        30 : dim_ds_config.get_uint_value();
+    const auto dimension_config = config.get_config("dimension_of_decision_space");
+    const unsigned int dimension = dimension_config.is_null()
+                                       ? kDefaultDimension
+                                       : dimension_config.get_uint_value();
 
-    configure(parsed_dim);
+    configure(dimension);
 }
 
 void QuarticFunctionWithNoise::evaluation_function(std::shared_ptr<Individual> individual) const
 {
-    Object sum = 0.0;
-    for (unsigned int idx = 0; idx < dimension_of_decision_space_; ++idx) {
-
-        Object temp = individual->variables(idx);
-        sum += (idx + 1.0) * temp * temp * temp * temp;
+    Object objective = 0.0;
+    for (unsigned int dimension = 0; dimension < dimension_of_decision_space_; ++dimension) {
+        const Object variable = individual->variables(dimension);
+        objective += (dimension + 1.0) * variable * variable * variable * variable;
     }
-    std::uniform_real_distribution<> uniform(0.0, 1.0);
-    sum += random_->generate(uniform);
+    std::uniform_real_distribution<> noise_distribution(kNoiseLowerBound, kNoiseUpperBound);
+    objective += random_->generate(noise_distribution);
 
-    individual->objectives() = sum;
-    individual->set_fitness_value(sum);
+    individual->objectives() = objective;
+    individual->set_fitness_value(objective);
 }
 
 }

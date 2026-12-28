@@ -5,12 +5,21 @@
 
 namespace adef {
 
+namespace {
+
+void validate_problem_kind(Problem::ProblemKind kind)
+{
+    (void)Problem::worst_fitness(kind);
+}
+
+}
+
 void ScoringFunction::init(std::shared_ptr<Repository> repos)
 {
     const auto kind = (repos && repos->problem())
                           ? repos->problem()->problem_type()
                           : Problem::MIN;
-    (void)Problem::worst_fitness(kind);
+    validate_problem_kind(kind);
     problem_kind_ = kind;
 }
 

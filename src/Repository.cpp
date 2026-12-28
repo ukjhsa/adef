@@ -26,6 +26,45 @@
 
 namespace adef {
 
+namespace {
+
+constexpr const char* kDefaultAlgorithmName = "algorithm";
+
+template<typename ExceptionType, typename Ptr>
+void require_non_null(const Ptr& component, const char* message)
+{
+    if (!component) {
+        throw ExceptionType(message);
+    }
+}
+
+template<typename Component>
+std::shared_ptr<Component> make_required_component(
+    const char* key,
+    const Configuration& config,
+    const PrototypeManager& pm,
+    const char* error_message)
+{
+    auto component = make_and_setup_type<Component>(key, config, pm);
+    require_non_null<std::invalid_argument>(component, error_message);
+    return component;
+}
+
+template<typename Component>
+std::shared_ptr<Component> resolve_or_make_default(
+    std::shared_ptr<Component> component)
+{
+    return component ? std::move(component) : std::make_shared<Component>();
+}
+
+template<typename Ptr>
+Ptr clone_if_present(const Ptr& component)
+{
+    return component ? component->clone() : nullptr;
+}
+
+}
+
 Repository::ReadOnlyPopulationScope::ReadOnlyPopulationScope(Repository* repos) noexcept :
     owner_(repos != nullptr ? repos->weak_from_this().lock() : nullptr),
     repos_(repos)
@@ -61,62 +100,39 @@ Repository::ReadOnlyPopulationScope::~ReadOnlyPopulationScope() noexcept
 }
 
 Repository::Repository() :
-    algorithm_name_("algorithm"),
+    algorithm_name_(kDefaultAlgorithmName),
     read_only_population_scope_depth_(0),
     population_fitness_summary_(std::nullopt)
 {
 }
 
 Repository::Repository(Config config) :
-    algorithm_name_("algorithm"),
+    algorithm_name_(kDefaultAlgorithmName),
     read_only_population_scope_depth_(0),
     population_fitness_summary_(std::nullopt)
 {
-    if (!config.evolution) {
-        throw std::invalid_argument(
-            "Repository requires a non-null Evolution.");
-    }
-    if (!config.problem) {
-        throw std::invalid_argument(
-            "Repository requires a non-null Problem.");
-    }
-    if (!config.population) {
-        throw std::invalid_argument(
-            "Repository requires a non-null Population.");
-    }
-    if (!config.reproduction) {
-        throw std::invalid_argument(
-            "Repository requires a non-null Reproduction.");
-    }
-    if (!config.environmental_selection) {
-        throw std::invalid_argument(
-            "Repository requires a non-null EnvironmentalSelection.");
-    }
-    if (!config.mutation) {
-        throw std::invalid_argument(
-            "Repository requires a non-null Mutation.");
-    }
-    if (!config.crossover) {
-        throw std::invalid_argument(
-            "Repository requires a non-null Crossover.");
-    }
-    if (!config.repair) {
-        throw std::invalid_argument(
-            "Repository requires a non-null Repair.");
-    }
+    require_non_null<std::invalid_argument>(
+        config.evolution, "Repository requires a non-null Evolution.");
+    require_non_null<std::invalid_argument>(
+        config.problem, "Repository requires a non-null Problem.");
+    require_non_null<std::invalid_argument>(
+        config.population, "Repository requires a non-null Population.");
+    require_non_null<std::invalid_argument>(
+        config.reproduction, "Repository requires a non-null Reproduction.");
+    require_non_null<std::invalid_argument>(
+        config.environmental_selection,
+        "Repository requires a non-null EnvironmentalSelection.");
+    require_non_null<std::invalid_argument>(
+        config.mutation, "Repository requires a non-null Mutation.");
+    require_non_null<std::invalid_argument>(
+        config.crossover, "Repository requires a non-null Crossover.");
+    require_non_null<std::invalid_argument>(
+        config.repair, "Repository requires a non-null Repair.");
 
-    auto resolved_statistics = config.statistics
-        ? std::move(config.statistics)
-        : std::make_shared<Statistics>();
-    auto resolved_parameters = config.parameters
-        ? std::move(config.parameters)
-        : std::make_shared<Parameters>();
-    auto resolved_initializer = config.initializer
-        ? std::move(config.initializer)
-        : std::make_shared<Initializer>();
-    auto resolved_evaluator = config.evaluator
-        ? std::move(config.evaluator)
-        : std::make_shared<Evaluator>();
+    auto resolved_statistics = resolve_or_make_default(std::move(config.statistics));
+    auto resolved_parameters = resolve_or_make_default(std::move(config.parameters));
+    auto resolved_initializer = resolve_or_make_default(std::move(config.initializer));
+    auto resolved_evaluator = resolve_or_make_default(std::move(config.evaluator));
 
     algorithm_name_ = std::move(config.algorithm_name);
     evolution_ = std::move(config.evolution);
@@ -133,103 +149,64 @@ Repository::Repository(Config config) :
     repair_ = std::move(config.repair);
 }
 
-Repository::Repository(const Repository& rhs) : Prototype(rhs),
-    enable_shared_from_this(rhs), algorithm_name_(rhs.algorithm_name_),
+Repository::Repository(const Repository& rhs) :
+    Prototype(rhs),
+    enable_shared_from_this(rhs),
+    algorithm_name_(rhs.algorithm_name_),
     read_only_population_scope_depth_(0),
     population_fitness_summary_(std::nullopt)
 {
-    if (rhs.random_) { random_ = rhs.random_->clone(); }
-    if (rhs.evolution_) { evolution_ = rhs.evolution_->clone(); }
-    if (rhs.problem_) { problem_ = rhs.problem_->clone(); }
-    if (rhs.statistics_) { statistics_ = rhs.statistics_->clone(); }
-    if (rhs.parameters_) { parameters_ = rhs.parameters_->clone(); }
+    random_ = clone_if_present(rhs.random_);
+    evolution_ = clone_if_present(rhs.evolution_);
+    problem_ = clone_if_present(rhs.problem_);
+    statistics_ = clone_if_present(rhs.statistics_);
+    parameters_ = clone_if_present(rhs.parameters_);
 
-    if (rhs.initializer_) { initializer_ = rhs.initializer_->clone(); }
-    if (rhs.evaluator_) { evaluator_ = rhs.evaluator_->clone(); }
+    initializer_ = clone_if_present(rhs.initializer_);
+    evaluator_ = clone_if_present(rhs.evaluator_);
 
-    if (rhs.population_) { population_ = rhs.population_->clone(); }
-    if (rhs.offspring_) { offspring_ = rhs.offspring_->clone(); }
+    population_ = clone_if_present(rhs.population_);
+    offspring_ = clone_if_present(rhs.offspring_);
 
-    if (rhs.reproduction_) { reproduction_ = rhs.reproduction_->clone(); }
-    if (rhs.environmental_selection_) {
-            environmental_selection_ = rhs.environmental_selection_->clone();
-    }
-    if (rhs.mutation_) { mutation_ = rhs.mutation_->clone(); }
-    if (rhs.crossover_) { crossover_ = rhs.crossover_->clone(); }
-    if (rhs.repair_) { repair_ = rhs.repair_->clone(); }
+    reproduction_ = clone_if_present(rhs.reproduction_);
+    environmental_selection_ = clone_if_present(rhs.environmental_selection_);
+    mutation_ = clone_if_present(rhs.mutation_);
+    crossover_ = clone_if_present(rhs.crossover_);
+    repair_ = clone_if_present(rhs.repair_);
 }
 
 void Repository::setup(const Configuration& config, const PrototypeManager& pm)
 {
     auto new_algorithm_name = config.get_string_value("algorithm_name");
 
-    auto new_evolution = make_and_setup_type<Evolution>("Evolution", config, pm);
-    if (!new_evolution) {
-        throw std::invalid_argument(
-            "Repository requires a compatible Evolution.");
-    }
-    auto new_problem = make_and_setup_type<Problem>("Problem", config, pm);
-    if (!new_problem) {
-        throw std::invalid_argument(
-            "Repository requires a compatible Problem.");
-    }
-    auto new_statistics = make_and_setup_type<Statistics>("Statistics", config, pm);
-    if (!new_statistics) {
-        throw std::invalid_argument(
-            "Repository requires a compatible Statistics.");
-    }
-    auto new_parameters = make_and_setup_type<Parameters>("Parameters", config, pm);
-    if (!new_parameters) {
-        throw std::invalid_argument(
-            "Repository requires a compatible Parameters.");
-    }
+    auto new_evolution = make_required_component<Evolution>(
+        "Evolution", config, pm, "Repository requires a compatible Evolution.");
+    auto new_problem = make_required_component<Problem>(
+        "Problem", config, pm, "Repository requires a compatible Problem.");
+    auto new_statistics = make_required_component<Statistics>(
+        "Statistics", config, pm, "Repository requires a compatible Statistics.");
+    auto new_parameters = make_required_component<Parameters>(
+        "Parameters", config, pm, "Repository requires a compatible Parameters.");
 
-    auto new_initializer = make_and_setup_type<Initializer>("Initializer", config, pm);
-    if (!new_initializer) {
-        throw std::invalid_argument(
-            "Repository requires a compatible Initializer.");
-    }
-    auto new_evaluator = make_and_setup_type<Evaluator>("Evaluator", config, pm);
-    if (!new_evaluator) {
-        throw std::invalid_argument(
-            "Repository requires a compatible Evaluator.");
-    }
+    auto new_initializer = make_required_component<Initializer>(
+        "Initializer", config, pm, "Repository requires a compatible Initializer.");
+    auto new_evaluator = make_required_component<Evaluator>(
+        "Evaluator", config, pm, "Repository requires a compatible Evaluator.");
 
-    auto new_population = make_and_setup_type<Population>("Population", config, pm);
-    if (!new_population) {
-        throw std::invalid_argument(
-            "Repository requires a compatible Population.");
-    }
-    // offspring is created through population in init()
+    auto new_population = make_required_component<Population>(
+        "Population", config, pm, "Repository requires a compatible Population.");
 
-    auto new_reproduction = make_and_setup_type<Reproduction>(
-                                "Reproduction", config, pm);
-    if (!new_reproduction) {
-        throw std::invalid_argument(
-            "Repository requires a compatible Reproduction.");
-    }
-    auto new_environmental_selection =
-        make_and_setup_type<EnvironmentalSelection>(
-            "EnvironmentalSelection", config, pm);
-    if (!new_environmental_selection) {
-        throw std::invalid_argument(
-            "Repository requires a compatible EnvironmentalSelection.");
-    }
-    auto new_mutation = make_and_setup_type<Mutation>("Mutation", config, pm);
-    if (!new_mutation) {
-        throw std::invalid_argument(
-            "Repository requires a compatible Mutation.");
-    }
-    auto new_crossover = make_and_setup_type<Crossover>("Crossover", config, pm);
-    if (!new_crossover) {
-        throw std::invalid_argument(
-            "Repository requires a compatible Crossover.");
-    }
-    auto new_repair = make_and_setup_type<Repair>("Repair", config, pm);
-    if (!new_repair) {
-        throw std::invalid_argument(
-            "Repository requires a compatible Repair.");
-    }
+    auto new_reproduction = make_required_component<Reproduction>(
+        "Reproduction", config, pm, "Repository requires a compatible Reproduction.");
+    auto new_environmental_selection = make_required_component<EnvironmentalSelection>(
+        "EnvironmentalSelection", config, pm,
+        "Repository requires a compatible EnvironmentalSelection.");
+    auto new_mutation = make_required_component<Mutation>(
+        "Mutation", config, pm, "Repository requires a compatible Mutation.");
+    auto new_crossover = make_required_component<Crossover>(
+        "Crossover", config, pm, "Repository requires a compatible Crossover.");
+    auto new_repair = make_required_component<Repair>(
+        "Repair", config, pm, "Repository requires a compatible Repair.");
 
     algorithm_name_ = std::move(new_algorithm_name);
     evolution_ = std::move(new_evolution);
@@ -256,178 +233,141 @@ void Repository::set_algorithm_name(std::string algorithm_name)
 
 void Repository::set_evolution(std::shared_ptr<Evolution> evolution)
 {
-    if (!evolution) {
-        throw std::invalid_argument(
-            "Repository requires a non-null Evolution.");
-    }
+    require_non_null<std::invalid_argument>(
+        evolution, "Repository requires a non-null Evolution.");
     evolution_ = std::move(evolution);
 }
 
 void Repository::set_problem(std::shared_ptr<Problem> problem)
 {
-    if (!problem) {
-        throw std::invalid_argument(
-            "Repository requires a non-null Problem.");
-    }
+    require_non_null<std::invalid_argument>(
+        problem, "Repository requires a non-null Problem.");
     problem_ = std::move(problem);
 }
 
 void Repository::set_statistics(std::shared_ptr<Statistics> statistics)
 {
-    if (!statistics) {
-        throw std::invalid_argument(
-            "Repository requires a non-null Statistics.");
-    }
+    require_non_null<std::invalid_argument>(
+        statistics, "Repository requires a non-null Statistics.");
     statistics_ = std::move(statistics);
 }
 
 void Repository::set_parameters(std::shared_ptr<Parameters> parameters)
 {
-    if (!parameters) {
-        throw std::invalid_argument(
-            "Repository requires a non-null Parameters.");
-    }
+    require_non_null<std::invalid_argument>(
+        parameters, "Repository requires a non-null Parameters.");
     parameters_ = std::move(parameters);
 }
 
 void Repository::set_initializer(std::shared_ptr<Initializer> initializer)
 {
-    if (!initializer) {
-        throw std::invalid_argument(
-            "Repository requires a non-null Initializer.");
-    }
+    require_non_null<std::invalid_argument>(
+        initializer, "Repository requires a non-null Initializer.");
     initializer_ = std::move(initializer);
 }
 
 void Repository::set_evaluator(std::shared_ptr<Evaluator> evaluator)
 {
-    if (!evaluator) {
-        throw std::invalid_argument(
-            "Repository requires a non-null Evaluator.");
-    }
+    require_non_null<std::invalid_argument>(
+        evaluator, "Repository requires a non-null Evaluator.");
     evaluator_ = std::move(evaluator);
 }
 
 void Repository::set_population(std::shared_ptr<Population> population)
 {
-    if (!population) {
-        throw std::invalid_argument(
-            "Repository requires a non-null Population.");
-    }
+    require_non_null<std::invalid_argument>(
+        population, "Repository requires a non-null Population.");
     population_ = std::move(population);
     population_fitness_summary_.reset();
 }
 
 void Repository::set_reproduction(std::shared_ptr<Reproduction> reproduction)
 {
-    if (!reproduction) {
-        throw std::invalid_argument(
-            "Repository requires a non-null Reproduction.");
-    }
+    require_non_null<std::invalid_argument>(
+        reproduction, "Repository requires a non-null Reproduction.");
     reproduction_ = std::move(reproduction);
 }
 
 void Repository::set_environmental_selection(
     std::shared_ptr<EnvironmentalSelection> environmental_selection)
 {
-    if (!environmental_selection) {
-        throw std::invalid_argument(
-            "Repository requires a non-null EnvironmentalSelection.");
-    }
+    require_non_null<std::invalid_argument>(
+        environmental_selection,
+        "Repository requires a non-null EnvironmentalSelection.");
     environmental_selection_ = std::move(environmental_selection);
 }
 
 void Repository::set_mutation(std::shared_ptr<Mutation> mutation)
 {
-    if (!mutation) {
-        throw std::invalid_argument(
-            "Repository requires a non-null Mutation.");
-    }
+    require_non_null<std::invalid_argument>(
+        mutation, "Repository requires a non-null Mutation.");
     mutation_ = std::move(mutation);
 }
 
 void Repository::set_crossover(std::shared_ptr<Crossover> crossover)
 {
-    if (!crossover) {
-        throw std::invalid_argument(
-            "Repository requires a non-null Crossover.");
-    }
+    require_non_null<std::invalid_argument>(
+        crossover, "Repository requires a non-null Crossover.");
     crossover_ = std::move(crossover);
 }
 
 void Repository::set_repair(std::shared_ptr<Repair> repair)
 {
-    if (!repair) {
-        throw std::invalid_argument(
-            "Repository requires a non-null Repair.");
-    }
+    require_non_null<std::invalid_argument>(
+        repair, "Repository requires a non-null Repair.");
     repair_ = std::move(repair);
 }
 
 void Repository::init(std::shared_ptr<Random> random)
 {
-    if (!random) {
-        throw std::invalid_argument(
-            "Repository::init() requires a non-null Random.");
-    }
+    require_non_null<std::invalid_argument>(
+        random, "Repository::init() requires a non-null Random.");
+
     auto self = weak_from_this().lock();
-    if (!self) {
-        throw std::logic_error(
-            "Repository::init() requires Repository to be managed by std::shared_ptr.");
-    }
-    if (!evolution_) {
-        throw std::logic_error(
-            "Repository::init() requires a non-null Evolution.");
-    }
-    if (!problem_) {
-        throw std::logic_error(
-            "Repository::init() requires a non-null Problem.");
-    }
-    if (!statistics_) {
-        throw std::logic_error(
-            "Repository::init() requires a non-null Statistics.");
-    }
-    if (!parameters_) {
-        throw std::logic_error(
-            "Repository::init() requires a non-null Parameters.");
-    }
-    if (!initializer_) {
-        throw std::logic_error(
-            "Repository::init() requires a non-null Initializer.");
-    }
-    if (!evaluator_) {
-        throw std::logic_error(
-            "Repository::init() requires a non-null Evaluator.");
-    }
-    if (!population_) {
-        throw std::logic_error(
-            "Repository::init() requires a non-null Population.");
-    }
-    if (!reproduction_) {
-        throw std::logic_error(
-            "Repository::init() requires a non-null Reproduction.");
-    }
-    if (!environmental_selection_) {
-        throw std::logic_error(
-            "Repository::init() requires a non-null EnvironmentalSelection.");
-    }
-    if (!mutation_) {
-        throw std::logic_error(
-            "Repository::init() requires a non-null Mutation.");
-    }
-    if (!crossover_) {
-        throw std::logic_error(
-            "Repository::init() requires a non-null Crossover.");
-    }
-    if (!repair_) {
-        throw std::logic_error(
-            "Repository::init() requires a non-null Repair.");
-    }
+    require_non_null<std::logic_error>(
+        self,
+        "Repository::init() requires Repository to be managed by std::shared_ptr.");
+
+    validate_components_for_init();
 
     population_fitness_summary_.reset();
     control_mechanisms_.clear();
     random_ = std::move(random);
 
+    initialize_components(self);
+}
+
+void Repository::validate_components_for_init() const
+{
+    require_non_null<std::logic_error>(
+        evolution_, "Repository::init() requires a non-null Evolution.");
+    require_non_null<std::logic_error>(
+        problem_, "Repository::init() requires a non-null Problem.");
+    require_non_null<std::logic_error>(
+        statistics_, "Repository::init() requires a non-null Statistics.");
+    require_non_null<std::logic_error>(
+        parameters_, "Repository::init() requires a non-null Parameters.");
+    require_non_null<std::logic_error>(
+        initializer_, "Repository::init() requires a non-null Initializer.");
+    require_non_null<std::logic_error>(
+        evaluator_, "Repository::init() requires a non-null Evaluator.");
+    require_non_null<std::logic_error>(
+        population_, "Repository::init() requires a non-null Population.");
+    require_non_null<std::logic_error>(
+        reproduction_, "Repository::init() requires a non-null Reproduction.");
+    require_non_null<std::logic_error>(
+        environmental_selection_,
+        "Repository::init() requires a non-null EnvironmentalSelection.");
+    require_non_null<std::logic_error>(
+        mutation_, "Repository::init() requires a non-null Mutation.");
+    require_non_null<std::logic_error>(
+        crossover_, "Repository::init() requires a non-null Crossover.");
+    require_non_null<std::logic_error>(
+        repair_, "Repository::init() requires a non-null Repair.");
+}
+
+void Repository::initialize_components(const std::shared_ptr<Repository>& self)
+{
     evolution_->init(self);
     problem_->init(self);
     statistics_->init(self);
@@ -474,37 +414,38 @@ PopulationFitnessSummary Repository::population_fitness_summary() const
 
 PopulationFitnessSummary Repository::compute_population_fitness_summary() const
 {
-    if (!population_) {
-        throw std::logic_error("Repository population is null");
-    }
+    require_non_null<std::logic_error>(
+        population_, "Repository population is null");
 
     PopulationFitnessSummary summary;
-    const auto pop_size = population_->population_size();
-    summary.count = pop_size;
-    if (pop_size == 0) {
+    const auto population_size = population_->population_size();
+    summary.count = population_size;
+    if (population_size == 0) {
         return summary;
     }
 
-    const double first = population_->at(0)->fitness();
-    double sum = 0.0;
-    sum += first;
-    double min_val = first;
-    double max_val = first;
+    const double first_fitness = population_->at(0)->fitness();
+    double fitness_sum = 0.0;
+    fitness_sum += first_fitness;
+    double min_fitness = first_fitness;
+    double max_fitness = first_fitness;
 
-    for (std::size_t idx = 1; idx < pop_size; ++idx) {
-        const double current = population_->at(idx)->fitness();
-        sum += current;
-        if (min_val > current) {
-            min_val = current;
+    for (std::size_t individual_index = 1;
+         individual_index < population_size;
+         ++individual_index) {
+        const double current_fitness = population_->at(individual_index)->fitness();
+        fitness_sum += current_fitness;
+        if (min_fitness > current_fitness) {
+            min_fitness = current_fitness;
         }
-        if (max_val < current) {
-            max_val = current;
+        if (max_fitness < current_fitness) {
+            max_fitness = current_fitness;
         }
     }
 
-    summary.min = min_val;
-    summary.max = max_val;
-    summary.average = sum / static_cast<double>(pop_size);
+    summary.min = min_fitness;
+    summary.max = max_fitness;
+    summary.average = fitness_sum / static_cast<double>(population_size);
     return summary;
 }
 
@@ -524,15 +465,14 @@ void Repository::register_control_mechanism(
 void Repository::consolidate_control_mechanisms()
 {
     auto self = weak_from_this().lock();
-    if (!self) {
-        throw std::logic_error(
-            "Repository::consolidate_control_mechanisms() requires Repository "
-            "to be managed by std::shared_ptr.");
-    }
+    require_non_null<std::logic_error>(
+        self,
+        "Repository::consolidate_control_mechanisms() requires Repository "
+        "to be managed by std::shared_ptr.");
 
-    auto scope = enter_read_only_population_scope();
-    const auto mechanisms = control_mechanisms_;
-    for (const auto& mechanism : mechanisms) {
+    auto read_only_scope = enter_read_only_population_scope();
+    const auto registered_mechanisms = control_mechanisms_;
+    for (const auto& mechanism : registered_mechanisms) {
         if (mechanism) {
             mechanism->consolidate(self);
         }

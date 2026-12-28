@@ -8,18 +8,10 @@
 
 namespace adef {
 
-/**
-@brief JsonConfigurationBuilder creates the configuration data
-in JSON format.
-*/
 class JsonConfigurationBuilder : public ConfigurationBuilder
 {
 public:
 
-/**
-@brief Clone the current class.
-@sa clone_impl()
-*/
     std::shared_ptr<JsonConfigurationBuilder> clone() const
     {
         return std::dynamic_pointer_cast<JsonConfigurationBuilder>(clone_impl());
@@ -28,10 +20,6 @@ public:
     bool load_config(
          std::istream& is,
          std::shared_ptr<ConfigurationData> config_data) const override;
-
-/*
-    inspection
-*/
 
     bool is_object(
         std::shared_ptr<const ConfigurationData> config_data) const override;
@@ -50,25 +38,16 @@ public:
     bool is_number_floating_point(
         std::shared_ptr<const ConfigurationData> config_data) const override;
 
-/*
-    Object
-*/
     std::shared_ptr<ConfigurationData> get_config_data(
         const std::string& member_name,
         std::shared_ptr<const ConfigurationData> config_data) const override;
 
-/*
-    array
-*/
     unsigned int get_array_size(
         std::shared_ptr<const ConfigurationData> config_data) const override;
     std::shared_ptr<ConfigurationData> get_config_data(
         unsigned int index,
         std::shared_ptr<const ConfigurationData> config_data) const override;
 
-/*
-    value
-*/
     bool get_bool_value(
         std::shared_ptr<const ConfigurationData> config_data) const override;
     std::string get_string_value(
@@ -90,4 +69,4 @@ private:
 
 }
 
-#endif // JSON_CONFIGURATION_BUILDER_H
+#endif

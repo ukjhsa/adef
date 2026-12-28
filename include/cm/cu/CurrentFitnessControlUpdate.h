@@ -13,46 +13,19 @@ class BaseControlParameter;
 class BaseFunction;
 
 /**
-@brief CurrentFitnessControlUpdate updates internal states by
-the fitness value of current individual..
-
-@par Requirement
-Take out parameters from Parameters:
-- type @c std::size_t and name "target_index"
-.
-record parameters into Function:
-- name "current"
-.
-
-@par The configuration
-CurrentFitnessControlUpdate has no extra configurations.@n
-See setup() for the details.
+@brief Reads @c std::size_t @c "target_index" from Parameters and records that
+individual's fitness into the target BaseFunction under @c "current"
+(PreReproduction, Individual scope). No extra JSON config keys.
 */
 class CurrentFitnessControlUpdate : public ControlUpdate
 {
 public:
 
-/**
-@brief Clone the current class.
-@sa clone_impl()
-*/
     std::shared_ptr<CurrentFitnessControlUpdate> clone() const
     {
         return std::dynamic_pointer_cast<CurrentFitnessControlUpdate>(clone_impl());
     }
-/**
-@brief Set up the internal states.
 
-If @em SomeThing is the CurrentFitnessControlUpdate,@n
-its configuration should be
-- JSON configuration
-@code
-"SomeThing": {
-    "classname" : "CurrentFitnessControlUpdate"
-}
-@endcode
-.
-*/
     void setup(const Configuration& config, const PrototypeManager& pm) override;
 
     UpdatePhase update_phase() const override
@@ -79,4 +52,4 @@ private:
 
 }
 
-#endif // CURRENT_FITNESS_CONTROL_UPDATE_H
+#endif

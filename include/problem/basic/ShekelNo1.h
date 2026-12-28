@@ -3,7 +3,6 @@
 
 #include <memory>
 #include <string>
-#include <vector>
 #include <array>
 #include "Problem.h"
 #include "Configuration.h"
@@ -13,25 +12,15 @@
 namespace adef {
 
 /**
-@brief ShekelNo1 function.
+@brief Shekel No.1 minimization benchmark problem (1 objective, 5 terms).
 
-@par The configuration
-ShekelNo1 has no extra configurations.@n
-It has fixed configurations:
-- kind: min
-- dimension_of_decision_space: 4
-- lower_bound_of_decision_space: 0.0
-- upper_bound_of_decision_space: 10.0
-- dimension_of_objective_space: 1
-- optimal_solution: -10.1532
-.
-See setup() for the details.
+Fixed: dimension = 4, bounds = [0.0, 10.0], optimal_solution = -10.1532.
+No configurable JSON keys.
 */
 class ShekelNo1 : public Problem
 {
 public:
 
-/// @copydoc Problem::Object
     using Object = typename Problem::Object;
 
     ShekelNo1() : Problem("Shekel No.1")
@@ -40,26 +29,11 @@ public:
     }
     ShekelNo1(const ShekelNo1& rhs) = default;
 
-/**
-@brief Clone the current class.
-@sa clone_impl()
-*/
     std::shared_ptr<ShekelNo1> clone() const
     {
         return std::dynamic_pointer_cast<ShekelNo1>(clone_impl());
     }
-/**
-@brief Set up the internal states.
 
-ShekelNo1's configuration should be
-- JSON configuration
-@code
-"Problem": {
-    "classname" : "ShekelNo1"
-}
-@endcode
-.
-*/
     void setup(const Configuration& config, const PrototypeManager& pm) override
     {
         (void)config;
@@ -69,48 +43,57 @@ ShekelNo1's configuration should be
 
     void evaluation_function(std::shared_ptr<Individual> individual) const override
     {
-        const unsigned int row = 5, col = 4;
-        std::array< std::array<Object, col>, row>
-            a =
-            {{
-                {{4.0, 4.0, 4.0, 4.0}},
-                {{1.0, 1.0, 1.0, 1.0}},
-                {{8.0, 8.0, 8.0, 8.0}},
-                {{6.0, 6.0, 6.0, 6.0}},
-                {{3.0, 7.0, 3.0, 7.0}}
-            }};
-        std::array<Object, row> c = {{0.1, 0.2, 0.2, 0.4, 0.4}};
-
-        Object sum = 0.0;
-        for (unsigned int i = 0; i < row; ++i) {
-
-            // calculate vector: x - a_i
-            std::vector<Object> temp(dimension_of_decision_space_);
-            for (unsigned int idx = 0; idx < dimension_of_decision_space_; ++idx) {
-                temp[idx] = individual->variables(idx) - a[i][idx];
-            }
-            // calculate value: a inner dot b
-            Object temp_value = 0.0;
-            for (unsigned int idx = 0; idx < temp.size(); ++idx) {
-                temp_value += temp[idx] * temp[idx];
-            }
-
-            temp_value = temp_value + c[i];
-            sum += 1.0 / temp_value;
+        Object reciprocal_sum = 0.0;
+        for (unsigned int term = 0; term < kTermCount; ++term) {
+            const Object denominator =
+                squared_distance_to_shift(*individual, kShiftVectors[term]) +
+                kOffsetCoefficients[term];
+            reciprocal_sum += 1.0 / denominator;
         }
 
-        individual->objectives() = 0.0 - sum;
-        individual->set_fitness_value(0.0 - sum);
+        const Object objective = 0.0 - reciprocal_sum;
+        individual->objectives() = objective;
+        individual->set_fitness_value(objective);
     }
 
 private:
 
+    static constexpr unsigned int kTermCount = 5;
+    static constexpr unsigned int kDimension = 4;
+    static constexpr Object kLowerBound = 0.0;
+    static constexpr Object kUpperBound = 10.0;
+    static constexpr Object kOptimalSolution = -10.1532;
+    static constexpr unsigned int kObjectiveDimension = 1;
+
+    static constexpr std::array<std::array<Object, kDimension>, kTermCount> kShiftVectors = {{
+        {{4.0, 4.0, 4.0, 4.0}},
+        {{1.0, 1.0, 1.0, 1.0}},
+        {{8.0, 8.0, 8.0, 8.0}},
+        {{6.0, 6.0, 6.0, 6.0}},
+        {{3.0, 7.0, 3.0, 7.0}}
+    }};
+
+    static constexpr std::array<Object, kTermCount> kOffsetCoefficients = {{
+        0.1, 0.2, 0.2, 0.4, 0.4
+    }};
+
+    Object squared_distance_to_shift(const Individual& individual,
+                                     const std::array<Object, kDimension>& shift_row) const
+    {
+        Object squared_distance = 0.0;
+        for (unsigned int dimension = 0; dimension < dimension_of_decision_space_; ++dimension) {
+            const Object delta = individual.variables(dimension) - shift_row[dimension];
+            squared_distance += delta * delta;
+        }
+        return squared_distance;
+    }
+
     void configure_defaults()
     {
-        set_decision_space(4, 0.0, 10.0);
+        set_decision_space(kDimension, kLowerBound, kUpperBound);
         set_problem_kind(MIN);
-        dimension_of_objective_space_ = 1;
-        set_optimal_solution(-10.1532);
+        dimension_of_objective_space_ = kObjectiveDimension;
+        set_optimal_solution(kOptimalSolution);
     }
 
     std::shared_ptr<Prototype> clone_impl() const override

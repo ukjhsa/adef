@@ -22,12 +22,12 @@ SingleControlFunction::SingleControlFunction(const SingleControlFunction& rhs) :
 
 void SingleControlFunction::setup(const Configuration& config, const PrototypeManager& pm)
 {
-    auto parsed = make_and_setup_type<BaseFunction>("Function", config, pm);
-    if (!parsed) {
+    auto parsed_function = make_and_setup_type<BaseFunction>("Function", config, pm);
+    if (!parsed_function) {
         throw std::invalid_argument(
             "SingleControlFunction requires a compatible \"Function\".");
     }
-    function_ = std::move(parsed);
+    function_ = std::move(parsed_function);
 }
 
 void SingleControlFunction::set_function(std::shared_ptr<BaseFunction> function)

@@ -16,12 +16,11 @@ void PrototypeManager::register_type(const std::string& name,
 
 std::shared_ptr<Prototype> PrototypeManager::make_type(const std::string& name) const
 {
-    auto it = table_of_type_.find(name);
-    if (it != table_of_type_.end()) {
-        return it->second->clone();
+    const auto entry = table_of_type_.find(name);
+    if (entry != table_of_type_.end()) {
+        return entry->second->clone();
     }
     throw std::logic_error("PrototypeManager does not find the type: " + name);
-    return nullptr;
 }
 
 std::shared_ptr<Prototype> make_and_setup_type(const std::string& name,

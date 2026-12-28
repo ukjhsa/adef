@@ -17,6 +17,12 @@ namespace adef {
 
 namespace {
 
+struct SpaceConfig
+{
+    unsigned int dimension = 0;
+    std::vector<Problem::Boundary> boundaries;
+};
+
 void validate_problem_kind(Problem::ProblemKind kind)
 {
     if (kind != Problem::MIN && kind != Problem::MAX) {
@@ -62,7 +68,52 @@ void validate_optimal_solution(Problem::Object optimal)
     }
 }
 
-} // namespace
+Problem::ProblemKind parse_problem_kind(const Configuration& config)
+{
+    auto kind_config = config.get_config("kind");
+    if (kind_config.is_null()) {
+        return Problem::MIN;
+    }
+    if (!kind_config.is_string()) {
+        throw std::domain_error("The problem type error.");
+    }
+    const std::string kind = kind_config.get_string_value();
+    if (kind == "min") {
+        return Problem::MIN;
+    }
+    if (kind == "max") {
+        return Problem::MAX;
+    }
+    throw std::domain_error("The problem type error.");
+}
+
+SpaceConfig parse_space_config(const Configuration& config,
+                               const char* dimension_key,
+                               const char* lower_bound_key,
+                               const char* upper_bound_key,
+                               const char* space_name)
+{
+    auto dimension_config = config.get_config(dimension_key);
+    const unsigned int dimension =
+        dimension_config.is_null() ? 0 : dimension_config.get_uint_value();
+
+    auto lower_bound_config = config.get_config(lower_bound_key);
+    const auto lower_bound = lower_bound_config.is_null()
+        ? Problem::Object{0.0}
+        : lower_bound_config.get_value<Problem::Object>();
+
+    auto upper_bound_config = config.get_config(upper_bound_key);
+    const auto upper_bound = upper_bound_config.is_null()
+        ? Problem::Object{0.0}
+        : upper_bound_config.get_value<Problem::Object>();
+
+    validate_boundary(lower_bound, upper_bound, space_name);
+    return {dimension,
+            std::vector<Problem::Boundary>(
+                dimension, Problem::Boundary(lower_bound, upper_bound))};
+}
+
+}
 
 Problem::Problem(const std::string& name) :
     name_(name), problem_kind_(MIN),
@@ -72,62 +123,33 @@ Problem::Problem(const std::string& name) :
 {
 }
 
-void Problem::setup(const Configuration& config, const PrototypeManager& pm)
+void Problem::setup(const Configuration& config, const PrototypeManager&)
 {
-    (void)pm;
-
-    ProblemKind parsed_kind = MIN;
-    auto kind_config = config.get_config("kind");
-    if (!kind_config.is_null()) {
-        if (!kind_config.is_string()) {
-            throw std::domain_error("The problem type error.");
-        }
-        auto kind = kind_config.get_string_value();
-        if (kind == "min") { parsed_kind = MIN; }
-        else if (kind == "max") { parsed_kind = MAX; }
-        else { throw std::domain_error("The problem type error."); }
-    }
-
-    auto dim_ds_config = config.get_config("dimension_of_decision_space");
-    const unsigned int parsed_dim_ds = dim_ds_config.is_null() ?
-                                        0 : dim_ds_config.get_uint_value();
-
-    auto lb_ds_config = config.get_config("lower_bound_of_decision_space");
-    const auto lb_ds = lb_ds_config.is_null() ?
-                        Object{0.0} : lb_ds_config.get_value<Object>();
-
-    auto ub_ds_config = config.get_config("upper_bound_of_decision_space");
-    const auto ub_ds = ub_ds_config.is_null() ?
-                        Object{0.0} : ub_ds_config.get_value<Object>();
-    validate_boundary(lb_ds, ub_ds, "decision space");
-    std::vector<Boundary> parsed_boundaries_ds(parsed_dim_ds,
-                                               Boundary(lb_ds, ub_ds));
-
-    auto dim_os_config = config.get_config("dimension_of_objective_space");
-    const unsigned int parsed_dim_os = dim_os_config.is_null() ?
-                                            0 : dim_os_config.get_uint_value();
-
-    auto lb_os_config = config.get_config("lower_bound_of_objective_space");
-    const auto lb_os = lb_os_config.is_null() ?
-                        Object{0.0} : lb_os_config.get_value<Object>();
-
-    auto ub_os_config = config.get_config("upper_bound_of_objective_space");
-    const auto ub_os = ub_os_config.is_null() ?
-                        Object{0.0} : ub_os_config.get_value<Object>();
-    validate_boundary(lb_os, ub_os, "objective space");
-    std::vector<Boundary> parsed_boundaries_os(parsed_dim_os,
-                                               Boundary(lb_os, ub_os));
+    const ProblemKind parsed_kind = parse_problem_kind(config);
+    SpaceConfig decision_space = parse_space_config(
+        config,
+        "dimension_of_decision_space",
+        "lower_bound_of_decision_space",
+        "upper_bound_of_decision_space",
+        "decision space");
+    SpaceConfig objective_space = parse_space_config(
+        config,
+        "dimension_of_objective_space",
+        "lower_bound_of_objective_space",
+        "upper_bound_of_objective_space",
+        "objective space");
 
     auto optimal_config = config.get_config("optimal_solution");
-    const auto parsed_optimal = optimal_config.is_null() ?
-                                Object{0.0} : optimal_config.get_value<Object>();
+    const auto parsed_optimal = optimal_config.is_null()
+        ? Object{0.0}
+        : optimal_config.get_value<Object>();
     validate_optimal_solution(parsed_optimal);
 
     problem_kind_ = parsed_kind;
-    dimension_of_decision_space_ = parsed_dim_ds;
-    boundaries_of_decision_space_ = std::move(parsed_boundaries_ds);
-    dimension_of_objective_space_ = parsed_dim_os;
-    boundaries_of_objective_space_ = std::move(parsed_boundaries_os);
+    dimension_of_decision_space_ = decision_space.dimension;
+    boundaries_of_decision_space_ = std::move(decision_space.boundaries);
+    dimension_of_objective_space_ = objective_space.dimension;
+    boundaries_of_objective_space_ = std::move(objective_space.boundaries);
     optimal_solution_ = parsed_optimal;
 }
 

@@ -10,40 +10,21 @@ namespace adef {
 class Prototype;
 class Configuration;
 
-/**
-@brief PrototypeManager implements the simple mechanism of C++ reflection.
-
-PrototypeManager manages name-pointer pairs to create a class
-pointer from the registered name.
-
-@sa Prototype
-*/
+/// Registry mapping class names to Prototype instances for factory instantiation.
 class PrototypeManager
 {
 public:
 
-/**
-@brief Register a class by the name.
-
-@param name The class name to register.
-@param type The class pointer to register.
-*/
+    /// Register a clone of @p type under @p name.
     void register_type(const std::string& name,
                        std::shared_ptr<Prototype> type);
 
-/**
-@brief Create a class pointer according to the registered name.
-
-@param name The registered name of class.
-@return A pointer to specific class.
-*/
+    /// Instantiate a clone of the prototype registered under @p name.
+    /// @exception std::logic_error if @p name is not registered.
     std::shared_ptr<Prototype> make_type(const std::string& name) const;
 
-/**
-@brief Create a class pointer according to the registered name.
-@tparam T The type to convert.
-@sa make_type(name)
-*/
+    /// Instantiate a clone registered under @p name cast to @p T (returns nullptr on type mismatch).
+    /// @exception std::logic_error if @p name is not registered.
     template<typename T>
     std::shared_ptr<T> make_type(const std::string& name) const
     {
@@ -52,31 +33,15 @@ public:
 
 private:
 
-/**
-@brief The class name-pointer pairs.
-*/
     std::map<std::string, std::shared_ptr<Prototype>> table_of_type_;
 
 };
 
-/**
-@brief Create and set up a class by specifying the name
-from the configuration and manager.
-
-@param name The name of object.
-@param config The Configuration which contains the name and data to set up the class.
-@param pm The PrototypeManager to make the class.
-*/
+/// Instantiate and configure the prototype defined at @p config[@p name] using its `"classname"` field.
 std::shared_ptr<Prototype> make_and_setup_type(const std::string& name,
                                                const Configuration& config,
                                                const PrototypeManager& pm);
 
-/**
-@brief Create and set up a class by specifying the name
-from the configuration and manager.
-
-@sa make_and_setup_type(class_name, config, pm)
-*/
 template<typename T>
 std::shared_ptr<T> make_and_setup_type(const std::string& name,
                                        const Configuration& config,
@@ -87,22 +52,10 @@ std::shared_ptr<T> make_and_setup_type(const std::string& name,
                                                             pm));
 }
 
-/**
-@brief Create and set up a class without specifying the name
-from the configuration and manager.
-
-@param config The Configuration which contains data to set up the class.
-@param pm The PrototypeManager to make the class.
-*/
+/// Instantiate and configure the prototype defined by @p config using its `"classname"` field.
 std::shared_ptr<Prototype> make_and_setup_type(const Configuration& config,
                                                const PrototypeManager& pm);
 
-/**
-@brief Create and set up a class without specifying the name
-from the configuration and manager.
-
-@sa make_and_setup_type(config, pm)
-*/
 template<typename T>
 std::shared_ptr<T> make_and_setup_type(const Configuration& config,
                                        const PrototypeManager& pm)

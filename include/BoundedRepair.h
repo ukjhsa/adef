@@ -13,38 +13,16 @@ class Repository;
 class Individual;
 class Problem;
 
-/**
-@brief BoundedRepair repairs infeasible solution
-by assigning the nearest boundary.
-
-@par The configuration
-ReflectiveRepair has no extra configurations.@n
-See setup() for the details.
-*/
+/// Repairs out-of-bounds decision variables by clamping to the nearest boundary.
 class BoundedRepair : public Repair
 {
 public:
 
-/**
-@brief Clone the current class.
-@sa clone_impl()
-*/
     std::shared_ptr<BoundedRepair> clone() const
     {
         return std::dynamic_pointer_cast<BoundedRepair>(clone_impl());
     }
-/**
-@brief Set up the internal states.
 
-BoundedRepair's configuration should be
-- JSON configuration
-@code
-"Repair": {
-    "classname" : "BoundedRepair"
-}
-@endcode
-.
-*/
     void setup(const Configuration& config,
                const PrototypeManager& pm) override;
 
@@ -64,4 +42,4 @@ private:
 
 }
 
-#endif // BOUNDED_REPAIR_H
+#endif

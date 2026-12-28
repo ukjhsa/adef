@@ -1,8 +1,9 @@
-#include <memory>
-#include <string>
-#include <iostream>
+#include <cstddef>
 #include <cstring>
+#include <iostream>
+#include <memory>
 #include <stdexcept>
+#include <string>
 #include "adef.h"
 #include "Configuration.h"
 #include "PrototypeManager.h"
@@ -38,7 +39,13 @@
 
 namespace adef {
 
-void register_type(PrototypeManager& pm)
+namespace {
+
+constexpr const char* kFileFlag = "-file";
+constexpr std::size_t kFileFlagLength = 5;
+constexpr const char* kDefaultConfigFile = "config.json";
+
+void register_core_types(PrototypeManager& pm)
 {
     pm.register_type("System", std::make_shared<System>());
     pm.register_type("SystemStatistics", std::make_shared<SystemStatistics>());
@@ -50,7 +57,10 @@ void register_type(PrototypeManager& pm)
     pm.register_type("Mt19937_64Random", std::make_shared<Mt19937_64Random>());
     pm.register_type("MinstdRandRandom", std::make_shared<MinstdRandRandom>());
     pm.register_type("Repository", std::make_shared<Repository>());
+}
 
+void register_evolution_types(PrototypeManager& pm)
+{
     pm.register_type("Evolution", std::make_shared<Evolution>());
     pm.register_type("Population", std::make_shared<Population>());
     pm.register_type("Individual", std::make_shared<Individual>());
@@ -67,7 +77,10 @@ void register_type(PrototypeManager& pm)
     pm.register_type("Evaluator", std::make_shared<Evaluator>());
     pm.register_type("Initializer", std::make_shared<Initializer>());
     pm.register_type("Statistics", std::make_shared<Statistics>());
+}
 
+void register_problem_types(PrototypeManager& pm)
+{
     pm.register_type("Sphere", std::make_shared<Sphere>());
     pm.register_type("Schwefel2pt22", std::make_shared<Schwefel2pt22>());
     pm.register_type("Schwefel1pt2", std::make_shared<Schwefel1pt2>());
@@ -97,7 +110,10 @@ void register_type(PrototypeManager& pm)
     pm.register_type("HGBat", std::make_shared<HGBat>());
     pm.register_type("HappyCat", std::make_shared<HappyCat>());
     pm.register_type("Katsuura", std::make_shared<Katsuura>());
+}
 
+void register_control_mechanism_types(PrototypeManager& pm)
+{
     pm.register_type("IntegerControlMechanism", std::make_shared<IntegerControlMechanism>());
     pm.register_type("RealControlMechanism", std::make_shared<RealControlMechanism>());
     pm.register_type("IntegerControlControlMechanism", std::make_shared<IntegerControlControlMechanism>());
@@ -187,31 +203,43 @@ void register_type(PrototypeManager& pm)
     pm.register_type("ImprovedPercentageScoringFunction", std::make_shared<ImprovedPercentageScoringFunction>());
 }
 
+Configuration load_configuration_from_args(int argc, char *argv[])
+{
+    Configuration config;
+    if (argc == 3) {
+        if (std::strncmp(argv[1], kFileFlag, kFileFlagLength) != 0) {
+            throw std::runtime_error("command should be <-file> <file_name>");
+        }
+        if (!config.load_config(argv[2])) {
+            throw std::runtime_error(std::string("Load error on file: ") + argv[2]);
+        }
+        return config;
+    }
+
+    const std::string config_file = kDefaultConfigFile;
+    std::cout << "Load default configuration: " << config_file << std::endl;
+    if (!config.load_config(config_file)) {
+        throw std::runtime_error("Load error on file: " + config_file);
+    }
+    return config;
+}
+
+}
+
+void register_type(PrototypeManager& pm)
+{
+    register_core_types(pm);
+    register_evolution_types(pm);
+    register_problem_types(pm);
+    register_control_mechanism_types(pm);
+}
+
 std::shared_ptr<System> init_adef(int argc, char *argv[])
 {
     PrototypeManager pm;
     register_type(pm);
-
-    Configuration config;
-    if (argc == 3) {
-        auto result = std::strncmp(argv[1], "-file", 5);
-        if (result != 0) {
-            throw std::runtime_error("command should be <-file> <file_name>");
-        }
-        if (!config.load_config(argv[2])) {
-            std::string message = "Load error on file: ";
-            throw std::runtime_error(message + argv[2]);
-        }
-    }
-    else {
-        std::string config_file = "config.json";
-        std::cout << "Load default configuration: " << config_file << std::endl;
-        if (!config.load_config(config_file)) {
-            throw std::runtime_error("Load error on file: " + config_file);
-        }
-    }
-
-    return make_and_setup_type<System>("System", config, pm);;
+    const Configuration config = load_configuration_from_args(argc, argv);
+    return make_and_setup_type<System>("System", config, pm);
 }
 
 }

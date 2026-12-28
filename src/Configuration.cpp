@@ -8,6 +8,12 @@
 
 namespace adef {
 
+namespace {
+
+constexpr const char* kJsonExtension = ".json";
+
+}
+
 Configuration::Configuration(const Configuration& rhs) :
     builder_(rhs.builder_)
 {
@@ -18,23 +24,15 @@ Configuration::Configuration(const Configuration& rhs) :
 
 bool Configuration::load_config(const std::string& filename)
 {
-    std::ifstream ifs(filename);
-    if (ifs.is_open()) {
-        if (filename.find(".json") == std::string::npos) {
-            return false;
-        }
-        else {
-            builder_ = std::make_shared<JsonConfigurationBuilder>();
-            config_data_ = std::make_shared<JsonConfigurationData>();
-            return builder_->load_config(ifs, config_data_);
-        }
+    std::ifstream input_file(filename);
+    if (!input_file.is_open() || filename.find(kJsonExtension) == std::string::npos) {
+        return false;
     }
-    return false;
-}
 
-/*
-    for inspection
-*/
+    builder_ = std::make_shared<JsonConfigurationBuilder>();
+    config_data_ = std::make_shared<JsonConfigurationData>();
+    return builder_->load_config(input_file, config_data_);
+}
 
 bool Configuration::is_object() const
 {
@@ -76,10 +74,6 @@ bool Configuration::is_number_floating_point() const
     return builder_->is_number_floating_point(config_data_);
 }
 
-/*
-    for object
-*/
-
 Configuration Configuration::get_config(const std::string& member_name) const
 {
     Configuration config = empty_clone();
@@ -112,10 +106,6 @@ double Configuration::get_double_value(const std::string& member_name) const
 {
     return get_config(member_name).get_double_value();
 }
-
-/*
-    for array
-*/
 
 unsigned int Configuration::get_array_size() const
 {
@@ -154,10 +144,6 @@ double Configuration::get_double_value(unsigned int index) const
     return get_config(index).get_double_value();
 }
 
-/*
-    for value
-*/
-
 bool Configuration::get_bool_value() const
 {
     return builder_->get_bool_value(config_data_);
@@ -173,7 +159,6 @@ int Configuration::get_int_value() const
     return builder_->get_int_value(config_data_);
 }
 
-
 unsigned int Configuration::get_uint_value() const
 {
     return builder_->get_uint_value(config_data_);
@@ -186,8 +171,8 @@ double Configuration::get_double_value() const
 
 Configuration& Configuration::operator=(const Configuration& rhs)
 {
-    Configuration temp(rhs);
-    std::swap(this->config_data_, temp.config_data_);
+    Configuration copy(rhs);
+    std::swap(this->config_data_, copy.config_data_);
     return *this;
 }
 

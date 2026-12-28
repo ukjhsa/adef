@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstddef>
 #include <limits>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <type_traits>
@@ -13,61 +14,40 @@
 
 namespace adef {
 
-/**
-@brief High-level out-of-range repair strategy used by ControlMechanism.
-*/
 enum class RepairPolicyKind
 {
-/// Bounded rejection resampling until ControlRange::is_valid() holds.
     Resample,
-/// Saturate out-of-range values to the violated finite, closed bound.
     Clamp,
-/// SDE fractional repair: map out-of-range floating-point values via std::abs(x - std::trunc(x)).
     Fractional,
-/// Reflect out-of-range values into finite, closed bounds.
     Reflect,
-/// Independent per-side actions for lower and upper bound violations.
     Asymmetric
 };
 
-/**
-@brief Per-side bound repair action for RepairPolicyKind::Asymmetric.
-*/
 enum class BoundRepairAction
 {
-/// Reject and resample values violating this bound (up to the retry cap).
     Resample,
-/// Clamp values violating this bound to the finite, closed endpoint.
     Clamp
 };
 
 /**
-@brief Configurable out-of-range parameter repair policy for ControlMechanism.
+@brief Out-of-range parameter repair policy for ControlMechanism.
 
-Supports JSON configuration via the optional `"repair_policy"` field:
-- omitted / `null`: uses the mechanism's default policy (`"resample"` for
-  ControlMechanism / IndirectControlMechanism; `"fractional"` for
-  SdeFControlMechanism).
-- `"resample"`: bounded rejection resampling (throws std::runtime_error after
-  kDefaultMaxResampleAttempts attempts).
-- `"clamp"`: clamp to violated finite, closed bound(s).
-- `"fractional"`: map out-of-range real values via `std::abs(x - std::trunc(x))`
-  (requires floating-point Object and `[0, 1) <= ControlRange`).
-- `"reflect"`: reflect out-of-range values back into finite, closed `[L, U]`.
-- `{ "lower": "resample"|"clamp", "upper": "resample"|"clamp" }`:
-  asymmetric per-side repair (e.g., JADE/SHADE `F` on `(0.0, 1.0]` with
-  `{ "lower": "resample", "upper": "clamp" }`).
+@par JSON configuration (@c "repair_policy", optional)
+- omitted / @c null: mechanism default (@c "resample" for ControlMechanism /
+  IndirectControlMechanism; @c "fractional" for SdeFControlMechanism).
+- @c "resample": bounded rejection resampling (fails after kDefaultMaxResampleAttempts).
+- @c "clamp": saturate to violated finite, closed bound(s).
+- @c "fractional": map out-of-range floating-point values via @c std::abs(x - std::trunc(x))
+  (requires floating-point Object and @c [0, 1) contained in ControlRange).
+- @c "reflect": reflect out-of-range values into finite, closed @c [L, U].
+- @c {"lower": "resample"|"clamp", "upper": "resample"|"clamp"}: per-side asymmetric repair.
 */
 struct ParameterRepairPolicy
 {
-/// Maximum number of generation attempts when resampling before throwing.
     static constexpr std::size_t kDefaultMaxResampleAttempts = 100000;
 
-/// Selected policy kind.
     RepairPolicyKind kind = RepairPolicyKind::Resample;
-/// Lower-bound action when kind == RepairPolicyKind::Asymmetric.
     BoundRepairAction lower_action = BoundRepairAction::Resample;
-/// Upper-bound action when kind == RepairPolicyKind::Asymmetric.
     BoundRepairAction upper_action = BoundRepairAction::Resample;
 
     static constexpr ParameterRepairPolicy resample() noexcept
@@ -136,6 +116,12 @@ struct ParameterRepairPolicy
 
 namespace detail {
 
+inline bool is_valid_bound_repair_action(BoundRepairAction action) noexcept
+{
+    return action == BoundRepairAction::Resample ||
+           action == BoundRepairAction::Clamp;
+}
+
 inline BoundRepairAction parse_bound_repair_action(const Configuration& action_config,
                                                    const std::string& side_name)
 {
@@ -144,16 +130,85 @@ inline BoundRepairAction parse_bound_repair_action(const Configuration& action_c
             "Invalid ControlMechanism \"repair_policy." + side_name +
             "\": expected \"resample\" or \"clamp\".");
     }
-    const std::string action_str = action_config.get_string_value();
-    if (action_str == "resample") {
+    const std::string action_name = action_config.get_string_value();
+    if (action_name == "resample") {
         return BoundRepairAction::Resample;
     }
-    if (action_str == "clamp") {
+    if (action_name == "clamp") {
         return BoundRepairAction::Clamp;
     }
     throw std::invalid_argument(
         "Invalid ControlMechanism \"repair_policy." + side_name + "\": \"" +
-        action_str + "\". Expected \"resample\" or \"clamp\".");
+        action_name + "\". Expected \"resample\" or \"clamp\".");
+}
+
+template<typename Object>
+Object clamp_to_interval(Object value, Object lower, Object upper)
+{
+    if (value < lower) {
+        return lower;
+    }
+    if (value > upper) {
+        return upper;
+    }
+    return value;
+}
+
+template<typename Object>
+Object positive_fmod(Object dividend, Object divisor)
+{
+    Object remainder = std::fmod(dividend, divisor);
+    if (remainder < Object{0}) {
+        remainder += divisor;
+    }
+    if (remainder >= divisor || remainder == Object{0}) {
+        remainder = Object{0};
+    }
+    return remainder;
+}
+
+template<typename Object>
+std::optional<Object> try_single_bounce_reflection(
+    Object value, Object lower, Object upper)
+{
+    if (value < lower) {
+        const Object distance = lower - value;
+        if (std::isfinite(distance)) {
+            const Object reflected = lower + distance;
+            if (std::isfinite(reflected) && reflected >= lower && reflected <= upper) {
+                return reflected;
+            }
+        }
+    }
+    else if (value > upper) {
+        const Object distance = value - upper;
+        if (std::isfinite(distance)) {
+            const Object reflected = upper - distance;
+            if (std::isfinite(reflected) && reflected >= lower && reflected <= upper) {
+                return reflected;
+            }
+        }
+    }
+    return std::nullopt;
+}
+
+template<typename Object>
+std::optional<Object> try_single_bounce_reflection(
+    Object value, Object lower, Object upper, Object interval_width)
+{
+    if (value < lower) {
+        const Object distance = lower - value;
+        if (std::isfinite(distance) && distance <= interval_width) {
+            return clamp_to_interval(lower + distance, lower, upper);
+        }
+    }
+    else if (value > upper) {
+        const Object distance = value - upper;
+        if (std::isfinite(distance) && distance <= interval_width) {
+            return clamp_to_interval(upper - distance, lower, upper);
+        }
+    }
+    return std::nullopt;
 }
 
 template<typename Object>
@@ -162,58 +217,30 @@ Object reflect_fp_finite_period(Object value, Object lower, Object upper)
     if (value >= lower && value <= upper) {
         return value;
     }
-    const Object width = upper - lower;
-    if (!(width > Object{0})) {
+    const Object interval_width = upper - lower;
+    if (!(interval_width > Object{0})) {
         return lower;
     }
-    const Object period = width + width;
+    const Object reflection_period = interval_width + interval_width;
 
-    // Fast exact single-bounce path preserves full precision near bounds.
-    if (value < lower) {
-        const Object dist = lower - value;
-        if (std::isfinite(dist) && dist <= width) {
-            Object res = lower + dist;
-            if (res < lower) { res = lower; }
-            else if (res > upper) { res = upper; }
-            return res;
-        }
-    }
-    else if (value > upper) {
-        const Object dist = value - upper;
-        if (std::isfinite(dist) && dist <= width) {
-            Object res = upper - dist;
-            if (res < lower) { res = lower; }
-            else if (res > upper) { res = upper; }
-            return res;
-        }
+    if (const auto single_bounce = try_single_bounce_reflection(
+            value, lower, upper, interval_width)) {
+        return *single_bounce;
     }
 
-    auto normalize_mod = [](Object v, Object p) -> Object {
-        Object r = std::fmod(v, p);
-        if (r < Object{0}) {
-            r += p;
-        }
-        if (r >= p || r == Object{0}) {
-            r = Object{0};
-        }
-        return r;
-    };
-
-    const Object rv = normalize_mod(value, period);
-    const Object rl = normalize_mod(lower, period);
-    Object rem = (rv >= rl) ? (rv - rl) : (period - (rl - rv));
-    if (rem >= period || rem == Object{0}) {
-        rem = Object{0};
+    const Object value_phase = positive_fmod(value, reflection_period);
+    const Object lower_phase = positive_fmod(lower, reflection_period);
+    Object phase_offset = (value_phase >= lower_phase)
+        ? (value_phase - lower_phase)
+        : (reflection_period - (lower_phase - value_phase));
+    if (phase_offset >= reflection_period || phase_offset == Object{0}) {
+        phase_offset = Object{0};
     }
 
-    Object res = (rem <= width) ? (lower + rem) : (upper - (rem - width));
-    if (res < lower) {
-        res = lower;
-    }
-    else if (res > upper) {
-        res = upper;
-    }
-    return res;
+    const Object reflected = (phase_offset <= interval_width)
+        ? (lower + phase_offset)
+        : (upper - (phase_offset - interval_width));
+    return clamp_to_interval(reflected, lower, upper);
 }
 
 template<typename Object>
@@ -225,44 +252,75 @@ Object reflect_floating_point(Object value, Object lower, Object upper)
     if (lower == upper) {
         return lower;
     }
-    // Check exact single-bounce before any scaling so subnormals near bounds
-    // never underflow when the interval width or period overflows.
-    if (value < lower) {
-        const Object dist = lower - value;
-        if (std::isfinite(dist)) {
-            const Object candidate = lower + dist;
-            if (std::isfinite(candidate) && candidate >= lower && candidate <= upper) {
-                return candidate;
-            }
-        }
-    }
-    else if (value > upper) {
-        const Object dist = value - upper;
-        if (std::isfinite(dist)) {
-            const Object candidate = upper - dist;
-            if (std::isfinite(candidate) && candidate >= lower && candidate <= upper) {
-                return candidate;
-            }
-        }
+    // Check single-bounce before scaling so near-bound subnormals do not underflow when width or period overflows.
+    if (const auto single_bounce = try_single_bounce_reflection(value, lower, upper)) {
+        return *single_bounce;
     }
 
-    const Object width = upper - lower;
-    const Object period = width + width;
-    if (!std::isfinite(width) || !std::isfinite(period)) {
-        constexpr Object kQuarter = static_cast<Object>(0.25);
-        constexpr Object kFour = static_cast<Object>(4.0);
-        const Object q_res = reflect_fp_finite_period(
-            value * kQuarter, lower * kQuarter, upper * kQuarter);
-        Object res = q_res * kFour;
-        if (res < lower) {
-            res = lower;
-        }
-        else if (res > upper) {
-            res = upper;
-        }
-        return res;
+    const Object interval_width = upper - lower;
+    const Object reflection_period = interval_width + interval_width;
+    if (!std::isfinite(interval_width) || !std::isfinite(reflection_period)) {
+        constexpr Object kOverflowScaleDownFactor = static_cast<Object>(0.25);
+        constexpr Object kOverflowScaleUpFactor = static_cast<Object>(4.0);
+        const Object scaled_reflected = reflect_fp_finite_period(
+            value * kOverflowScaleDownFactor,
+            lower * kOverflowScaleDownFactor,
+            upper * kOverflowScaleDownFactor);
+        return clamp_to_interval(
+            scaled_reflected * kOverflowScaleUpFactor, lower, upper);
     }
     return reflect_fp_finite_period(value, lower, upper);
+}
+
+template<typename Object>
+Object add_unsigned_offset(Object base, std::make_unsigned_t<Object> offset)
+{
+    using UnsignedObject = std::make_unsigned_t<Object>;
+    if constexpr (std::is_signed_v<Object>) {
+        if (offset == 0) {
+            return base;
+        }
+        if (base >= 0) {
+            return base + static_cast<Object>(offset);
+        }
+        const UnsignedObject base_magnitude =
+            UnsignedObject{0} - static_cast<UnsignedObject>(base);
+        if (offset >= base_magnitude) {
+            return static_cast<Object>(offset - base_magnitude);
+        }
+        return -static_cast<Object>(base_magnitude - offset);
+    }
+    else {
+        return static_cast<Object>(base + offset);
+    }
+}
+
+template<typename Object>
+Object subtract_unsigned_offset(Object base, std::make_unsigned_t<Object> offset)
+{
+    using UnsignedObject = std::make_unsigned_t<Object>;
+    if constexpr (std::is_signed_v<Object>) {
+        if (offset == 0) {
+            return base;
+        }
+        if (base < 0) {
+            return base - static_cast<Object>(offset);
+        }
+        const UnsignedObject positive_base = static_cast<UnsignedObject>(base);
+        if (offset <= positive_base) {
+            return static_cast<Object>(positive_base - offset);
+        }
+        const UnsignedObject negative_magnitude = offset - positive_base;
+        constexpr UnsignedObject kMaxSigned =
+            static_cast<UnsignedObject>(std::numeric_limits<Object>::max());
+        if (negative_magnitude > kMaxSigned) {
+            return std::numeric_limits<Object>::min();
+        }
+        return -static_cast<Object>(negative_magnitude);
+    }
+    else {
+        return static_cast<Object>(base - offset);
+    }
 }
 
 template<typename Object>
@@ -272,76 +330,190 @@ Object reflect_integral(Object value, Object lower, Object upper)
         return lower;
     }
 
-    using UObj = std::make_unsigned_t<Object>;
-
-    auto add_offset = [](Object base, UObj offset) -> Object {
-        if constexpr (std::is_signed_v<Object>) {
-            if (offset == 0) {
-                return base;
-            }
-            if (base >= 0) {
-                return base + static_cast<Object>(offset);
-            }
-            const UObj neg_base = UObj{0} - static_cast<UObj>(base);
-            if (offset >= neg_base) {
-                return static_cast<Object>(offset - neg_base);
-            }
-            return -static_cast<Object>(neg_base - offset);
-        }
-        else {
-            return static_cast<Object>(base + offset);
-        }
-    };
-
-    auto sub_offset = [](Object base, UObj offset) -> Object {
-        if constexpr (std::is_signed_v<Object>) {
-            if (offset == 0) {
-                return base;
-            }
-            if (base < 0) {
-                return base - static_cast<Object>(offset);
-            }
-            const UObj pos_base = static_cast<UObj>(base);
-            if (offset <= pos_base) {
-                return static_cast<Object>(pos_base - offset);
-            }
-            const UObj mag = offset - pos_base;
-            constexpr UObj kMaxSigned =
-                static_cast<UObj>(std::numeric_limits<Object>::max());
-            if (mag > kMaxSigned) {
-                return std::numeric_limits<Object>::min();
-            }
-            return -static_cast<Object>(mag);
-        }
-        else {
-            return static_cast<Object>(base - offset);
-        }
-    };
-
-    const UObj width = static_cast<UObj>(upper) - static_cast<UObj>(lower);
-    if (value < lower) {
-        const UObj dist = static_cast<UObj>(lower) - static_cast<UObj>(value);
-        const UObj bounces = dist / width;
-        const UObj rem = dist % width;
-        return ((bounces & UObj{1}) == 0)
-                   ? add_offset(lower, rem)
-                   : sub_offset(upper, rem);
-    }
-    const UObj dist = static_cast<UObj>(value) - static_cast<UObj>(upper);
-    const UObj bounces = dist / width;
-    const UObj rem = dist % width;
-    return ((bounces & UObj{1}) == 0)
-               ? sub_offset(upper, rem)
-               : add_offset(lower, rem);
+    using UnsignedObject = std::make_unsigned_t<Object>;
+    const UnsignedObject interval_width =
+        static_cast<UnsignedObject>(upper) - static_cast<UnsignedObject>(lower);
+    const bool below_lower = (value < lower);
+    const UnsignedObject distance = below_lower
+        ? (static_cast<UnsignedObject>(lower) - static_cast<UnsignedObject>(value))
+        : (static_cast<UnsignedObject>(value) - static_cast<UnsignedObject>(upper));
+    const UnsignedObject bounce_count = distance / interval_width;
+    const UnsignedObject remainder = distance % interval_width;
+    const bool even_bounces = ((bounce_count & UnsignedObject{1}) == 0);
+    const bool reflect_from_lower = (below_lower == even_bounces);
+    return reflect_from_lower
+        ? add_unsigned_offset(lower, remainder)
+        : subtract_unsigned_offset(upper, remainder);
 }
 
-} // namespace detail
+template<typename Object>
+void ensure_finite_value(const Object& value)
+{
+    if constexpr (std::is_floating_point_v<Object>) {
+        if (!std::isfinite(value)) {
+            throw std::runtime_error(
+                "ControlMechanism repair policy cannot repair non-finite value (NaN or Inf).");
+        }
+    }
+    else {
+        (void)value;
+    }
+}
+
+template<typename Object>
+Object resample_until_valid(Function<Object>& func,
+                            const ControlRange<Object>& range,
+                            std::size_t max_attempts)
+{
+    for (std::size_t attempt = 0; attempt < max_attempts; ++attempt) {
+        auto candidate = func.generate();
+        if (range.is_valid(candidate)) {
+            return candidate;
+        }
+    }
+    throw std::runtime_error(
+        "ControlMechanism failed to generate a valid value within ControlRange after " +
+        std::to_string(max_attempts) + " resample attempts.");
+}
+
+template<typename Object>
+bool is_below_lower_bound(const Object& value, const ControlRange<Object>& range)
+{
+    return range.has_lower_bound() &&
+           (range.is_lower_inclusive()
+                ? (value < *range.lower_bound())
+                : !(value > *range.lower_bound()));
+}
+
+template<typename Object>
+bool is_above_upper_bound(const Object& value, const ControlRange<Object>& range)
+{
+    return range.has_upper_bound() &&
+           (range.is_upper_inclusive()
+                ? (value > *range.upper_bound())
+                : !(value < *range.upper_bound()));
+}
+
+template<typename Object>
+Object repair_by_clamp(Function<Object>& func, const ControlRange<Object>& range)
+{
+    auto candidate = func.generate();
+    ensure_finite_value(candidate);
+    if (!range.is_valid(candidate)) {
+        if (range.has_lower_bound() && candidate < *range.lower_bound()) {
+            candidate = *range.lower_bound();
+        }
+        else if (range.has_upper_bound() && candidate > *range.upper_bound()) {
+            candidate = *range.upper_bound();
+        }
+    }
+    if (!range.is_valid(candidate)) {
+        throw std::runtime_error(
+            "ControlMechanism \"clamp\" repair produced a value outside ControlRange.");
+    }
+    return candidate;
+}
+
+template<typename Object>
+Object repair_by_fractional(Function<Object>& func, const ControlRange<Object>& range)
+{
+    if constexpr (std::is_floating_point_v<Object>) {
+        auto candidate = func.generate();
+        ensure_finite_value(candidate);
+        if (!range.is_valid(candidate)) {
+            candidate = std::abs(candidate - std::trunc(candidate));
+        }
+        if (!range.is_valid(candidate)) {
+            throw std::runtime_error(
+                "ControlMechanism \"fractional\" repair produced a value outside ControlRange.");
+        }
+        return candidate;
+    }
+    else {
+        (void)func;
+        (void)range;
+        throw std::invalid_argument(
+            "Repair policy \"fractional\" is only supported for floating-point types.");
+    }
+}
+
+template<typename Object>
+Object repair_by_reflect(Function<Object>& func, const ControlRange<Object>& range)
+{
+    auto candidate = func.generate();
+    ensure_finite_value(candidate);
+    if (!range.is_valid(candidate)) {
+        const Object lower = *range.lower_bound();
+        const Object upper = *range.upper_bound();
+        if constexpr (std::is_floating_point_v<Object>) {
+            candidate = reflect_floating_point(candidate, lower, upper);
+        }
+        else {
+            candidate = reflect_integral(candidate, lower, upper);
+        }
+    }
+    if (!range.is_valid(candidate)) {
+        throw std::runtime_error(
+            "ControlMechanism \"reflect\" repair produced a value outside ControlRange.");
+    }
+    return candidate;
+}
+
+template<typename Object>
+Object repair_asymmetric(Function<Object>& func,
+                         const ControlRange<Object>& range,
+                         const ParameterRepairPolicy& policy,
+                         std::size_t max_attempts)
+{
+    if (policy.lower_action == BoundRepairAction::Resample &&
+        policy.upper_action == BoundRepairAction::Resample) {
+        return resample_until_valid(func, range, max_attempts);
+    }
+
+    for (std::size_t attempt = 0; attempt < max_attempts; ++attempt) {
+        auto candidate = func.generate();
+        ensure_finite_value(candidate);
+        if (range.is_valid(candidate)) {
+            return candidate;
+        }
+
+        if (is_below_lower_bound(candidate, range)) {
+            if (policy.lower_action == BoundRepairAction::Clamp) {
+                candidate = *range.lower_bound();
+                if (!range.is_valid(candidate)) {
+                    throw std::runtime_error(
+                        "ControlMechanism lower \"clamp\" repair produced a value outside ControlRange.");
+                }
+                return candidate;
+            }
+            continue;
+        }
+
+        if (is_above_upper_bound(candidate, range)) {
+            if (policy.upper_action == BoundRepairAction::Clamp) {
+                candidate = *range.upper_bound();
+                if (!range.is_valid(candidate)) {
+                    throw std::runtime_error(
+                        "ControlMechanism upper \"clamp\" repair produced a value outside ControlRange.");
+                }
+                return candidate;
+            }
+            continue;
+        }
+
+        throw std::runtime_error(
+            "ControlMechanism asymmetric repair encountered an unexpected out-of-range value.");
+    }
+    throw std::runtime_error(
+        "ControlMechanism failed to generate a valid value within ControlRange after " +
+        std::to_string(max_attempts) + " resample attempts.");
+}
+
+}
 
 /**
-@brief Parse the optional `"repair_policy"` configuration field.
-@param config The ControlMechanism configuration object.
-@param default_policy Fallback policy used when `"repair_policy"` is omitted or null.
-@exception std::invalid_argument if `"repair_policy"` has an invalid type or value.
+@brief Parses optional @c "repair_policy" from @p config, falling back to @p default_policy when omitted or null.
+@exception std::invalid_argument if @c "repair_policy" has an invalid type or value.
 */
 inline ParameterRepairPolicy parse_repair_policy(
     const Configuration& config,
@@ -352,21 +524,21 @@ inline ParameterRepairPolicy parse_repair_policy(
         return default_policy;
     }
     if (policy_config.is_string()) {
-        const std::string policy_str = policy_config.get_string_value();
-        if (policy_str == "resample") {
+        const std::string policy_name = policy_config.get_string_value();
+        if (policy_name == "resample") {
             return ParameterRepairPolicy::resample();
         }
-        if (policy_str == "clamp") {
+        if (policy_name == "clamp") {
             return ParameterRepairPolicy::clamp();
         }
-        if (policy_str == "fractional") {
+        if (policy_name == "fractional") {
             return ParameterRepairPolicy::fractional();
         }
-        if (policy_str == "reflect") {
+        if (policy_name == "reflect") {
             return ParameterRepairPolicy::reflect();
         }
         throw std::invalid_argument(
-            "Invalid ControlMechanism \"repair_policy\": \"" + policy_str +
+            "Invalid ControlMechanism \"repair_policy\": \"" + policy_name +
             "\". Expected \"resample\", \"clamp\", \"fractional\", \"reflect\", "
             "or {\"lower\": ..., \"upper\": ...}.");
     }
@@ -382,10 +554,8 @@ inline ParameterRepairPolicy parse_repair_policy(
 }
 
 /**
-@brief Validate standalone ParameterRepairPolicy invariants when ControlRange is not yet set.
-@tparam Object The controlled object type.
-@exception std::invalid_argument if @a policy has an invalid kind/action or is
-           incompatible with @tparam Object regardless of ControlRange bounds.
+@brief Validates standalone ParameterRepairPolicy invariants before ControlRange is known.
+@exception std::invalid_argument if @p policy has an invalid kind/action or is incompatible with @tparam Object.
 */
 template<typename Object>
 void validate_repair_policy_without_range(const ParameterRepairPolicy& policy)
@@ -413,29 +583,22 @@ void validate_repair_policy_without_range(const ParameterRepairPolicy& policy)
             }
             return;
 
-        case RepairPolicyKind::Asymmetric: {
-            const bool lower_valid =
-                (policy.lower_action == BoundRepairAction::Resample ||
-                 policy.lower_action == BoundRepairAction::Clamp);
-            const bool upper_valid =
-                (policy.upper_action == BoundRepairAction::Resample ||
-                 policy.upper_action == BoundRepairAction::Clamp);
-            if (!lower_valid || !upper_valid) {
+        case RepairPolicyKind::Asymmetric:
+            if (!detail::is_valid_bound_repair_action(policy.lower_action) ||
+                !detail::is_valid_bound_repair_action(policy.upper_action)) {
                 throw std::invalid_argument(
                     "Invalid ControlMechanism \"repair_policy\": asymmetric "
                     "actions must be BoundRepairAction::Resample or BoundRepairAction::Clamp.");
             }
             return;
         }
-        }
         throw std::invalid_argument("Invalid ControlMechanism \"repair_policy\" kind.");
     }
 }
 
 /**
-@brief Validate compatibility between a ParameterRepairPolicy and a ControlRange.
-@tparam Object The controlled object type.
-@exception std::invalid_argument if @a policy cannot safely satisfy @a range.
+@brief Validates compatibility between @p policy and @p range.
+@exception std::invalid_argument if @p policy cannot satisfy @p range.
 */
 template<typename Object>
 void validate_repair_policy(const ParameterRepairPolicy& policy,
@@ -472,12 +635,12 @@ void validate_repair_policy(const ParameterRepairPolicy& policy,
 
         case RepairPolicyKind::Fractional:
             if constexpr (std::is_floating_point_v<Object>) {
-                const bool lower_ok = !range.has_lower_bound() ||
+                const bool lower_contains_zero = !range.has_lower_bound() ||
                     (*range.lower_bound() < Object{0}) ||
                     (*range.lower_bound() == Object{0} && range.is_lower_inclusive());
-                const bool upper_ok = !range.has_upper_bound() ||
+                const bool upper_contains_unit = !range.has_upper_bound() ||
                     (*range.upper_bound() >= Object{1});
-                if (!lower_ok || !upper_ok) {
+                if (!lower_contains_zero || !upper_contains_unit) {
                     throw std::invalid_argument(
                         "Invalid ControlMechanism \"repair_policy\": \"fractional\" "
                         "requires ControlRange to contain [0, 1).");
@@ -515,16 +678,10 @@ void validate_repair_policy(const ParameterRepairPolicy& policy,
 }
 
 /**
-@brief Generate a value from @a func that strictly satisfies @a range using @a policy.
-@tparam Object The controlled object type.
-@param func Value generator function.
-@param range Target validity domain.
-@param policy Repair policy applied when a generated value lies outside @a range.
-@param max_attempts Maximum generation attempts for resampling policies.
-@return A value guaranteed to satisfy @c range.is_valid(result).
-@exception std::invalid_argument if @a policy is incompatible with @a range or @a max_attempts is 0.
-@exception std::runtime_error if resampling exhausts @a max_attempts or a non-finite
-           value is produced under a non-resampling/clamping repair policy.
+@brief Generates a value from @p func guaranteed to satisfy @c range.is_valid(result).
+@exception std::invalid_argument if @p policy is incompatible with @p range or @p max_attempts is 0.
+@exception std::runtime_error if resampling exhausts @p max_attempts or a non-finite value
+           is generated under a non-resampling repair policy.
 */
 template<typename Object>
 Object generate_with_repair_policy(
@@ -540,159 +697,25 @@ Object generate_with_repair_policy(
     validate_repair_policy(policy, range);
 
     if constexpr (!std::is_arithmetic_v<Object>) {
-        for (std::size_t attempt = 0; attempt < max_attempts; ++attempt) {
-            auto object = func.generate();
-            if (range.is_valid(object)) {
-                return object;
-            }
-        }
-        throw std::runtime_error(
-            "ControlMechanism failed to generate a valid value within ControlRange after " +
-            std::to_string(max_attempts) + " resample attempts.");
+        return detail::resample_until_valid(func, range, max_attempts);
     }
     else {
-        const auto run_pure_resample = [&]() -> Object {
-            for (std::size_t attempt = 0; attempt < max_attempts; ++attempt) {
-                auto object = func.generate();
-                if (range.is_valid(object)) {
-                    return object;
-                }
-            }
-            throw std::runtime_error(
-                "ControlMechanism failed to generate a valid value within ControlRange after " +
-                std::to_string(max_attempts) + " resample attempts.");
-        };
-
-        auto ensure_finite = [](const Object& value) {
-            if constexpr (std::is_floating_point_v<Object>) {
-                if (!std::isfinite(value)) {
-                    throw std::runtime_error(
-                        "ControlMechanism repair policy cannot repair non-finite value (NaN or Inf).");
-                }
-            }
-            else {
-                (void)value;
-            }
-        };
-
         switch (policy.kind) {
         case RepairPolicyKind::Resample:
-            return run_pure_resample();
-
-        case RepairPolicyKind::Clamp: {
-            auto object = func.generate();
-            ensure_finite(object);
-            if (!range.is_valid(object)) {
-                if (range.has_lower_bound() && object < *range.lower_bound()) {
-                    object = *range.lower_bound();
-                }
-                else if (range.has_upper_bound() && object > *range.upper_bound()) {
-                    object = *range.upper_bound();
-                }
-            }
-            if (!range.is_valid(object)) {
-                throw std::runtime_error(
-                    "ControlMechanism \"clamp\" repair produced a value outside ControlRange.");
-            }
-            return object;
-        }
-
-        case RepairPolicyKind::Fractional: {
-            if constexpr (std::is_floating_point_v<Object>) {
-                auto object = func.generate();
-                ensure_finite(object);
-                if (!range.is_valid(object)) {
-                    object = std::abs(object - std::trunc(object));
-                }
-                if (!range.is_valid(object)) {
-                    throw std::runtime_error(
-                        "ControlMechanism \"fractional\" repair produced a value outside ControlRange.");
-                }
-                return object;
-            }
-            else {
-                throw std::invalid_argument(
-                    "Repair policy \"fractional\" is only supported for floating-point types.");
-            }
-        }
-
-        case RepairPolicyKind::Reflect: {
-            auto object = func.generate();
-            ensure_finite(object);
-            if (!range.is_valid(object)) {
-                const Object lower = *range.lower_bound();
-                const Object upper = *range.upper_bound();
-                if constexpr (std::is_floating_point_v<Object>) {
-                    object = detail::reflect_floating_point(object, lower, upper);
-                }
-                else {
-                    object = detail::reflect_integral(object, lower, upper);
-                }
-            }
-            if (!range.is_valid(object)) {
-                throw std::runtime_error(
-                    "ControlMechanism \"reflect\" repair produced a value outside ControlRange.");
-            }
-            return object;
-        }
-
-        case RepairPolicyKind::Asymmetric: {
-            if (policy.lower_action == BoundRepairAction::Resample &&
-                policy.upper_action == BoundRepairAction::Resample) {
-                return run_pure_resample();
-            }
-
-            for (std::size_t attempt = 0; attempt < max_attempts; ++attempt) {
-                auto object = func.generate();
-                ensure_finite(object);
-                if (range.is_valid(object)) {
-                    return object;
-                }
-
-                const bool below_lower = range.has_lower_bound() &&
-                    (range.is_lower_inclusive()
-                         ? (object < *range.lower_bound())
-                         : !(object > *range.lower_bound()));
-                if (below_lower) {
-                    if (policy.lower_action == BoundRepairAction::Clamp) {
-                        object = *range.lower_bound();
-                        if (!range.is_valid(object)) {
-                            throw std::runtime_error(
-                                "ControlMechanism lower \"clamp\" repair produced a value outside ControlRange.");
-                        }
-                        return object;
-                    }
-                    continue;
-                }
-
-                const bool above_upper = range.has_upper_bound() &&
-                    (range.is_upper_inclusive()
-                         ? (object > *range.upper_bound())
-                         : !(object < *range.upper_bound()));
-                if (above_upper) {
-                    if (policy.upper_action == BoundRepairAction::Clamp) {
-                        object = *range.upper_bound();
-                        if (!range.is_valid(object)) {
-                            throw std::runtime_error(
-                                "ControlMechanism upper \"clamp\" repair produced a value outside ControlRange.");
-                        }
-                        return object;
-                    }
-                    continue;
-                }
-
-                throw std::runtime_error(
-                    "ControlMechanism asymmetric repair encountered an unexpected out-of-range value.");
-            }
-            throw std::runtime_error(
-                "ControlMechanism failed to generate a valid value within ControlRange after " +
-                std::to_string(max_attempts) + " resample attempts.");
-        }
+            return detail::resample_until_valid(func, range, max_attempts);
+        case RepairPolicyKind::Clamp:
+            return detail::repair_by_clamp(func, range);
+        case RepairPolicyKind::Fractional:
+            return detail::repair_by_fractional(func, range);
+        case RepairPolicyKind::Reflect:
+            return detail::repair_by_reflect(func, range);
+        case RepairPolicyKind::Asymmetric:
+            return detail::repair_asymmetric(func, range, policy, max_attempts);
         }
         throw std::invalid_argument("Invalid ControlMechanism \"repair_policy\" kind.");
     }
 }
 
-} // namespace adef
+}
 
-#endif // PARAMETER_REPAIR_POLICY_H
+#endif

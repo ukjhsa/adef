@@ -13,6 +13,18 @@
 
 namespace adef {
 
+namespace {
+
+void ensure_matching_variable_dimension(std::size_t lhs_size,
+                                        std::size_t rhs_size)
+{
+    if (lhs_size != rhs_size) {
+        throw std::logic_error("The size of two Individual are not equal");
+    }
+}
+
+}
+
 Individual::Individual(std::size_t dim_var,
                        std::size_t dim_obj,
                        double fitness) :
@@ -31,36 +43,38 @@ Individual::Individual(std::vector<VariableType> variables,
 {
 }
 
-void Individual::setup(const Configuration& config, const PrototypeManager& pm)
+void Individual::setup(const Configuration&, const PrototypeManager&)
 {
-    (void)config;
-    (void)pm;
     fitness_ = 0.0;
 }
 
 void Individual::init(std::shared_ptr<Repository> repos)
 {
-    unsigned int var_size = repos->problem()->dimension_of_decision_space();
-    variables_.resize(var_size);
+    const unsigned int variable_dimension =
+        repos->problem()->dimension_of_decision_space();
+    variables_.resize(variable_dimension);
 
-    unsigned int obj_size = repos->problem()->dimension_of_objective_space();
-    objectives_.resize(obj_size);
+    const unsigned int objective_dimension =
+        repos->problem()->dimension_of_objective_space();
+    objectives_.resize(objective_dimension);
 }
 
 std::shared_ptr<Individual> Individual::empty_clone() const
 {
-    Individual indi;
-    indi.variables_.resize(variables_.size());
-    indi.objectives_.resize(objectives_.size());
-    indi.fitness_ = 0.0;
-    return std::make_shared<Individual>(indi);
+    auto empty_individual = std::make_shared<Individual>();
+    empty_individual->variables_.resize(variables_.size());
+    empty_individual->objectives_.resize(objectives_.size());
+    empty_individual->fitness_ = 0.0;
+    return empty_individual;
 }
 
 bool Individual::is_valid(std::shared_ptr<const Problem> problem) const
 {
-    auto dim_decision_space = problem->dimension_of_decision_space();
-    for (decltype(dim_decision_space) dim = 0; dim < dim_decision_space; ++dim) {
-        if (is_valid(dim, problem) == false) {
+    const auto dimension_count = problem->dimension_of_decision_space();
+    for (unsigned int dimension = 0;
+         dimension < dimension_count;
+         ++dimension) {
+        if (!is_valid(dimension, problem)) {
             return false;
         }
     }
@@ -70,16 +84,11 @@ bool Individual::is_valid(std::shared_ptr<const Problem> problem) const
 bool Individual::is_valid(std::size_t dimension,
                           std::shared_ptr<const Problem> problem) const
 {
-    auto lower_bound = problem->lower_bound_of_decision_space(dimension);
-    auto upper_bound = problem->upper_bound_of_decision_space(dimension);
-    auto value = variables(dimension);
-    if (std::islessequal(lower_bound, value) &&
-        std::islessequal(value, upper_bound)) {
-        return true;
-    }
-    else {
-        return false;
-    }
+    const auto lower_bound = problem->lower_bound_of_decision_space(dimension);
+    const auto upper_bound = problem->upper_bound_of_decision_space(dimension);
+    const auto value = variables(dimension);
+    return std::islessequal(lower_bound, value) &&
+           std::islessequal(value, upper_bound);
 }
 
 void Individual::replace(std::shared_ptr<const Individual> rhs)
@@ -123,74 +132,68 @@ typename Individual::ObjectiveType& Individual::objectives(std::size_t index)
 {
     return objectives_.at(index);
 }
+
 const typename Individual::ObjectiveType& Individual::objectives(std::size_t index) const
 {
     return objectives_.at(index);
 }
 
-
 Individual& Individual::operator=(const Individual& rhs)
 {
-    Individual temp(rhs);
-    std::swap(variables_, temp.variables_);
-    std::swap(objectives_, temp.objectives_);
-    std::swap(fitness_, temp.fitness_);
+    Individual copy(rhs);
+    std::swap(variables_, copy.variables_);
+    std::swap(objectives_, copy.objectives_);
+    std::swap(fitness_, copy.fitness_);
     return *this;
 }
 
 Individual& Individual::operator+=(const Individual& rhs)
 {
-    std::size_t size = this->dimension_of_variable(),
-                rhs_size = rhs.dimension_of_variable();
-    if (size != rhs_size) {
-        throw std::logic_error("The size of two Individual are not equal");
-    }
-    for (std::size_t idx = 0; idx < size; idx++) {
-        variables_[idx] += rhs.variables_[idx];
+    const std::size_t variable_count = dimension_of_variable();
+    ensure_matching_variable_dimension(variable_count, rhs.dimension_of_variable());
+    for (std::size_t dimension = 0; dimension < variable_count; ++dimension) {
+        variables_[dimension] += rhs.variables_[dimension];
     }
     return *this;
 }
 
 Individual& Individual::operator-=(const Individual& rhs)
 {
-    std::size_t size = this->dimension_of_variable(),
-                rhs_size = rhs.dimension_of_variable();
-    if (size != rhs_size) {
-        throw std::logic_error("The size of two Individual are not equal");
-    }
-    for (std::size_t idx = 0; idx < size; idx++) {
-        variables_[idx] -= rhs.variables_[idx];
+    const std::size_t variable_count = dimension_of_variable();
+    ensure_matching_variable_dimension(variable_count, rhs.dimension_of_variable());
+    for (std::size_t dimension = 0; dimension < variable_count; ++dimension) {
+        variables_[dimension] -= rhs.variables_[dimension];
     }
     return *this;
 }
 
 void Individual::print(std::ostream& os) const
 {
-    for (auto gene : variables_) {
-        os << gene << " ";
+    for (auto variable : variables_) {
+        os << variable << " ";
     }
     os << std::endl;
 }
 
 Individual operator+(const Individual& lhs, const Individual& rhs)
 {
-    Individual temp(lhs);
-    return temp += rhs;
+    Individual result(lhs);
+    return result += rhs;
 }
 
 Individual operator-(const Individual& lhs, const Individual& rhs)
 {
-    Individual temp(lhs);
-    return temp -= rhs;
+    Individual result(lhs);
+    return result -= rhs;
 }
 
 Individual operator*(const Individual& lhs, double value)
 {
-    Individual ind(lhs);
-    for (unsigned int idx = 0; idx < ind.dimension_of_variable(); ++idx) {
-        ind.variables(idx) *= value;
+    Individual scaled(lhs);
+    for (std::size_t dimension = 0; dimension < scaled.dimension_of_variable(); ++dimension) {
+        scaled.variables(dimension) *= value;
     }
-    return ind;
+    return scaled;
 }
 
 Individual operator*(double value, const Individual& rhs)

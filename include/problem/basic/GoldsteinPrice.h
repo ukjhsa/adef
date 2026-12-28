@@ -11,25 +11,15 @@
 namespace adef {
 
 /**
-@brief GoldsteinPrice function.
+@brief Goldstein-Price minimization benchmark problem (1 objective).
 
-@par The configuration
-GoldsteinPrice has no extra configurations.@n
-It has fixed configurations:
-- kind: min
-- dimension_of_decision_space: 2
-- lower_bound_of_decision_space: -2.0
-- upper_bound_of_decision_space: 2.0
-- dimension_of_objective_space: 1
-- optimal_solution: 3.0
-.
-See setup() for the details.
+Fixed: dimension = 2, bounds = [-2.0, 2.0], optimal_solution = 3.0.
+No configurable JSON keys.
 */
 class GoldsteinPrice : public Problem
 {
 public:
 
-/// @copydoc Problem::Object
     using Object = typename Problem::Object;
 
     GoldsteinPrice() : Problem("Goldstein-Price")
@@ -38,26 +28,11 @@ public:
     }
     GoldsteinPrice(const GoldsteinPrice& rhs) = default;
 
-/**
-@brief Clone the current class.
-@sa clone_impl()
-*/
     std::shared_ptr<GoldsteinPrice> clone() const
     {
         return std::dynamic_pointer_cast<GoldsteinPrice>(clone_impl());
     }
-/**
-@brief Set up the internal states.
 
-GoldsteinPrice's configuration should be
-- JSON configuration
-@code
-"Problem": {
-    "classname" : "GoldsteinPrice"
-}
-@endcode
-.
-*/
     void setup(const Configuration& config, const PrototypeManager& pm) override
     {
         (void)config;
@@ -67,38 +42,54 @@ GoldsteinPrice's configuration should be
 
     void evaluation_function(std::shared_ptr<Individual> individual) const override
     {
-        Object x1 = individual->variables(0),
-               x2 = individual->variables(1);
+        const Object first_variable = individual->variables(0);
+        const Object second_variable = individual->variables(1);
 
-        Object first = x1 + x2 + 1.0,
-               second = 2.0 * x1 - 3.0 * x2;
+        const Object objective = first_polynomial_factor(first_variable, second_variable) *
+                                 second_polynomial_factor(first_variable, second_variable);
 
-        first = 1.0 + first * first * (19.0 -
-                                       14.0 * x1 +
-                                       3.0 * x1 * x1 -
-                                       14.0 * x2 +
-                                       6.0 * x1 * x2 +
-                                       3 * x2 * x2);
-        second = 30.0 + second * second * (18.0 -
-                                           32.0 * x1 +
-                                           12.0 * x1 * x1 +
-                                           48.0 * x2 -
-                                           36.0 * x1 * x2 +
-                                           27.0 * x2 * x2);
-        Object sum = first * second;
-
-        individual->objectives() = sum;
-        individual->set_fitness_value(sum);
+        individual->objectives() = objective;
+        individual->set_fitness_value(objective);
     }
 
 private:
 
+    static constexpr unsigned int kDimension = 2;
+    static constexpr Object kLowerBound = -2.0;
+    static constexpr Object kUpperBound = 2.0;
+    static constexpr Object kOptimalSolution = 3.0;
+    static constexpr unsigned int kObjectiveDimension = 1;
+
+    static Object first_polynomial_factor(Object first_variable, Object second_variable)
+    {
+        const Object linear_term = first_variable + second_variable + 1.0;
+        const Object quadratic_term = 19.0 -
+                                      14.0 * first_variable +
+                                      3.0 * first_variable * first_variable -
+                                      14.0 * second_variable +
+                                      6.0 * first_variable * second_variable +
+                                      3.0 * second_variable * second_variable;
+        return 1.0 + linear_term * linear_term * quadratic_term;
+    }
+
+    static Object second_polynomial_factor(Object first_variable, Object second_variable)
+    {
+        const Object linear_term = 2.0 * first_variable - 3.0 * second_variable;
+        const Object quadratic_term = 18.0 -
+                                      32.0 * first_variable +
+                                      12.0 * first_variable * first_variable +
+                                      48.0 * second_variable -
+                                      36.0 * first_variable * second_variable +
+                                      27.0 * second_variable * second_variable;
+        return 30.0 + linear_term * linear_term * quadratic_term;
+    }
+
     void configure_defaults()
     {
-        set_decision_space(2, -2.0, 2.0);
+        set_decision_space(kDimension, kLowerBound, kUpperBound);
         set_problem_kind(MIN);
-        dimension_of_objective_space_ = 1;
-        set_optimal_solution(3.0);
+        dimension_of_objective_space_ = kObjectiveDimension;
+        set_optimal_solution(kOptimalSolution);
     }
 
     std::shared_ptr<Prototype> clone_impl() const override

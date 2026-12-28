@@ -20,69 +20,73 @@
 namespace adef {
 
 /**
-@brief AllOffspringControlSelection updates internal states by recording every
-parent/offspring trial outcome, regardless of whether offspring improves over
-parent.
+@brief Records every parent/offspring trial outcome into the target BaseFunction
+under @c "object", regardless of whether offspring improves over parent.
 
-This allows downstream scoring functions such as SuccessScoringFunction to
-observe both successful (improved) and failed (non-improved) trials.
-
-@par Requirement
-Take out parameters from Parameters:
-- type @c std::size_t and name "target_index"
-.
-record parameters into Function:
-- name "object"
-.
-
-@par The configuration
-AllOffspringControlSelection has no extra configurations.@n
-See setup() for the details.
+Requires @c Parameters key @c "target_index" (@c std::size_t) and records into
+the target BaseFunction under @c "object". No extra JSON configuration keys.
 */
 template<typename T>
 class AllOffspringControlSelection : public ControlSelection
 {
 public:
 
-/// The type of the object
     using Object = typename ControlledObject<T>::Object;
 
-/**
-@brief Clone the current class.
-@sa clone_impl()
-*/
     std::shared_ptr<AllOffspringControlSelection> clone() const
     {
         return std::dynamic_pointer_cast<AllOffspringControlSelection>(clone_impl());
     }
-/**
-@brief Set up the internal states.
 
-If ::RealControlAllOffspringControlSelection is used,@n
-its configuration should be
-- JSON configuration
-@code
-"ControlSelection": {
-    "classname" : "RealControlAllOffspringControlSelection"
-}
-@endcode
-.
-*/
-    void setup(const Configuration& /*config*/, const PrototypeManager& /*pm*/) override
+    void setup(const Configuration& config, const PrototypeManager& pm) override
     {
+        (void)config;
+        (void)pm;
     }
 
+/**
+@exception std::invalid_argument if @p repos or its parameters/population/offspring
+           slots are null.
+@exception std::runtime_error if @p parameter has an incompatible Object type,
+           @p function is null, or @p function rejects @c "object".
+*/
     void select(std::shared_ptr<Repository> repos,
                 std::shared_ptr<BaseControlParameter> parameter,
                 std::shared_ptr<BaseFunction> function) const override
+    {
+        auto typed_parameter = validate_and_resolve_parameter(repos, parameter, function);
+
+        const std::size_t target_index =
+            repos->parameters()->take_out<std::size_t>(kTargetIndexKey);
+        auto parent = repos->population()->at(target_index);
+        auto offspring = repos->offspring()->at(target_index);
+
+        const bool recorded = function->record(
+            {typed_parameter->load(target_index)}, parent, offspring, kObjectKey);
+        if (!recorded) {
+            throw std::runtime_error(
+                "No functions accept parameters \"object\" "
+                "in the \"" + function->function_name() + "\"");
+        }
+    }
+
+private:
+
+    static constexpr const char* kTargetIndexKey = "target_index";
+    static constexpr const char* kObjectKey = "object";
+
+    static std::shared_ptr<ControlParameter<Object>> validate_and_resolve_parameter(
+        const std::shared_ptr<Repository>& repos,
+        const std::shared_ptr<BaseControlParameter>& parameter,
+        const std::shared_ptr<BaseFunction>& function)
     {
         if (!repos || !repos->parameters() || !repos->population() || !repos->offspring()) {
             throw std::invalid_argument(
                 "AllOffspringControlSelection received an incomplete Repository");
         }
 
-        auto param = std::dynamic_pointer_cast<ControlParameter<Object>>(parameter);
-        if (!param) {
+        auto typed_parameter = std::dynamic_pointer_cast<ControlParameter<Object>>(parameter);
+        if (!typed_parameter) {
             throw std::runtime_error(
                 "AllOffspringControlSelection received an incompatible ControlParameter");
         }
@@ -90,21 +94,8 @@ its configuration should be
             throw std::runtime_error(
                 "AllOffspringControlSelection received a null BaseFunction");
         }
-
-        auto index = repos->parameters()->take_out<std::size_t>("target_index");
-        auto parent = repos->population()->at(index);
-        auto offspring = repos->offspring()->at(index);
-
-        auto succ = function->record({param->load(index)},
-                                     parent, offspring, "object");
-        if (!succ) {
-            throw std::runtime_error(
-                     "No functions accept parameters \"object\" "
-                     "in the \"" + function->function_name() + "\"");
-        }
+        return typed_parameter;
     }
-
-private:
 
     std::shared_ptr<Prototype> clone_impl() const override
     {
@@ -112,27 +103,11 @@ private:
     }
 };
 
-/**
-@brief IntegerAllOffspringControlSelection is the AllOffspringControlSelection that
-controls the integer number.
-*/
 using IntegerAllOffspringControlSelection = AllOffspringControlSelection<int>;
-/**
-@brief RealAllOffspringControlSelection is the AllOffspringControlSelection that
-controls the real number.
-*/
 using RealAllOffspringControlSelection = AllOffspringControlSelection<double>;
-/**
-@brief IntegerControlAllOffspringControlSelection is the AllOffspringControlSelection that
-controls the ::IntegerFunction.
-*/
 using IntegerControlAllOffspringControlSelection = AllOffspringControlSelection<std::shared_ptr<IntegerFunction>>;
-/**
-@brief RealControlAllOffspringControlSelection is the AllOffspringControlSelection that
-controls the ::RealFunction.
-*/
 using RealControlAllOffspringControlSelection = AllOffspringControlSelection<std::shared_ptr<RealFunction>>;
 
 }
 
-#endif // ALL_OFFSPRING_CONTROL_SELECTION_H
+#endif

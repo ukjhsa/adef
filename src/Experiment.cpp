@@ -1,9 +1,11 @@
+#include <cstdint>
 #include <memory>
 #include <optional>
 #include <sstream>
 #include <stdexcept>
 #include <string>
 #include <utility>
+#include <vector>
 #include "Experiment.h"
 #include "Random.h"
 #include "ExperimentalStatistics.h"
@@ -15,12 +17,84 @@
 
 namespace adef {
 
-Experiment::Experiment() : name_("experiment"), number_of_runs_(0)
+namespace {
+
+constexpr const char* kDefaultExperimentName = "experiment";
+
+std::shared_ptr<Random> resolve_random_from_config(const Configuration& config,
+                                                   const PrototypeManager& pm)
+{
+    auto random_config = config.get_config("Random");
+    if (random_config.is_null()) {
+        std::shared_ptr<Random> random;
+        try {
+            random = pm.make_type<Random>("Random");
+        }
+        catch (const std::logic_error&) {
+            random = std::make_shared<Random>();
+        }
+        if (!random) {
+            random = std::make_shared<Random>();
+        }
+        random->auto_seed();
+        return random;
+    }
+
+    auto random = make_and_setup_type<Random>(random_config, pm);
+    if (!random) {
+        throw std::invalid_argument(
+            "Configured \"Random\" object must derive from Random.");
+    }
+    return random;
+}
+
+std::optional<std::string> derive_repository_name(
+    const std::shared_ptr<const Repository>& repository)
+{
+    if (repository && repository->problem()) {
+        return repository->algorithm_name() + "_" +
+               repository->problem()->name();
+    }
+    return std::nullopt;
+}
+
+std::string format_run_output_prefix(const std::string& output_prefix,
+                                     unsigned int run_index)
+{
+    std::ostringstream stream;
+    stream << output_prefix << "_run" << run_index + 1;
+    return stream.str();
+}
+
+void execute_single_run(
+    const std::shared_ptr<Repository>& repository_prototype,
+    const std::shared_ptr<Random>& master_random,
+    const std::shared_ptr<ExperimentalStatistics>& statistics,
+    const std::string& output_prefix,
+    unsigned int run_index,
+    std::vector<std::uint32_t>& run_seeds)
+{
+    auto run_repository = repository_prototype->clone();
+    auto run_random = master_random->derive(run_index);
+    const auto run_seed = run_random->seed();
+    run_repository->init(run_random);
+    run_seeds.push_back(run_seed);
+
+    run_repository->evolution()->evolve(run_repository);
+
+    statistics->output_statistics_on_run(
+        run_repository, format_run_output_prefix(output_prefix, run_index));
+    statistics->take_statistics(run_repository);
+}
+
+}
+
+Experiment::Experiment() : name_(kDefaultExperimentName), number_of_runs_(0)
 {
 }
 
 Experiment::Experiment(Config config) :
-    name_("experiment"),
+    name_(kDefaultExperimentName),
     number_of_runs_(0)
 {
     if (!config.repository) {
@@ -61,28 +135,7 @@ Experiment::Experiment(const Experiment& rhs) :
 void Experiment::setup(const Configuration& config, const PrototypeManager& pm)
 {
     const auto new_number_of_runs = config.get_uint_value("number_of_runs");
-
-    std::shared_ptr<Random> new_random;
-    auto random_config = config.get_config("Random");
-    if (random_config.is_null()) {
-        try {
-            new_random = pm.make_type<Random>("Random");
-        }
-        catch (const std::logic_error&) {
-            new_random = std::make_shared<Random>();
-        }
-        if (!new_random) {
-            new_random = std::make_shared<Random>();
-        }
-        new_random->auto_seed();
-    }
-    else {
-        new_random = make_and_setup_type<Random>(random_config, pm);
-        if (!new_random) {
-            throw std::invalid_argument(
-                "Configured \"Random\" object must derive from Random.");
-        }
-    }
+    auto new_random = resolve_random_from_config(config, pm);
 
     auto new_statistics = make_and_setup_type<ExperimentalStatistics>(
                                 "ExperimentalStatistics", config, pm);
@@ -156,9 +209,8 @@ std::string Experiment::name() const
     if (explicit_name_.has_value()) {
         return *explicit_name_;
     }
-    if (repository_ && repository_->problem()) {
-        return repository_->algorithm_name() + "_" +
-               repository_->problem()->name();
+    if (auto derived = derive_repository_name(repository_)) {
+        return *derived;
     }
     return name_;
 }
@@ -168,12 +220,11 @@ void Experiment::sync_cached_name()
     if (explicit_name_.has_value()) {
         name_ = *explicit_name_;
     }
-    else if (repository_ && repository_->problem()) {
-        name_ = repository_->algorithm_name() + "_" +
-                repository_->problem()->name();
+    else if (auto derived = derive_repository_name(repository_)) {
+        name_ = std::move(*derived);
     }
     else {
-        name_ = "experiment";
+        name_ = kDefaultExperimentName;
     }
 }
 
@@ -194,26 +245,15 @@ void Experiment::run()
     run_seeds_.clear();
     run_seeds_.reserve(number_of_runs_);
 
-    for (decltype(number_of_runs_) times = 0; times < number_of_runs_; ++times) {
-        // clone a Repository for each run
-        auto repos = repository_->clone();
-        // derive an independent, deterministic per-run Random instance
-        auto run_random = random_->derive(times);
-        const auto run_seed = run_random->seed();
-        // initialize all evolutionary states
-        repos->init(run_random);
-        run_seeds_.push_back(run_seed);
-
-        // evolve the evolution
-        repos->evolution()->evolve(repos);
-
-        std::stringstream ss;
-        ss << output_prefix << "_run" << times + 1;
-        statistics_->output_statistics_on_run(repos, ss.str());
-
-        statistics_->take_statistics(repos);
+    for (unsigned int run_index = 0; run_index < number_of_runs_; ++run_index) {
+        execute_single_run(repository_,
+                           random_,
+                           statistics_,
+                           output_prefix,
+                           run_index,
+                           run_seeds_);
     }
     statistics_->output_statistics(output_prefix + ".csv");
 }
 
-} // namespace adef
+}

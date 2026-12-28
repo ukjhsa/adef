@@ -1,7 +1,6 @@
 # ADEF
 
 ![Build](https://github.com/ukjhsa/adef/actions/workflows/cmake-multi-platform.yml/badge.svg?branch=develop)
-[![API Documentation](https://img.shields.io/badge/docs-doxygen-blue.svg)](http://ukjhsa.github.io/adef)
 [![Documentation](https://img.shields.io/badge/doc-Markdown-blue.svg)](doc/documentation.md)
 [![Releases](https://img.shields.io/github/release/ukjhsa/adef.svg)](https://github.com/ukjhsa/adef/releases)
 [![License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
@@ -189,7 +188,7 @@ Use `Parity-Allow-Changed: all` for framework-wide intentional changes.
 
 [Supported algorithms and references](doc/algorithms.md)
 
-[The API documentation](http://ukjhsa.github.io/adef/)
+Public API contracts and JSON configuration schemas are documented directly in the header files under [`include/`](include).
 
 ## License
 ADEF is under the [MIT License](LICENSE)

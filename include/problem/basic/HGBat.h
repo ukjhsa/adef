@@ -13,102 +13,82 @@
 namespace adef {
 
 /**
-@brief HGBat function.
+@brief HGBat minimization benchmark problem (1 objective).
 
-@par The configuration
-HGBat has extra configurations:
-- member (optional)
-    - name: "alpha"
-    - value: @c double
-.
-It has fixed configurations:
-- kind: min
-- dimension_of_objective_space: 1
-.
-It has default configurations:
-- dimension_of_decision_space: 30
-- lower_bound_of_decision_space: -100.0
-- upper_bound_of_decision_space: 100.0
-- optimal_solution: 0.0
-- alpha: 0.25
-.
-See setup() for the details.
-
-@sa HappyCat
+Defaults: dimension = 30, bounds = [-100.0, 100.0], optimal_solution = 0.0,
+alpha = 0.25.
+JSON keys (all optional): @c dimension_of_decision_space,
+@c lower_bound_of_decision_space, @c upper_bound_of_decision_space,
+@c optimal_solution, @c alpha.
 */
 class HGBat : public Problem
 {
+private:
+
+    static constexpr unsigned int kDefaultDimension = 30;
+    static constexpr Problem::Object kDefaultLowerBound = -100.0;
+    static constexpr Problem::Object kDefaultUpperBound = 100.0;
+    static constexpr Problem::Object kDefaultOptimalSolution = 0.0;
+    static constexpr Problem::Object kDefaultAlpha = 0.25;
+    static constexpr unsigned int kObjectiveDimension = 1;
+    static constexpr Problem::Object kExponentScale = 2.0;
+    static constexpr Problem::Object kQuadraticWeight = 0.5;
+    static constexpr Problem::Object kConstantOffset = 0.5;
+
 public:
 
-/// @copydoc Problem::Object
     using Object = typename Problem::Object;
 
     HGBat() : Problem("HGBat")
     {
-        configure(30, -100.0, 100.0, 0.0, 0.25);
+        configure(kDefaultDimension,
+                  kDefaultLowerBound,
+                  kDefaultUpperBound,
+                  kDefaultOptimalSolution,
+                  kDefaultAlpha);
     }
-/**
-@brief Construct an HGBat problem with configurable dimension, bounds, optimum, and alpha.
-@param dim Decision-space dimension (must be > 0).
-@param lb Uniform decision-space lower bound (finite, <= @p ub).
-@param ub Uniform decision-space upper bound (finite, >= @p lb).
-@param optimal Reference optimal objective value (finite).
-@param alpha Exponent parameter (finite, default 0.25).
-@exception std::invalid_argument if @p dim == 0 or bounds/optimum/alpha are invalid.
-*/
+
+    /// @exception std::invalid_argument if @p dim == 0, bounds are non-finite/inverted, or @p optimal / @p alpha is non-finite.
     explicit HGBat(unsigned int dim,
-                   Object lb = -100.0,
-                   Object ub = 100.0,
-                   Object optimal = 0.0,
-                   Object alpha = 0.25) : Problem("HGBat")
+                   Object lb = kDefaultLowerBound,
+                   Object ub = kDefaultUpperBound,
+                   Object optimal = kDefaultOptimalSolution,
+                   Object alpha = kDefaultAlpha) : Problem("HGBat")
     {
         configure(dim, lb, ub, optimal, alpha);
     }
     HGBat(const HGBat& rhs) = default;
 
-/**
-@brief Set the decision-space dimension while preserving current bounds.
-@param dim Decision-space dimension (must be > 0).
-@exception std::invalid_argument if @p dim == 0.
-*/
+    /// Preserves current bounds (falling back to defaults if empty).
+    /// @exception std::invalid_argument if @p dim == 0.
     void set_dimension_of_decision_space(unsigned int dim)
     {
         if (dim == 0) {
             throw std::invalid_argument(
                 "HGBat dimension_of_decision_space must be greater than 0.");
         }
-        const Object lb = boundaries_of_decision_space_.empty()
-                              ? -100.0
-                              : boundaries_of_decision_space_.front().lower_bound_;
-        const Object ub = boundaries_of_decision_space_.empty()
-                              ? 100.0
-                              : boundaries_of_decision_space_.front().upper_bound_;
-        set_decision_space(dim, lb, ub);
+        const Object lower_bound = boundaries_of_decision_space_.empty()
+                                       ? kDefaultLowerBound
+                                       : boundaries_of_decision_space_.front().lower_bound_;
+        const Object upper_bound = boundaries_of_decision_space_.empty()
+                                       ? kDefaultUpperBound
+                                       : boundaries_of_decision_space_.front().upper_bound_;
+        set_decision_space(dim, lower_bound, upper_bound);
     }
-/**
-@brief Set uniform decision-space bounds while preserving current dimension.
-@param lower_bound Uniform lower bound (finite, <= @p upper_bound).
-@param upper_bound Uniform upper bound (finite, >= @p lower_bound).
-@exception std::invalid_argument if bounds are non-finite or inverted.
-*/
+
+    /// @exception std::invalid_argument if bounds are non-finite or inverted.
     void set_decision_space_bounds(Object lower_bound, Object upper_bound)
     {
         set_decision_space(dimension_of_decision_space_, lower_bound, upper_bound);
     }
-/**
-@brief Set the reference optimal solution value.
-@param optimal Finite optimal objective value.
-@exception std::invalid_argument if @p optimal is not finite.
-*/
+
+    /// @exception std::invalid_argument if @p optimal is not finite.
     void set_optimal_solution(Object optimal)
     {
         Problem::set_optimal_solution(optimal);
     }
-/**
-@brief Set the @c alpha exponent parameter.
-@param alpha Finite exponent value.
-@exception std::invalid_argument if @p alpha is not finite.
-*/
+
+    /// @exception std::invalid_argument if @p alpha is not finite.
     void set_alpha(Object alpha)
     {
         if (!std::isfinite(alpha)) {
@@ -116,97 +96,87 @@ public:
         }
         alpha_ = alpha;
     }
-/**
-@brief Return the @c alpha exponent parameter.
-*/
+
     Object alpha() const noexcept { return alpha_; }
 
-/**
-@brief Clone the current class.
-@sa clone_impl()
-*/
     std::shared_ptr<HGBat> clone() const
     {
         return std::dynamic_pointer_cast<HGBat>(clone_impl());
     }
-/**
-@brief Set up the internal states.
 
-If HGBat has the following configuration:
-- dimension_of_decision_space: 30
-- lower_bound_of_decision_space: -100.0
-- upper_bound_of_decision_space: 100.0
-- optimal_solution: 0.0
-- alpha: 0.25
-.
-its configuration should be
-- JSON configuration
-@code
-"Problem": {
-    "classname" : "HGBat",
-    "dimension_of_decision_space" : 30,
-    "lower_bound_of_decision_space" : -100.0,
-    "upper_bound_of_decision_space" : 100.0,
-    "optimal_solution" : 0.0,
-    "alpha" : 0.25
-}
-@endcode
-.
-*/
     void setup(const Configuration& config, const PrototypeManager& pm) override
     {
         (void)pm;
 
-        auto dim_ds_config = config.get_config("dimension_of_decision_space");
-        const unsigned int parsed_dim = dim_ds_config.is_null() ?
-                                        30 : dim_ds_config.get_uint_value();
+        const auto dimension_config = config.get_config("dimension_of_decision_space");
+        const unsigned int dimension = dimension_config.is_null()
+                                           ? kDefaultDimension
+                                           : dimension_config.get_uint_value();
 
-        auto lb_ds_config = config.get_config("lower_bound_of_decision_space");
-        const auto lb_ds = lb_ds_config.is_null() ?
-                            -100.0 : lb_ds_config.get_value<Object>();
+        const auto lower_bound_config = config.get_config("lower_bound_of_decision_space");
+        const Object lower_bound = lower_bound_config.is_null()
+                                       ? kDefaultLowerBound
+                                       : lower_bound_config.get_value<Object>();
 
-        auto ub_ds_config = config.get_config("upper_bound_of_decision_space");
-        const auto ub_ds = ub_ds_config.is_null() ?
-                            100.0 : ub_ds_config.get_value<Object>();
+        const auto upper_bound_config = config.get_config("upper_bound_of_decision_space");
+        const Object upper_bound = upper_bound_config.is_null()
+                                       ? kDefaultUpperBound
+                                       : upper_bound_config.get_value<Object>();
 
-        auto optimal_config = config.get_config("optimal_solution");
-        const auto parsed_optimal = optimal_config.is_null() ?
-                                0.0 : optimal_config.get_value<Object>();
+        const auto optimal_config = config.get_config("optimal_solution");
+        const Object optimal = optimal_config.is_null()
+                                   ? kDefaultOptimalSolution
+                                   : optimal_config.get_value<Object>();
 
-        auto alpha_config = config.get_config("alpha");
-        const auto parsed_alpha = alpha_config.is_null() ?
-                                0.25 : alpha_config.get_value<Object>();
+        const auto alpha_config = config.get_config("alpha");
+        const Object alpha = alpha_config.is_null()
+                                 ? kDefaultAlpha
+                                 : alpha_config.get_value<Object>();
 
-        configure(parsed_dim, lb_ds, ub_ds, parsed_optimal, parsed_alpha);
+        configure(dimension, lower_bound, upper_bound, optimal, alpha);
     }
 
     void evaluation_function(std::shared_ptr<Individual> individual) const override
     {
-        Object sum = 0.0, sum_square = 0.0;
-        for (unsigned int idx = 0; idx < dimension_of_decision_space_; ++idx) {
-            Object ind_i = individual->variables(idx);
+        const CoordinateSums sums = compute_coordinate_sums(*individual);
+        const Object power_term =
+            std::pow(sums.squared_sum * sums.squared_sum - sums.linear_sum * sums.linear_sum,
+                     kExponentScale * alpha_);
+        const Object averaged_term =
+            (kQuadraticWeight * sums.squared_sum + sums.linear_sum) / dimension_of_decision_space_;
+        const Object objective = power_term + averaged_term + kConstantOffset;
 
-            sum += ind_i;
-            sum_square += ind_i * ind_i;
-        }
-        Object result = std::pow(sum_square * sum_square - sum * sum,
-                                 2 * alpha_) +
-                        (0.5*sum_square + sum) / dimension_of_decision_space_ +
-                        0.5;
-
-        individual->objectives() = result;
-        individual->set_fitness_value(result);
+        individual->objectives() = objective;
+        individual->set_fitness_value(objective);
     }
 
 private:
 
-    void configure(unsigned int dim,
-                   Object lb,
-                   Object ub,
+    struct CoordinateSums
+    {
+        Object linear_sum;
+        Object squared_sum;
+    };
+
+    CoordinateSums compute_coordinate_sums(const Individual& individual) const
+    {
+        Object linear_sum = 0.0;
+        Object squared_sum = 0.0;
+        for (unsigned int dimension = 0; dimension < dimension_of_decision_space_; ++dimension) {
+            const Object variable = individual.variables(dimension);
+            linear_sum += variable;
+            squared_sum += variable * variable;
+        }
+        return { linear_sum, squared_sum };
+    }
+
+    void configure(unsigned int dimension,
+                   Object lower_bound,
+                   Object upper_bound,
                    Object optimal,
                    Object alpha)
     {
-        if (dim == 0) {
+        if (dimension == 0) {
             throw std::invalid_argument(
                 "HGBat dimension_of_decision_space must be greater than 0.");
         }
@@ -216,16 +186,14 @@ private:
         if (!std::isfinite(alpha)) {
             throw std::invalid_argument("HGBat alpha must be finite.");
         }
-        set_decision_space(dim, lb, ub);
+        set_decision_space(dimension, lower_bound, upper_bound);
         set_problem_kind(MIN);
-        dimension_of_objective_space_ = 1;
+        dimension_of_objective_space_ = kObjectiveDimension;
         Problem::set_optimal_solution(optimal);
         alpha_ = alpha;
     }
 
-    Object alpha_ = 0.25;
-
-private:
+    Object alpha_ = kDefaultAlpha;
 
     std::shared_ptr<Prototype> clone_impl() const override
     {
@@ -235,4 +203,4 @@ private:
 
 }
 
-#endif // HGBAT_H
+#endif

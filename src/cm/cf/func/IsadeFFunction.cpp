@@ -3,13 +3,22 @@
 
 namespace adef {
 
+namespace {
+
+constexpr const char* kClassName = "IsadeFFunction";
+constexpr double kFixedLowerBound = 0.1;
+constexpr double kFixedUpperBound = 1.0;
+constexpr bool kAllowBoundConfig = false;
+
+}
+
 IsadeFFunction::IsadeFFunction() :
-    FitnessGuidedFunction(0.1, 1.0)
+    FitnessGuidedFunction(kFixedLowerBound, kFixedUpperBound)
 {
 }
 
 IsadeFFunction::IsadeFFunction(Config config) :
-    FitnessGuidedFunction(0.1, 1.0)
+    FitnessGuidedFunction(kFixedLowerBound, kFixedUpperBound)
 {
     configure_from_parts(std::move(config.object),
                          std::move(config.best_input),
@@ -19,22 +28,22 @@ IsadeFFunction::IsadeFFunction(Config config) :
                          std::move(config.tau),
                          nullptr,
                          nullptr,
-                         false);
+                         kAllowBoundConfig);
 }
 
 bool IsadeFFunction::allows_bound_override() const noexcept
 {
-    return false;
+    return kAllowBoundConfig;
 }
 
 const char* IsadeFFunction::class_name() const noexcept
 {
-    return "IsadeFFunction";
+    return kClassName;
 }
 
 void IsadeFFunction::setup(const Configuration& config, const PrototypeManager& pm)
 {
-    setup_impl(config, pm, false);
+    setup_impl(config, pm, kAllowBoundConfig);
 }
 
 }

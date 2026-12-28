@@ -13,43 +13,19 @@ class BaseControlParameter;
 class BaseFunction;
 
 /**
-@brief MaxFitnessControlUpdate updates internal states by
-the maximum fitness value of the current population.
-
-@par Requirement
-record parameters into Function:
-- name "max"
-.
-
-@par The configuration
-MaxFitnessControlUpdate has no extra configurations.@n
-See setup() for the details.
+@brief Records the current population's maximum fitness into the target
+BaseFunction under @c "max" (PreReproduction, Generation scope). No extra JSON
+config keys.
 */
 class MaxFitnessControlUpdate : public ControlUpdate
 {
 public:
 
-/**
-@brief Clone the current class.
-@sa clone_impl()
-*/
     std::shared_ptr<MaxFitnessControlUpdate> clone() const
     {
         return std::dynamic_pointer_cast<MaxFitnessControlUpdate>(clone_impl());
     }
-/**
-@brief Set up the internal states.
 
-If @em SomeThing is the MaxFitnessControlUpdate,@n
-its configuration should be
-- JSON configuration
-@code
-"SomeThing": {
-    "classname" : "MaxFitnessControlUpdate"
-}
-@endcode
-.
-*/
     void setup(const Configuration& config, const PrototypeManager& pm) override;
 
     UpdatePhase update_phase() const override
@@ -76,4 +52,4 @@ private:
 
 }
 
-#endif // MAX_FITNESS_CONTROL_UPDATE_H
+#endif

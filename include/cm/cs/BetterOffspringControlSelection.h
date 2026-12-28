@@ -22,66 +22,78 @@
 namespace adef {
 
 /**
-@brief BetterOffspringControlSelection updates internal states by
-the condition that offspring is better than or equal to parent according
-to Problem::problem_type() (<= for MIN, >= for MAX; defaults to MIN when
+@brief Records parent/offspring trial outcomes into the target BaseFunction
+under @c "object" when offspring is better than or equal to parent per
+Problem::problem_type() (@c <= for MIN, @c >= for MAX; defaults to MIN when
 Repository::problem() is null).
 
-@par Requirement
-Take out parameters from Parameters:
-- type @c std::size_t and name "target_index"
-.
-record parameters into Function:
-- name "object"
-.
-
-@par The configuration
-BetterOffspringControlSelection has no extra configurations.@n
-See setup() for the details.
+Requires @c Parameters key @c "target_index" (@c std::size_t) and records into
+the target BaseFunction under @c "object". No extra JSON configuration keys.
 */
 template<typename T>
 class BetterOffspringControlSelection : public ControlSelection
 {
 public:
 
-/// The type of the object
     using Object = typename ControlledObject<T>::Object;
 
-/**
-@brief Clone the current class.
-@sa clone_impl()
-*/
     std::shared_ptr<BetterOffspringControlSelection> clone() const
     {
         return std::dynamic_pointer_cast<BetterOffspringControlSelection>(clone_impl());
     }
-/**
-@brief Set up the internal states.
 
-If ::RealBetterOffspringControlSelection is used.@
-its configuration should be
-- JSON configuration
-@code
-"ControlSelection": {
-    "classname" : "RealBetterOffspringControlSelection"
-}
-@endcode
-.
-*/
-    void setup(const Configuration& /*config*/, const PrototypeManager& /*pm*/) override
+    void setup(const Configuration& config, const PrototypeManager& pm) override
     {
+        (void)config;
+        (void)pm;
     }
 
+/**
+@exception std::invalid_argument if @p repos or its parameters/population/offspring
+           slots are null.
+@exception std::runtime_error if @p parameter has an incompatible Object type,
+           @p function is null, or @p function rejects @c "object".
+*/
     void select(std::shared_ptr<Repository> repos,
                 std::shared_ptr<BaseControlParameter> parameter,
                 std::shared_ptr<BaseFunction> function) const override
+    {
+        auto typed_parameter = validate_and_resolve_parameter(repos, parameter, function);
+
+        const std::size_t target_index =
+            repos->parameters()->take_out<std::size_t>(kTargetIndexKey);
+        auto parent = repos->population()->at(target_index);
+        auto offspring = repos->offspring()->at(target_index);
+        const Problem::ProblemKind problem_kind =
+            repos->problem() ? repos->problem()->problem_type() : Problem::MIN;
+
+        if (Problem::is_better_or_equal(problem_kind, offspring->fitness(), parent->fitness())) {
+            const bool recorded = function->record(
+                {typed_parameter->load(target_index)}, parent, offspring, kObjectKey);
+            if (!recorded) {
+                throw std::runtime_error(
+                    "No functions accept parameters \"object\" "
+                    "in the \"" + function->function_name() + "\"");
+            }
+        }
+    }
+
+private:
+
+    static constexpr const char* kTargetIndexKey = "target_index";
+    static constexpr const char* kObjectKey = "object";
+
+    static std::shared_ptr<ControlParameter<Object>> validate_and_resolve_parameter(
+        const std::shared_ptr<Repository>& repos,
+        const std::shared_ptr<BaseControlParameter>& parameter,
+        const std::shared_ptr<BaseFunction>& function)
     {
         if (!repos || !repos->parameters() || !repos->population() || !repos->offspring()) {
             throw std::invalid_argument(
                 "BetterOffspringControlSelection received an incomplete Repository");
         }
-        auto param = std::dynamic_pointer_cast<ControlParameter<Object>>(parameter);
-        if (!param) {
+        auto typed_parameter = std::dynamic_pointer_cast<ControlParameter<Object>>(parameter);
+        if (!typed_parameter) {
             throw std::runtime_error(
                 "BetterOffspringControlSelection received an incompatible ControlParameter");
         }
@@ -89,26 +101,8 @@ its configuration should be
             throw std::runtime_error(
                 "BetterOffspringControlSelection received a null BaseFunction");
         }
-
-        auto index = repos->parameters()->take_out<std::size_t>("target_index");
-        auto parent = repos->population()->at(index);
-        auto offspring = repos->offspring()->at(index);
-        const auto kind = repos->problem()
-                              ? repos->problem()->problem_type()
-                              : Problem::MIN;
-        if (Problem::is_better_or_equal(kind, offspring->fitness(), parent->fitness())) {
-
-            auto succ = function->record({param->load(index)},
-                                         parent, offspring, "object");
-            if (!succ) {
-                throw std::runtime_error(
-                         "No functions accept parameters \"object\" "
-                         "in the \"" + function->function_name() + "\"");
-            }
-        }
+        return typed_parameter;
     }
-
-private:
 
     std::shared_ptr<Prototype> clone_impl() const override
     {
@@ -116,27 +110,11 @@ private:
     }
 };
 
-/**
-IntegerBetterOffspringControlSelection is the BetterOffspringControlSelection that
-controls the integer number.
-*/
 using IntegerBetterOffspringControlSelection = BetterOffspringControlSelection<int>;
-/**
-RealBetterOffspringControlSelection is the BetterOffspringControlSelection that
-controls the real number.
-*/
 using RealBetterOffspringControlSelection = BetterOffspringControlSelection<double>;
-/**
-@brief IntegerControlBetterOffspringControlSelection is the BetterOffspringControlSelection that
-controls the ::IntegerFunction.
-*/
 using IntegerControlBetterOffspringControlSelection = BetterOffspringControlSelection<std::shared_ptr<IntegerFunction>>;
-/**
-@brief RealControlBetterOffspringControlSelection is the BetterOffspringControlSelection that
-controls the ::RealFunction.
-*/
 using RealControlBetterOffspringControlSelection = BetterOffspringControlSelection<std::shared_ptr<RealFunction>>;
 
 }
 
-#endif // BETTER_OFFSPRING_CONTROL_SELECTION_H
+#endif

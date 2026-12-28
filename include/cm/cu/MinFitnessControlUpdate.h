@@ -13,43 +13,19 @@ class BaseControlParameter;
 class BaseFunction;
 
 /**
-@brief MinFitnessControlUpdate updates internal states by
-the minimum fitness value of the current population.
-
-@par Requirement
-record parameters into Function:
-- name "min"
-.
-
-@par The configuration
-MinFitnessControlUpdate has no extra configurations.@n
-See setup() for the details.
+@brief Records the current population's minimum fitness into the target
+BaseFunction under @c "min" (PreReproduction, Generation scope). No extra JSON
+config keys.
 */
 class MinFitnessControlUpdate : public ControlUpdate
 {
 public:
 
-/**
-@brief Clone the current class.
-@sa clone_impl()
-*/
     std::shared_ptr<MinFitnessControlUpdate> clone() const
     {
         return std::dynamic_pointer_cast<MinFitnessControlUpdate>(clone_impl());
     }
-/**
-@brief Set up the internal states.
 
-If @em SomeThing is MinFitnessControlUpdate,@n
-its configuration should be
-- JSON configuration
-@code
-"SomeThing": {
-    "classname" : "MinFitnessControlUpdate"
-}
-@endcode
-.
-*/
     void setup(const Configuration& config, const PrototypeManager& pm) override;
 
     UpdatePhase update_phase() const override
@@ -76,4 +52,4 @@ private:
 
 }
 
-#endif // MIN_FITNESS_CONTROL_UPDATE_H
+#endif

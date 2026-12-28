@@ -12,37 +12,34 @@ namespace adef {
 
 namespace {
 
+constexpr const char* kTargetIndexParameterKey = "target_index";
+
 class SnapshotControlParameter : public ControlParameter<double>
 {
 public:
     void capture(const ControlParameter<double>& source)
     {
-        ignore_index_ =
+        is_single_slot_ =
             (dynamic_cast<const SingleControlParameter<double>*>(&source) != nullptr);
-        const auto count = source.number_of_objects();
-        objects_.resize(count);
-        for (std::size_t idx = 0; idx < count; ++idx) {
+        const auto object_count = source.number_of_objects();
+        objects_.resize(object_count);
+        for (std::size_t idx = 0; idx < object_count; ++idx) {
             objects_[idx] = source.load(idx);
         }
     }
 
-    void setup(const Configuration& /*config*/, const PrototypeManager& /*pm*/) override
+    void setup(const Configuration&, const PrototypeManager&) override
     {
     }
 
     void save(const Object& object, std::size_t index) override
     {
-        if (ignore_index_) {
-            objects_.at(0) = object;
-        }
-        else {
-            objects_.at(index) = object;
-        }
+        objects_.at(resolve_slot_index(index)) = object;
     }
 
     Object load(std::size_t index) const override
     {
-        return ignore_index_ ? objects_.at(0) : objects_.at(index);
+        return objects_.at(resolve_slot_index(index));
     }
 
     std::size_t number_of_objects() const override
@@ -50,18 +47,23 @@ public:
         return objects_.size();
     }
 
-    bool is_already_generated(std::size_t /*index*/) const override
+    bool is_already_generated(std::size_t) const override
     {
         return false;
     }
 
-    void reset_already_generated(std::size_t /*index*/) override
+    void reset_already_generated(std::size_t) override
     {
     }
 
 private:
+    std::size_t resolve_slot_index(std::size_t index) const noexcept
+    {
+        return is_single_slot_ ? 0 : index;
+    }
+
     std::vector<Object> objects_;
-    bool ignore_index_ = false;
+    bool is_single_slot_ = false;
 
     std::shared_ptr<Prototype> clone_impl() const override
     {
@@ -69,7 +71,7 @@ private:
     }
 };
 
-} // namespace
+}
 
 SdeFControlMechanism::SdeFControlMechanism()
 {
@@ -109,18 +111,18 @@ void SdeFControlMechanism::on_parameter_changed()
 
 void SdeFControlMechanism::prepare(std::shared_ptr<Repository> repos)
 {
-    std::size_t index = 0;
-    const bool track_index = static_cast<bool>(parameter_);
-    if (track_index) {
-        index = repos->parameters()->take_out<std::size_t>("target_index");
-        if (!parent_parameter_snapshot_ ||
-            snapshot_prepared_indices_.find(index) != snapshot_prepared_indices_.end()) {
+    std::size_t target_index = 0;
+    const bool should_track_index = static_cast<bool>(parameter_);
+    if (should_track_index) {
+        target_index =
+            repos->parameters()->take_out<std::size_t>(kTargetIndexParameterKey);
+        if (needs_snapshot_refresh_for(target_index)) {
             refresh_parent_parameter_snapshot();
         }
     }
     ControlMechanism<double>::prepare(repos);
-    if (track_index) {
-        snapshot_prepared_indices_.insert(index);
+    if (should_track_index) {
+        snapshot_prepared_indices_.insert(target_index);
     }
 }
 
@@ -141,6 +143,12 @@ void SdeFControlMechanism::prepare_individual(std::shared_ptr<Repository> repos)
 std::shared_ptr<BaseControlParameter> SdeFControlMechanism::resolve_update_parameter() const
 {
     return parent_parameter_snapshot_ ? parent_parameter_snapshot_ : parameter_;
+}
+
+bool SdeFControlMechanism::needs_snapshot_refresh_for(std::size_t target_index) const
+{
+    return !parent_parameter_snapshot_ ||
+           snapshot_prepared_indices_.find(target_index) != snapshot_prepared_indices_.end();
 }
 
 void SdeFControlMechanism::refresh_parent_parameter_snapshot()
