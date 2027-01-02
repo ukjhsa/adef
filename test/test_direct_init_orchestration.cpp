@@ -1423,7 +1423,7 @@ bool verify_cpp_vs_json_system(const std::string& tag,
                  tag + ": Experiment CSV must match JSON byte-for-byte")) {
         return false;
     }
-    for (const std::string& suffix : { "_FEs.csv", "_Error.csv", "_Fitness_so_far.csv", "_success_performance.csv" }) {
+    for (const char* suffix : { "_FEs.csv", "_Error.csv", "_Fitness_so_far.csv", "_success_performance.csv" }) {
         if (!require(read_file_text(cpp_sys_prefix + suffix) ==
                          read_file_text(json_sys_prefix + suffix),
                      tag + ": SystemStatistics " + suffix + " must match JSON byte-for-byte")) {
@@ -1433,7 +1433,7 @@ bool verify_cpp_vs_json_system(const std::string& tag,
     for (unsigned int r = 1; r <= runs; ++r) {
         const std::string cpp_run = cpp_exp_prefix + "_run" + std::to_string(r);
         const std::string json_run = json_exp_prefix + "_run" + std::to_string(r);
-        for (const std::string& suffix : { "_best_fitness.csv", "_parents.csv", "_offspring.csv", "_f.csv", "_cr.csv" }) {
+        for (const char* suffix : { "_best_fitness.csv", "_parents.csv", "_offspring.csv", "_f.csv", "_cr.csv" }) {
             if (!require(read_file_text(cpp_run + suffix) ==
                              read_file_text(json_run + suffix),
                          tag + ": run " + std::to_string(r) + suffix +
