@@ -212,7 +212,8 @@ By default (`--mode full`), `scripts/verify_local.py` creates an isolated tempor
 2. Full target build
 3. Complete CTest suite (`--output-on-failure --no-tests=error`)
 4. Python verification script unit tests (`test/test_*.py`)
-5. Working-tree numerical & RNG parity verification against `merge-base` (`scripts/verify_parity.py --working-tree`)
+5. JSON configuration & `PrototypeManager` registry consistency verification (`scripts/verify_configs.py`)
+6. Working-tree numerical & RNG parity verification against `merge-base` (`scripts/verify_parity.py --working-tree`)
 
 Common options:
 - Fast feedback loop during iteration (skips parity verification):
@@ -236,6 +237,16 @@ Common options:
   ```sh
   python3 scripts/verify_local.py --markdown-out /tmp/verify-summary.md --json-out /tmp/verify-summary.json
   ```
+
+## Configuration & Registry Consistency
+
+To validate all built-in JSON configurations (`config.json` and `example/*.json`, including `example/fully_exp.json`) against active `PrototypeManager` registrations in `src/adef.cpp`, memory capacity invariants (`population_size` and `learning_period`), and cross-file alignment without running a C++ build, run:
+
+```sh
+python3 scripts/verify_configs.py
+```
+
+This check runs automatically as part of `scripts/verify_local.py` (in both `full` and `quick` modes) and in GitHub Actions CI (`.github/workflows/cmake-multi-platform.yml`).
 
 ## Parity Verification
 

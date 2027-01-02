@@ -15,11 +15,14 @@ Integration branch is `develop`. Repository-facing documentation, code comments,
 
 - **Unified local verification** (runs in an isolated temp directory without modifying git state or existing `build/` folders):
   ```sh
-  # Full pre-PR gate: configure, build, CTest, Python unit tests, and working-tree parity
+  # Full pre-PR gate: configure, build, CTest, Python unit tests, config check, and working-tree parity
   python3 scripts/verify_local.py
 
-  # Fast iteration loop (skips parity verification)
+  # Fast iteration loop (skips parity; still runs JSON config/registry consistency check)
   python3 scripts/verify_local.py --quick
+
+  # Standalone JSON configuration & PrototypeManager registry consistency check
+  python3 scripts/verify_configs.py
 
   # Reuse a CMake preset and enforce CI warning strictness
   python3 scripts/verify_local.py --preset ninja-release --warnings-as-errors
