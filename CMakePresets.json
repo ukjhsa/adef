@@ -116,6 +116,9 @@
       "output": {
         "outputOnFailure": true,
         "testOutputTruncation": "middle"
+      },
+      "execution": {
+        "noTestsAction": "error"
       }
     },
     {

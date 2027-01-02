@@ -66,7 +66,10 @@ _ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
 _UNITTEST_RAN_RE = re.compile(r"^Ran\s+(\d+)\s+tests?\s+in\s+([0-9.]+)s", re.MULTILINE)
 _UNITTEST_STATUS_RE = re.compile(r"^(OK(?:\s*\([^)]*\))?|FAILED\s*\([^)]*\))\s*$", re.MULTILINE)
 _COMPILER_ID_RE = re.compile(r"The CXX compiler identification is\s+(.+)")
-_ENV_MACRO_RE = re.compile(r"\$(?:p?env)\{([A-Za-z_][A-Za-z0-9_]*)\}")
+_PENV_MACRO_RE = re.compile(r"\$penv\{([A-Za-z_][A-Za-z0-9_]*)\}")
+_ENV_MACRO_RE = re.compile(r"\$env\{([A-Za-z_][A-Za-z0-9_]*)\}")
+_CMAKE_TRUE_VALUES: frozenset[str] = frozenset({"1", "ON", "YES", "TRUE", "Y"})
+_CMAKE_FALSE_VALUES: frozenset[str] = frozenset({"0", "OFF", "NO", "FALSE", "N", "IGNORE", "NOTFOUND", ""})
 
 
 @dataclass(frozen=True)
@@ -74,7 +77,10 @@ class ResolvedPreset:
     name: str
     generator: Optional[str] = None
     build_type: Optional[str] = None
+    compiler: Optional[str] = None
     cache_variables: Dict[str, str] = field(default_factory=dict)
+    configure_env: Dict[str, Optional[str]] = field(default_factory=dict)
+    build_env: Dict[str, Optional[str]] = field(default_factory=dict)
     test_env: Dict[str, Optional[str]] = field(default_factory=dict)
 
 
@@ -105,6 +111,7 @@ class ParitySummary:
     counts_summary: str = ""
     allow_all: bool = False
     allow_changed: List[str] = field(default_factory=list)
+    unrecognized_allow_changed: List[str] = field(default_factory=list)
     unexpected_configs: List[str] = field(default_factory=list)
     error_configs: List[str] = field(default_factory=list)
     build_error: Optional[str] = None
@@ -290,11 +297,11 @@ def detect_repo_root(explicit_repo: Optional[str]) -> Path:
     """Resolve the ADEF repository root without mutating repository state."""
     if explicit_repo:
         candidate = Path(explicit_repo).resolve()
-        if (candidate / "CMakeLists.txt").is_file():
-            return candidate
         git_root = _try_git_toplevel(candidate)
         if git_root is not None and (git_root / "CMakeLists.txt").is_file():
             return git_root
+        if (candidate / "CMakeLists.txt").is_file():
+            return candidate
         raise RuntimeError(
             f"'{candidate}' does not look like an ADEF repository (CMakeLists.txt not found)."
         )
@@ -304,12 +311,11 @@ def detect_repo_root(explicit_repo: Optional[str]) -> Path:
         return script_parent
 
     cwd = Path.cwd().resolve()
-    if (cwd / "CMakeLists.txt").is_file():
-        return cwd
-
     git_root = _try_git_toplevel(cwd)
     if git_root is not None and (git_root / "CMakeLists.txt").is_file():
         return git_root
+    if (cwd / "CMakeLists.txt").is_file():
+        return cwd
 
     raise RuntimeError(
         "Unable to locate the ADEF repository root (CMakeLists.txt not found). "
@@ -490,24 +496,195 @@ def _extract_cache_variables(raw_cache: Any) -> Dict[str, str]:
     return result
 
 
-def _expand_preset_env_value(value: str, base_env: Mapping[str, str]) -> str:
-    return _ENV_MACRO_RE.sub(lambda m: base_env.get(m.group(1), ""), value)
+def _lookup_env_key(
+    env: Mapping[str, Any], key: str, *, case_insensitive: Optional[bool] = None
+) -> Optional[str]:
+    ci = (os.name == "nt") if case_insensitive is None else case_insensitive
+    if key in env:
+        return key
+    if not ci:
+        return None
+    target = key.upper()
+    for existing in env:
+        if existing.upper() == target:
+            return existing
+    return None
 
 
-def _extract_env_map(
-    raw_env: Any, base_env: Mapping[str, str]
+def _lookup_env_value(
+    env: Mapping[str, str], key: str, *, case_insensitive: Optional[bool] = None
+) -> Optional[str]:
+    matched = _lookup_env_key(env, key, case_insensitive=case_insensitive)
+    return env[matched] if matched is not None else None
+
+
+def _collect_env_layers(
+    name: str,
+    preset_map: Mapping[str, Dict[str, Any]],
+    *,
+    kind: str,
+    stack: Optional[List[str]] = None,
+) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
+    """Return (inherited_env_layers, own_env_layer) in CMake precedence order."""
+    active_stack = list(stack or [])
+    if name in active_stack:
+        cycle = " -> ".join(active_stack + [name])
+        raise RuntimeError(f"Circular inheritance detected in {kind} presets: {cycle}")
+    if name not in preset_map:
+        raise RuntimeError(f"Unknown inherited {kind} preset '{name}'.")
+
+    entry = preset_map[name]
+    inherited_layers: List[Dict[str, Any]] = []
+    parents = _normalize_inherits(entry.get("inherits"))
+    for parent_name in reversed(parents):
+        parent_inherited, parent_own = _collect_env_layers(
+            parent_name, preset_map, kind=kind, stack=active_stack + [name]
+        )
+        inherited_layers.extend(parent_inherited)
+        if parent_own:
+            inherited_layers.append(parent_own)
+
+    raw_own = entry.get("environment")
+    own_layer = dict(raw_own) if isinstance(raw_own, dict) else {}
+    return inherited_layers, own_layer
+
+
+def _merge_override_into_map(
+    target: Dict[str, Optional[str]],
+    key: str,
+    val: Optional[str],
+    *,
+    case_insensitive: bool,
+) -> None:
+    if case_insensitive:
+        upper = key.upper()
+        for existing in [k for k in target if k.upper() == upper and k != key]:
+            target.pop(existing, None)
+    target[key] = val
+
+
+def _apply_env_overrides(
+    overrides: Mapping[str, Optional[str]],
+    *,
+    base_env: Optional[Mapping[str, str]] = None,
+    case_insensitive: Optional[bool] = None,
+) -> Dict[str, str]:
+    ci = (os.name == "nt") if case_insensitive is None else case_insensitive
+    env: Dict[str, str] = dict(os.environ if base_env is None else base_env)
+    for key, val in overrides.items():
+        if ci:
+            upper = key.upper()
+            matching = [k for k in env if k.upper() == upper]
+            canonical = matching[0] if matching else key
+            for existing in matching:
+                env.pop(existing, None)
+            if val is not None:
+                env[canonical] = val
+        else:
+            if val is None:
+                env.pop(key, None)
+            else:
+                env[key] = val
+    return env
+
+
+def _resolve_env_layers(
+    layers: Sequence[Mapping[str, Any]],
+    base_env: Mapping[str, str],
+    *,
+    case_insensitive: Optional[bool] = None,
 ) -> Dict[str, Optional[str]]:
-    result: Dict[str, Optional[str]] = {}
-    if not isinstance(raw_env, dict):
-        return result
-    for key, val in raw_env.items():
-        if not isinstance(key, str):
+    """Resolve layered preset environment maps with $penv{} and $env{} expansion."""
+    ci = (os.name == "nt") if case_insensitive is None else case_insensitive
+    accumulated: Dict[str, Optional[str]] = {}
+    current_effective = dict(base_env)
+
+    for raw_layer in layers:
+        if not raw_layer:
             continue
-        if val is None:
-            result[key] = None
-        elif isinstance(val, str):
-            result[key] = _expand_preset_env_value(val, base_env)
-    return result
+        resolved_layer: Dict[str, Optional[str]] = {}
+        resolving: Set[str] = set()
+
+        def _resolve_key(k: str) -> Optional[str]:
+            cached_k = _lookup_env_key(resolved_layer, k, case_insensitive=ci)
+            if cached_k is not None:
+                return resolved_layer[cached_k]
+            raw_k = _lookup_env_key(raw_layer, k, case_insensitive=ci)
+            if raw_k is None:
+                return _lookup_env_value(current_effective, k, case_insensitive=ci)
+            raw_val = raw_layer[raw_k]
+            if raw_val is None:
+                resolved_layer[raw_k] = None
+                return None
+            if not isinstance(raw_val, str):
+                return None
+
+            norm_k = raw_k.upper() if ci else raw_k
+            resolving.add(norm_k)
+            try:
+                expanded = _PENV_MACRO_RE.sub(
+                    lambda m: _lookup_env_value(
+                        base_env, m.group(1), case_insensitive=ci
+                    )
+                    or "",
+                    raw_val,
+                )
+
+                def _replace_env_macro(match: re.Match[str]) -> str:
+                    ref_name = match.group(1)
+                    ref_norm = ref_name.upper() if ci else ref_name
+                    ref_raw_k = _lookup_env_key(raw_layer, ref_name, case_insensitive=ci)
+                    if ref_raw_k is not None and ref_norm not in resolving:
+                        val = _resolve_key(ref_raw_k)
+                        return "" if val is None else val
+                    return (
+                        _lookup_env_value(
+                            current_effective, ref_name, case_insensitive=ci
+                        )
+                        or ""
+                    )
+
+                expanded = _ENV_MACRO_RE.sub(_replace_env_macro, expanded)
+            finally:
+                resolving.discard(norm_k)
+
+            resolved_layer[raw_k] = expanded
+            return expanded
+
+        for key, val in raw_layer.items():
+            if not isinstance(key, str):
+                continue
+            if val is None:
+                resolved_layer[key] = None
+            elif isinstance(val, str):
+                _resolve_key(key)
+
+        for key, val in resolved_layer.items():
+            _merge_override_into_map(accumulated, key, val, case_insensitive=ci)
+        current_effective = _apply_env_overrides(
+            resolved_layer, base_env=current_effective, case_insensitive=ci
+        )
+
+    return accumulated
+
+
+def _find_matching_preset_name(
+    preset_name: str,
+    preset_map: Mapping[str, Dict[str, Any]],
+    *,
+    kind: str,
+) -> Optional[str]:
+    if preset_name in preset_map and not preset_map[preset_name].get("hidden", False):
+        candidate = _resolve_preset_dict(preset_name, preset_map, kind=kind)
+        if candidate.get("configurePreset") == preset_name:
+            return preset_name
+    for candidate_name, raw in preset_map.items():
+        if raw.get("hidden", False):
+            continue
+        resolved = _resolve_preset_dict(candidate_name, preset_map, kind=kind)
+        if resolved.get("configurePreset") == preset_name:
+            return candidate_name
+    return None
 
 
 def resolve_configure_preset(
@@ -515,6 +692,7 @@ def resolve_configure_preset(
     preset_name: str,
     *,
     base_env: Optional[Mapping[str, str]] = None,
+    case_insensitive_env: Optional[bool] = None,
 ) -> ResolvedPreset:
     """Resolve a visible configure preset and its matching build/test metadata."""
     configure_map, build_map, test_map = load_preset_index(repo_root)
@@ -535,37 +713,29 @@ def resolve_configure_preset(
     cfg = _resolve_preset_dict(preset_name, configure_map, kind="configure")
     generator = cfg.get("generator") if isinstance(cfg.get("generator"), str) else None
     cache_vars = _extract_cache_variables(cfg.get("cacheVariables"))
-    configure_env = _extract_env_map(cfg.get("environment"), env_source)
+    compiler = cache_vars.get("CMAKE_CXX_COMPILER")
 
-    # Find matching build preset (exact name first, then first visible referencing preset_name).
-    matched_build: Optional[Dict[str, Any]] = None
-    if preset_name in build_map and not build_map[preset_name].get("hidden", False):
-        candidate = _resolve_preset_dict(preset_name, build_map, kind="build")
-        if candidate.get("configurePreset") == preset_name:
-            matched_build = candidate
-    if matched_build is None:
-        for b_name, b_raw in build_map.items():
-            if b_raw.get("hidden", False):
-                continue
-            resolved_b = _resolve_preset_dict(b_name, build_map, kind="build")
-            if resolved_b.get("configurePreset") == preset_name:
-                matched_build = resolved_b
-                break
+    cfg_inherited_env, cfg_own_env = _collect_env_layers(
+        preset_name, configure_map, kind="configure"
+    )
+    configure_env_layers = cfg_inherited_env + ([cfg_own_env] if cfg_own_env else [])
+    configure_env = _resolve_env_layers(
+        configure_env_layers, env_source, case_insensitive=case_insensitive_env
+    )
 
-    # Find matching test preset (exact name first, then first visible referencing preset_name).
-    matched_test: Optional[Dict[str, Any]] = None
-    if preset_name in test_map and not test_map[preset_name].get("hidden", False):
-        candidate = _resolve_preset_dict(preset_name, test_map, kind="test")
-        if candidate.get("configurePreset") == preset_name:
-            matched_test = candidate
-    if matched_test is None:
-        for t_name, t_raw in test_map.items():
-            if t_raw.get("hidden", False):
-                continue
-            resolved_t = _resolve_preset_dict(t_name, test_map, kind="test")
-            if resolved_t.get("configurePreset") == preset_name:
-                matched_test = resolved_t
-                break
+    matched_build_name = _find_matching_preset_name(preset_name, build_map, kind="build")
+    matched_build = (
+        _resolve_preset_dict(matched_build_name, build_map, kind="build")
+        if matched_build_name is not None
+        else None
+    )
+
+    matched_test_name = _find_matching_preset_name(preset_name, test_map, kind="test")
+    matched_test = (
+        _resolve_preset_dict(matched_test_name, test_map, kind="test")
+        if matched_test_name is not None
+        else None
+    )
 
     build_type: Optional[str] = None
     if matched_build and isinstance(matched_build.get("configuration"), str):
@@ -575,20 +745,44 @@ def resolve_configure_preset(
     elif "CMAKE_BUILD_TYPE" in cache_vars:
         build_type = cache_vars["CMAKE_BUILD_TYPE"]
 
-    test_env: Dict[str, Optional[str]] = {}
-    if matched_test is not None:
-        inherit_cfg_env = matched_test.get("inheritConfigureEnvironment", True)
-        if inherit_cfg_env:
-            test_env.update(configure_env)
-        test_env.update(_extract_env_map(matched_test.get("environment"), env_source))
-    else:
-        test_env.update(configure_env)
+    def _resolve_downstream_env(
+        matched_name: Optional[str],
+        matched_dict: Optional[Dict[str, Any]],
+        preset_map: Mapping[str, Dict[str, Any]],
+        *,
+        kind: str,
+    ) -> Dict[str, Optional[str]]:
+        if matched_name is None or matched_dict is None:
+            return dict(configure_env)
+        inherited_layers, own_layer = _collect_env_layers(
+            matched_name, preset_map, kind=kind
+        )
+        # CMakePresets spec: inherited build/test env < configurePreset env
+        # (when inheritConfigureEnvironment is true) < own explicit env.
+        layers: List[Mapping[str, Any]] = list(inherited_layers)
+        if matched_dict.get("inheritConfigureEnvironment", True):
+            layers.extend(configure_env_layers)
+        if own_layer:
+            layers.append(own_layer)
+        return _resolve_env_layers(
+            layers, env_source, case_insensitive=case_insensitive_env
+        )
+
+    build_env = _resolve_downstream_env(
+        matched_build_name, matched_build, build_map, kind="build"
+    )
+    test_env = _resolve_downstream_env(
+        matched_test_name, matched_test, test_map, kind="test"
+    )
 
     return ResolvedPreset(
         name=preset_name,
         generator=generator,
         build_type=build_type,
+        compiler=compiler,
         cache_variables=cache_vars,
+        configure_env=configure_env,
+        build_env=build_env,
         test_env=test_env,
     )
 
@@ -743,11 +937,11 @@ def build_parity_command(
     if build_jobs is not None and build_jobs > 0:
         cmd.extend(["--build-jobs", str(build_jobs)])
     if base_ref:
-        cmd.extend(["--base-ref", base_ref])
+        cmd.append(f"--base-ref={base_ref}")
     if base_commit:
-        cmd.extend(["--base-commit", base_commit])
+        cmd.append(f"--base-commit={base_commit}")
     for allow_token in allow_changed:
-        cmd.extend(["--allow-changed", allow_token])
+        cmd.append(f"--allow-changed={allow_token}")
     for arg in parity_cmake_args:
         cmd.append(f"--cmake-arg={arg}")
     if parity_configs:
@@ -780,7 +974,8 @@ def _resolve_command_executable(
         return resolved
     exe = resolved[0]
     if os.sep not in exe and "/" not in exe and not Path(exe).suffix:
-        path_env = (env if env is not None else os.environ).get("PATH")
+        env_map = env if env is not None else os.environ
+        path_env = _lookup_env_value(env_map, "PATH", case_insensitive=True)
         found = shutil.which(exe, path=path_env)
         if found:
             resolved[0] = found
@@ -834,8 +1029,9 @@ def extract_compiler_info(configure_output: str, fallback: Optional[str]) -> str
 
 def summarize_ctest_output(output: str, return_code: int) -> str:
     cleaned = _strip_ansi(output)
-    match = _CTEST_SUMMARY_RE.search(cleaned)
-    if match:
+    matches = list(_CTEST_SUMMARY_RE.finditer(cleaned))
+    if matches:
+        match = matches[-1]
         failed = int(match.group(2)) if match.group(2) is not None else 0
         total = int(match.group(3))
         passed = total - failed
@@ -850,8 +1046,9 @@ def summarize_ctest_output(output: str, return_code: int) -> str:
 
 
 def summarize_unittest_output(output: str, return_code: int) -> Tuple[bool, str]:
-    ran_matches = list(_UNITTEST_RAN_RE.finditer(output))
-    status_matches = list(_UNITTEST_STATUS_RE.finditer(output))
+    cleaned = _strip_ansi(output)
+    ran_matches = list(_UNITTEST_RAN_RE.finditer(cleaned))
+    status_matches = list(_UNITTEST_STATUS_RE.finditer(cleaned))
     count = int(ran_matches[-1].group(1)) if ran_matches else None
     status_text = status_matches[-1].group(1) if status_matches else None
 
@@ -938,7 +1135,7 @@ def parse_parity_json(json_path: Path) -> Optional[ParitySummary]:
     passed = bool(data.get("passed", False))
     advisory = bool(data.get("advisory", False))
 
-    if not passed or build_error:
+    if not passed or build_error or error_configs:
         verdict = STATUS_FAIL
     elif advisory and unexpected_configs:
         verdict = "PASS (advisory)"
@@ -953,6 +1150,12 @@ def parse_parity_json(json_path: Path) -> Optional[ParitySummary]:
         if isinstance(allow_changed_raw, list)
         else []
     )
+    unrecognized_raw = data.get("unrecognized_allow_changed")
+    unrecognized_allow_changed = (
+        [str(x) for x in unrecognized_raw]
+        if isinstance(unrecognized_raw, list)
+        else []
+    )
 
     return ParitySummary(
         verdict=verdict,
@@ -961,42 +1164,113 @@ def parse_parity_json(json_path: Path) -> Optional[ParitySummary]:
         counts_summary=counts_summary,
         allow_all=bool(data.get("allow_all", False)),
         allow_changed=allow_changed,
+        unrecognized_allow_changed=unrecognized_allow_changed,
         unexpected_configs=unexpected_configs,
         error_configs=error_configs,
         build_error=str(build_error) if build_error else None,
     )
 
 
-def _prepare_work_root(explicit_work_dir: Optional[str]) -> Tuple[Path, bool]:
+def _is_same_or_subpath(child: Path, parent: Path) -> bool:
+    child_norm = os.path.normcase(os.path.abspath(os.fspath(child)))
+    parent_norm = os.path.normcase(os.path.abspath(os.fspath(parent)))
+    try:
+        return os.path.commonpath([child_norm, parent_norm]) == parent_norm
+    except ValueError:
+        return False
+
+
+def _remove_path_strict(path: Path) -> None:
+    if not path.exists() and not path.is_symlink():
+        return
+    try:
+        if path.is_symlink() or path.is_file():
+            path.unlink()
+        else:
+            _rmtree_robust(path, strict=True)
+    except OSError as exc:
+        raise RuntimeError(f"Failed to clean path '{path}': {exc}") from exc
+
+
+def _prepare_work_root(
+    explicit_work_dir: Optional[str], repo_root: Path
+) -> Tuple[Path, bool]:
     if explicit_work_dir:
         work_root = Path(explicit_work_dir).resolve()
-        work_root.mkdir(parents=True, exist_ok=True)
+        if _is_same_or_subpath(work_root, repo_root):
+            raise RuntimeError(
+                f"--work-dir '{work_root}' must be outside the repository root "
+                f"'{repo_root}' to keep the working tree and existing build/ untouched."
+            )
         for sub in ("build", "parity-work"):
-            _rmtree_robust(work_root / sub, strict=True)
-        report_json = work_root / "parity-report.json"
-        if report_json.exists():
-            report_json.unlink()
+            if _is_same_or_subpath(repo_root, work_root / sub):
+                raise RuntimeError(
+                    f"--work-dir '{work_root}' overlaps the repository root '{repo_root}'."
+                )
+        if (work_root.exists() or work_root.is_symlink()) and not work_root.is_dir():
+            raise RuntimeError(
+                f"Invalid --work-dir '{work_root}': path exists and is not a directory."
+            )
+        try:
+            work_root.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            raise RuntimeError(
+                f"Failed to create --work-dir '{work_root}': {exc}"
+            ) from exc
+        for sub in ("build", "parity-work", "parity-report.json"):
+            _remove_path_strict(work_root / sub)
         return work_root, False
 
     return Path(tempfile.mkdtemp(prefix="adef-verify-")).resolve(), True
 
 
-def _apply_env_overrides(
-    overrides: Mapping[str, Optional[str]],
+def _python_clean_env(
+    extra_overrides: Optional[Mapping[str, Optional[str]]] = None,
 ) -> Dict[str, str]:
-    env = os.environ.copy()
-    for key, val in overrides.items():
-        if val is None:
-            env.pop(key, None)
+    overrides: Dict[str, Optional[str]] = {}
+    if extra_overrides:
+        overrides.update(extra_overrides)
+    overrides["PYTHONDONTWRITEBYTECODE"] = "1"
+    return _apply_env_overrides(overrides)
+
+
+def _parse_cmake_bool(raw: str) -> Optional[bool]:
+    upper = raw.strip().upper()
+    if upper in _CMAKE_TRUE_VALUES:
+        return True
+    if upper in _CMAKE_FALSE_VALUES or upper.endswith("-NOTFOUND"):
+        return False
+    return None
+
+
+def _resolve_effective_cmake_bool(
+    cli_flag: bool,
+    var_name: str,
+    preset_cache: Mapping[str, str],
+    cmake_args: Sequence[str],
+) -> bool:
+    value = False
+    if var_name in preset_cache:
+        parsed = _parse_cmake_bool(preset_cache[var_name])
+        if parsed is not None:
+            value = parsed
+    if cli_flag:
+        value = True
+    prefix = f"-D{var_name}"
+    for arg in cmake_args:
+        if not arg.startswith(prefix):
+            continue
+        rest = arg[len(prefix) :]
+        if rest.startswith("="):
+            raw_val = rest[1:]
+        elif rest.startswith(":") and "=" in rest:
+            raw_val = rest.split("=", 1)[1]
         else:
-            env[key] = val
-    return env
-
-
-def _python_clean_env() -> Dict[str, str]:
-    env = os.environ.copy()
-    env["PYTHONDONTWRITEBYTECODE"] = "1"
-    return env
+            continue
+        parsed = _parse_cmake_bool(raw_val)
+        if parsed is not None:
+            value = parsed
+    return value
 
 
 def _emit_stage_progress(
@@ -1058,16 +1332,34 @@ def execute_verification(
         if args.generator is not None
         else (resolved_preset.generator if resolved_preset else None)
     )
+    effective_compiler = (
+        args.compiler
+        if args.compiler is not None
+        else (resolved_preset.compiler if resolved_preset else None)
+    )
+    preset_cache = resolved_preset.cache_variables if resolved_preset else {}
+    effective_warnings_as_errors = _resolve_effective_cmake_bool(
+        args.warnings_as_errors,
+        "ADEF_WARNINGS_AS_ERRORS",
+        preset_cache,
+        args.cmake_arg or [],
+    )
+    effective_shared_libs = _resolve_effective_cmake_bool(
+        args.shared,
+        "BUILD_SHARED_LIBS",
+        preset_cache,
+        args.cmake_arg or [],
+    )
     parity_build_type = args.parity_build_type or "Release"
     platform_info = f"{platform.system()} {platform.machine()}"
 
-    work_root, created_temp = _prepare_work_root(args.work_dir)
+    work_root, created_temp = _prepare_work_root(args.work_dir, repo_root)
     build_dir = work_root / "build"
     parity_work_dir = work_root / "parity-work"
     parity_json_out = work_root / "parity-report.json"
 
     stages: List[StageResult] = []
-    compiler_info = args.compiler or "default C++ compiler"
+    compiler_info = effective_compiler or "default C++ compiler"
     parity_summary = ParitySummary(
         verdict=STATUS_SKIPPED,
         counts_summary="quick mode" if mode == MODE_QUICK else "not run",
@@ -1096,7 +1388,7 @@ def execute_verification(
             cmake_args=args.cmake_arg or [],
         )
         cfg_out = command_runner(cfg_cmd, repo_root, None)
-        compiler_info = extract_compiler_info(cfg_out.output, args.compiler)
+        compiler_info = extract_compiler_info(cfg_out.output, effective_compiler)
         if cfg_out.return_code == 0:
             cfg_summary = f"Configured ({compiler_info}, {effective_build_type})"
             cfg_stage = StageResult(
@@ -1143,7 +1435,12 @@ def execute_verification(
             if stream is not None:
                 stream.write(f"[{stage_idx}/{total_planned}] {STAGE_LABELS[STAGE_BUILD]} ...\n")
                 stream.flush()
-            bld_out = command_runner(bld_cmd, repo_root, None)
+            bld_env = (
+                _apply_env_overrides(resolved_preset.build_env)
+                if resolved_preset and resolved_preset.build_env
+                else None
+            )
+            bld_out = command_runner(bld_cmd, repo_root, bld_env)
             if bld_out.return_code == 0:
                 bld_stage = StageResult(
                     stage_id=STAGE_BUILD,
@@ -1276,7 +1573,7 @@ def execute_verification(
             parity_json_out=parity_json_out,
             parity_build_type=parity_build_type,
             generator=effective_generator,
-            compiler=args.compiler,
+            compiler=effective_compiler,
             build_jobs=args.build_jobs,
             allow_changed=args.allow_changed or [],
             base_ref=args.base_ref,
@@ -1324,11 +1621,22 @@ def execute_verification(
                         f"[{stage_idx}/{total_planned}] {STAGE_LABELS[STAGE_PARITY]} ...\n"
                     )
                     stream.flush()
-                parity_out = command_runner(parity_cmd, repo_root, _python_clean_env())
+                parity_env = _python_clean_env(
+                    resolved_preset.configure_env if resolved_preset else None
+                )
+                parity_out = command_runner(parity_cmd, repo_root, parity_env)
                 parsed_parity = parse_parity_json(parity_json_out)
 
                 if parity_out.return_code == 0 and parsed_parity is not None and parsed_parity.verdict != STATUS_FAIL:
                     parity_summary = parsed_parity
+                    pass_detail = (
+                        f"{parsed_parity.verdict} ({parsed_parity.counts_summary})"
+                    )
+                    if parsed_parity.unrecognized_allow_changed:
+                        pass_detail += (
+                            "; warning: unrecognized allow-changed: "
+                            + ", ".join(parsed_parity.unrecognized_allow_changed)
+                        )
                     parity_stage = StageResult(
                         stage_id=STAGE_PARITY,
                         label=STAGE_LABELS[STAGE_PARITY],
@@ -1336,7 +1644,7 @@ def execute_verification(
                         duration_seconds=parity_out.duration_seconds,
                         command=parity_cmd,
                         return_code=0,
-                        summary=f"{parsed_parity.verdict} ({parsed_parity.counts_summary})",
+                        summary=pass_detail,
                         output=parity_out.output,
                     )
                 else:
@@ -1349,6 +1657,7 @@ def execute_verification(
                             counts_summary=parsed_parity.counts_summary,
                             allow_all=parsed_parity.allow_all,
                             allow_changed=parsed_parity.allow_changed,
+                            unrecognized_allow_changed=parsed_parity.unrecognized_allow_changed,
                             unexpected_configs=parsed_parity.unexpected_configs,
                             error_configs=parsed_parity.error_configs,
                             build_error=parsed_parity.build_error,
@@ -1363,6 +1672,11 @@ def execute_verification(
                             detail += (
                                 "; errors: "
                                 + ", ".join(parsed_parity.error_configs)
+                            )
+                        if parsed_parity.unrecognized_allow_changed:
+                            detail += (
+                                "; warning: unrecognized allow-changed: "
+                                + ", ".join(parsed_parity.unrecognized_allow_changed)
                             )
                     elif parity_out.return_code == 0:
                         parity_summary = ParitySummary(
@@ -1402,10 +1716,10 @@ def execute_verification(
             build_type=effective_build_type,
             parity_build_type=parity_build_type,
             generator=effective_generator,
-            compiler=args.compiler,
+            compiler=effective_compiler,
             compiler_info=compiler_info,
-            warnings_as_errors=args.warnings_as_errors,
-            shared_libs=args.shared,
+            warnings_as_errors=effective_warnings_as_errors,
+            shared_libs=effective_shared_libs,
             allow_changed=list(args.allow_changed or []),
             platform_info=platform_info,
             work_dir=str(work_root),
@@ -1444,6 +1758,16 @@ def _format_parity_verdict_line(summary: ParitySummary) -> str:
     return f"{summary.verdict}{rev_note}{extra}"
 
 
+def _format_effective_allow_changed(report: VerificationReport) -> str:
+    if report.parity_summary.allow_all:
+        return "all"
+    if report.parity_summary.allow_changed:
+        return ", ".join(report.parity_summary.allow_changed)
+    if report.allow_changed:
+        return ", ".join(report.allow_changed)
+    return "none"
+
+
 def render_text_report(report: VerificationReport) -> str:
     """Render a concise plain-text verification summary for terminal display."""
     lines: List[str] = []
@@ -1461,11 +1785,16 @@ def render_text_report(report: VerificationReport) -> str:
         cfg_parts.append("shared_libs=ON")
     lines.append(f"Build:       {', '.join(cfg_parts)}")
     if report.mode == MODE_FULL:
-        allow_text = ", ".join(report.allow_changed) if report.allow_changed else "none"
+        allow_text = _format_effective_allow_changed(report)
         lines.append(
             f"Parity cfg:  build_type={report.parity_build_type}, allow_changed={allow_text}"
         )
     lines.append(f"Platform:    {report.platform_info}")
+    if report.parity_summary.unrecognized_allow_changed:
+        lines.append(
+            "WARNING:     Unrecognized --allow-changed entries ignored: "
+            + ", ".join(report.parity_summary.unrecognized_allow_changed)
+        )
     lines.append("")
 
     label_w = max((len(s.label) for s in report.stages), default=10)
@@ -1520,6 +1849,21 @@ def render_markdown_report(report: VerificationReport) -> str:
         f"shared: `{'ON' if report.shared_libs else 'OFF'}`, "
         f"warnings-as-errors: `{'ON' if report.warnings_as_errors else 'OFF'}`) |"
     )
+    if report.mode == MODE_FULL:
+        if report.parity_summary.allow_all:
+            allow_md = "`all`"
+        elif report.parity_summary.allow_changed:
+            allow_md = ", ".join(
+                _md_code_span(item) for item in report.parity_summary.allow_changed
+            )
+        elif report.allow_changed:
+            allow_md = ", ".join(_md_code_span(item) for item in report.allow_changed)
+        else:
+            allow_md = "_none_"
+        lines.append(
+            f"| Parity configuration | `{report.parity_build_type}` "
+            f"(allow-changed: {allow_md}) |"
+        )
     lines.append(
         f"| Parity verdict | {_md_table_cell(_format_parity_verdict_line(report.parity_summary))} |"
     )
@@ -1530,6 +1874,15 @@ def render_markdown_report(report: VerificationReport) -> str:
     else:
         lines.append(f"| Overall verdict | **{verdict}** |")
     lines.append("")
+
+    if report.parity_summary.unrecognized_allow_changed:
+        unknown_md = ", ".join(
+            _md_code_span(u) for u in report.parity_summary.unrecognized_allow_changed
+        )
+        lines.append(
+            f"> **Warning:** Unrecognized `--allow-changed` entries ignored: {unknown_md}"
+        )
+        lines.append("")
 
     lines.append("### Stages")
     lines.append("")
@@ -1596,6 +1949,9 @@ def report_to_dict(report: VerificationReport) -> Dict[str, Any]:
             "counts_summary": report.parity_summary.counts_summary,
             "allow_all": report.parity_summary.allow_all,
             "allow_changed": list(report.parity_summary.allow_changed),
+            "unrecognized_allow_changed": list(
+                report.parity_summary.unrecognized_allow_changed
+            ),
             "unexpected_configs": list(report.parity_summary.unexpected_configs),
             "error_configs": list(report.parity_summary.error_configs),
             "build_error": report.parity_summary.build_error,

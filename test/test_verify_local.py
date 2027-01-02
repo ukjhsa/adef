@@ -105,6 +105,9 @@ class TestCMakePresetsValidation(unittest.TestCase):
         self.assertEqual(
             tst_by_name["test-base"]["output"]["testOutputTruncation"], "middle"
         )
+        self.assertEqual(
+            tst_by_name["test-base"]["execution"]["noTestsAction"], "error"
+        )
 
         for name in EXPECTED_PRESETS:
             self.assertIn(name, cfg_by_name)
@@ -313,6 +316,115 @@ class TestPresetResolutionEdgeCases(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "Circular inheritance"):
                 vl.resolve_configure_preset(root, "a")
 
+    def test_preset_env_precedence_macros_compiler_and_windows_case_insensitivity(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "CMakePresets.json").write_text(
+                json.dumps(
+                    {
+                        "version": 12,
+                        "configurePresets": [
+                            {
+                                "name": "custom-tc",
+                                "generator": "Ninja",
+                                "cacheVariables": {
+                                    "CMAKE_BUILD_TYPE": "Release",
+                                    "CMAKE_CXX_COMPILER": "clang++",
+                                    "ADEF_WARNINGS_AS_ERRORS": "ON",
+                                    "BUILD_SHARED_LIBS": "ON",
+                                },
+                                "environment": {
+                                    "SDK_ROOT": "/opt/sdk",
+                                    "SHARED_VAR": "from-configure",
+                                    "Path": "$env{SDK_ROOT}/bin;$penv{PATH}",
+                                },
+                            }
+                        ],
+                        "buildPresets": [
+                            {
+                                "name": "build-base",
+                                "hidden": True,
+                                "environment": {
+                                    "SHARED_VAR": "from-build-base",
+                                    "BUILD_BASE_ONLY": "yes",
+                                },
+                            },
+                            {
+                                "name": "custom-tc",
+                                "inherits": "build-base",
+                                "configurePreset": "custom-tc",
+                                "configuration": "Release",
+                                "environment": {
+                                    "BUILD_EXTRA": "$env{SDK_ROOT}/build",
+                                },
+                            },
+                        ],
+                        "testPresets": [
+                            {
+                                "name": "test-parent",
+                                "hidden": True,
+                                "environment": {
+                                    "SHARED_VAR": "from-test-parent",
+                                    "INHERITED_ONLY": "keep",
+                                },
+                            },
+                            {
+                                "name": "custom-tc",
+                                "inherits": "test-parent",
+                                "configurePreset": "custom-tc",
+                                "configuration": "Release",
+                                "environment": {
+                                    "TEST_BIN": "$env{SDK_ROOT}/tests",
+                                    "asan_options": None,
+                                },
+                            },
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            base_env = {"PATH": "/usr/bin", "ASAN_OPTIONS": "detect_leaks=1"}
+            resolved = vl.resolve_configure_preset(
+                root, "custom-tc", base_env=base_env, case_insensitive_env=True
+            )
+            self.assertEqual(resolved.compiler, "clang++")
+            self.assertEqual(resolved.configure_env["Path"], "/opt/sdk/bin;/usr/bin")
+            # CMakePresets spec: inherited build/test env < configurePreset env < own env.
+            self.assertEqual(resolved.build_env["SHARED_VAR"], "from-configure")
+            self.assertEqual(resolved.build_env["BUILD_BASE_ONLY"], "yes")
+            self.assertEqual(resolved.build_env["BUILD_EXTRA"], "/opt/sdk/build")
+            self.assertEqual(resolved.test_env["SHARED_VAR"], "from-configure")
+            self.assertEqual(resolved.test_env["INHERITED_ONLY"], "keep")
+            self.assertEqual(resolved.test_env["TEST_BIN"], "/opt/sdk/tests")
+            self.assertIsNone(resolved.test_env["asan_options"])
+
+            applied = vl._apply_env_overrides(
+                resolved.test_env, base_env=base_env, case_insensitive=True
+            )
+            self.assertEqual(applied["PATH"], "/opt/sdk/bin;/usr/bin")
+            self.assertNotIn("Path", applied)
+            self.assertNotIn("ASAN_OPTIONS", applied)
+            self.assertNotIn("asan_options", applied)
+
+    def test_detect_repo_root_resolves_git_root_from_subdirectory_with_cmakelists(self) -> None:
+        # F:/adef/src contains src/CMakeLists.txt; detect_repo_root must still return REPO_ROOT.
+        old_nosys = os.environ.get("GIT_CONFIG_NOSYSTEM")
+        old_glob = os.environ.get("GIT_CONFIG_GLOBAL")
+        os.environ["GIT_CONFIG_NOSYSTEM"] = "1"
+        os.environ["GIT_CONFIG_GLOBAL"] = os.devnull
+        try:
+            self.assertEqual(vl.detect_repo_root(str(REPO_ROOT / "src")), REPO_ROOT)
+        finally:
+            if old_nosys is None:
+                os.environ.pop("GIT_CONFIG_NOSYSTEM", None)
+            else:
+                os.environ["GIT_CONFIG_NOSYSTEM"] = old_nosys
+            if old_glob is None:
+                os.environ.pop("GIT_CONFIG_GLOBAL", None)
+            else:
+                os.environ["GIT_CONFIG_GLOBAL"] = old_glob
+
 
 class TestCliAndCommandBuilders(unittest.TestCase):
     def test_mode_flags_and_mutual_exclusivity(self) -> None:
@@ -480,10 +592,8 @@ class TestCliAndCommandBuilders(unittest.TestCase):
         self.assertIn("Ninja", parity_cmd)
         self.assertIn("--compiler", parity_cmd)
         self.assertIn("clang++", parity_cmd)
-        self.assertIn("--allow-changed", parity_cmd)
-        self.assertIn("SaNSDE,SDE", parity_cmd)
-        self.assertIn("--base-ref", parity_cmd)
-        self.assertIn("origin/develop", parity_cmd)
+        self.assertIn("--allow-changed=SaNSDE,SDE", parity_cmd)
+        self.assertIn("--base-ref=origin/develop", parity_cmd)
         self.assertIn("--cmake-arg=-DCMAKE_CXX_FLAGS=-O2", parity_cmd)
         self.assertIn("--advisory", parity_cmd)
         self.assertIn("--verbose", parity_cmd)
@@ -517,6 +627,15 @@ class TestOutputParsersAndParityJson(unittest.TestCase):
             ),
             "20/22 tests passed (2 failed, exit 8)",
         )
+        # Prefer the final CTest summary line if earlier test output mimics the format.
+        self.assertEqual(
+            vl.summarize_ctest_output(
+                "100% tests passed, 0 tests failed out of 1\n"
+                "50% tests passed, 1 tests failed out of 2\n",
+                8,
+            ),
+            "1/2 tests passed (1 failed, exit 8)",
+        )
         self.assertEqual(
             vl.summarize_ctest_output("No tests were found!!!\n", 8),
             "No tests found (exit 8)",
@@ -526,6 +645,18 @@ class TestOutputParsersAndParityJson(unittest.TestCase):
         ok, msg = vl.summarize_unittest_output("Ran 42 tests in 1.234s\n\nOK\n", 0)
         self.assertTrue(ok)
         self.assertEqual(msg, "42 tests passed")
+
+        ok_ansi, msg_ansi = vl.summarize_unittest_output(
+            "Ran 7 tests in 0.123s\n\n\x1b[32mOK\x1b[0m\n", 0
+        )
+        self.assertTrue(ok_ansi)
+        self.assertEqual(msg_ansi, "7 tests passed")
+
+        ok_ansi_fail, msg_ansi_fail = vl.summarize_unittest_output(
+            "Ran 7 tests in 0.123s\n\n\x1b[31mFAILED (failures=2)\x1b[0m\n", 1
+        )
+        self.assertFalse(ok_ansi_fail)
+        self.assertIn("FAILED (failures=2)", msg_ansi_fail)
 
         ok_skip, msg_skip = vl.summarize_unittest_output(
             "Ran 10 tests in 0.500s\n\nOK (skipped=1)\n", 0
@@ -562,6 +693,7 @@ class TestOutputParsersAndParityJson(unittest.TestCase):
                         "advisory": False,
                         "allow_all": False,
                         "allow_changed": ["SaNSDE"],
+                        "unrecognized_allow_changed": ["TypoAlgo"],
                         "build_error": None,
                         "results": [
                             {"config_id": "jDE", "status": "BIT-EXACT", "allowed": True},
@@ -576,6 +708,7 @@ class TestOutputParsersAndParityJson(unittest.TestCase):
             self.assertEqual(summary.verdict, vl.STATUS_PASS)
             self.assertIn("1 BIT-EXACT", summary.counts_summary)
             self.assertIn("1 CHANGED (expected)", summary.counts_summary)
+            self.assertEqual(summary.unrecognized_allow_changed, ["TypoAlgo"])
             self.assertEqual(summary.unexpected_configs, [])
 
             adv_json = root / "advisory.json"
@@ -750,10 +883,117 @@ class TestStageOrchestrationAndFailureHandling(unittest.TestCase):
         self.assertIn("Ninja", parity_cmd)
         self.assertIn("--compiler", parity_cmd)
         self.assertIn("clang++", parity_cmd)
-        self.assertIn("--allow-changed", parity_cmd)
-        self.assertIn("SaNSDE", parity_cmd)
+        self.assertIn("--allow-changed=SaNSDE", parity_cmd)
         self.assertEqual(report.parity_summary.verdict, vl.STATUS_PASS)
         self.assertIn("1 BIT-EXACT", report.parity_summary.counts_summary)
+
+    def test_preset_forwards_build_env_compiler_and_configure_env_to_build_and_parity(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            repo = root / "repo"
+            repo.mkdir()
+            (repo / "CMakeLists.txt").write_text(
+                "cmake_minimum_required(VERSION 3.15)\nproject(dummy LANGUAGES CXX)\n",
+                encoding="utf-8",
+            )
+            (repo / "CMakePresets.json").write_text(
+                json.dumps(
+                    {
+                        "version": 12,
+                        "configurePresets": [
+                            {
+                                "name": "tc",
+                                "generator": "Ninja",
+                                "cacheVariables": {
+                                    "CMAKE_BUILD_TYPE": "Debug",
+                                    "CMAKE_CXX_COMPILER": "clang++-custom",
+                                    "ADEF_WARNINGS_AS_ERRORS": "ON",
+                                    "BUILD_SHARED_LIBS": "ON",
+                                },
+                                "environment": {
+                                    "CUSTOM_TOOLCHAIN_VAR": "from-cfg",
+                                },
+                            }
+                        ],
+                        "buildPresets": [
+                            {
+                                "name": "tc",
+                                "configurePreset": "tc",
+                                "configuration": "Debug",
+                                "environment": {"BUILD_ONLY_VAR": "from-build"},
+                            }
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            recorded: List[Tuple[List[str], Optional[Mapping[str, str]]]] = []
+
+            def fake_runner(
+                cmd: Sequence[str],
+                cwd: Optional[Path],
+                env: Optional[Mapping[str, str]],
+            ) -> vl.CommandOutcome:
+                cmd_list = list(cmd)
+                recorded.append((cmd_list, env))
+                if cmd_list[0] == "cmake" and "--build" not in cmd_list:
+                    return vl.CommandOutcome(0, "configured\n", 0.1)
+                if cmd_list[0] == "cmake":
+                    return vl.CommandOutcome(0, "built\n", 0.1)
+                if cmd_list[0] == "ctest":
+                    return vl.CommandOutcome(0, "100% tests passed out of 1\n", 0.1)
+                if "unittest" in cmd_list:
+                    return vl.CommandOutcome(0, "Ran 1 test in 0.01s\n\nOK\n", 0.01)
+                self._write_parity_report(
+                    cmd_list,
+                    {
+                        "passed": True,
+                        "advisory": False,
+                        "allow_all": False,
+                        "allow_changed": [],
+                        "unrecognized_allow_changed": ["BadAlgo"],
+                        "results": [
+                            {"config_id": "jDE", "status": "BIT-EXACT", "allowed": True}
+                        ],
+                    },
+                )
+                return vl.CommandOutcome(0, "parity ok\n", 0.1)
+
+            args = vl.build_arg_parser().parse_args(
+                ["--repo", str(repo), "--preset", "tc", "--allow-changed", "BadAlgo"]
+            )
+            report = vl.execute_verification(
+                args, command_runner=fake_runner, stream=io.StringIO()
+            )
+            self.assertTrue(report.passed)
+            self.assertEqual(report.compiler, "clang++-custom")
+            self.assertTrue(report.warnings_as_errors)
+            self.assertTrue(report.shared_libs)
+
+            # Stage 2 build receives both configure_env and build_env.
+            build_env = recorded[1][1]
+            assert build_env is not None
+            self.assertEqual(build_env["CUSTOM_TOOLCHAIN_VAR"], "from-cfg")
+            self.assertEqual(build_env["BUILD_ONLY_VAR"], "from-build")
+
+            # Stage 5 parity receives preset compiler and configure_env + PYTHONDONTWRITEBYTECODE.
+            parity_cmd, parity_env = recorded[4]
+            self.assertIn("--compiler", parity_cmd)
+            self.assertIn("clang++-custom", parity_cmd)
+            assert parity_env is not None
+            self.assertEqual(parity_env["CUSTOM_TOOLCHAIN_VAR"], "from-cfg")
+            self.assertEqual(parity_env["PYTHONDONTWRITEBYTECODE"], "1")
+
+            # Unrecognized allow-changed warning surfaces in stage summary, text, and Markdown.
+            self.assertEqual(report.parity_summary.unrecognized_allow_changed, ["BadAlgo"])
+            self.assertIn("BadAlgo", report.stages[-1].summary)
+            self.assertIn("BadAlgo", vl.render_text_report(report))
+            md = vl.render_markdown_report(report)
+            self.assertIn("BadAlgo", md)
+            self.assertIn("| Parity configuration |", md)
 
     def test_fail_fast_at_every_stage(self) -> None:
         for fail_stage in vl.ALL_STAGE_IDS:
@@ -953,6 +1193,42 @@ class TestStageOrchestrationAndFailureHandling(unittest.TestCase):
             self.assertTrue(rep_exp.passed)
             self.assertTrue(explicit.exists())
             self.assertFalse(stale.exists())
+
+    def test_prepare_work_root_rejects_repo_overlap_and_non_directory_paths(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td).resolve()
+            repo = root / "build" / "nested-repo"
+            repo.mkdir(parents=True)
+            (repo / "CMakeLists.txt").write_text("project(x)\n", encoding="utf-8")
+            existing_build = repo / "build"
+            existing_build.mkdir()
+            marker = existing_build / "keep.txt"
+            marker.write_text("must survive", encoding="utf-8")
+
+            # Repo root itself and any path inside repo must be rejected without touching build/.
+            with self.assertRaisesRegex(RuntimeError, "must be outside the repository root"):
+                vl._prepare_work_root(str(repo), repo)
+            with self.assertRaisesRegex(RuntimeError, "must be outside the repository root"):
+                vl._prepare_work_root(str(repo / "subdir"), repo)
+            # Parent dir whose build/ subdir contains repo must also be rejected.
+            with self.assertRaisesRegex(RuntimeError, "overlaps the repository root"):
+                vl._prepare_work_root(str(root), repo)
+            self.assertTrue(marker.is_file())
+
+            # Regular file path as --work-dir must raise RuntimeError cleanly.
+            regular_file = root / "not_a_dir.txt"
+            regular_file.write_text("file", encoding="utf-8")
+            with self.assertRaisesRegex(RuntimeError, "not a directory"):
+                vl._prepare_work_root(str(regular_file), repo)
+
+            # Stale directory at parity-report.json inside a valid external work-dir is cleaned.
+            safe_work = root / "safe-work"
+            (safe_work / "parity-report.json").mkdir(parents=True)
+            ((safe_work / "parity-report.json") / "nested.txt").write_text("x", encoding="utf-8")
+            prepared, created = vl._prepare_work_root(str(safe_work), repo)
+            self.assertEqual(prepared, safe_work)
+            self.assertFalse(created)
+            self.assertFalse((safe_work / "parity-report.json").exists())
 
 
 class TestReportingAndMain(unittest.TestCase):
@@ -1164,6 +1440,7 @@ class TestWorkspaceCleanlinessSubprocess(unittest.TestCase):
             _write_executable_wrapper(tools, "ctest", ctest_py)
 
             env = os.environ.copy()
+            env.pop("PYTHONDONTWRITEBYTECODE", None)
             env["PATH"] = str(tools) + os.pathsep + env.get("PATH", "")
             env["GIT_CONFIG_NOSYSTEM"] = "1"
             env["GIT_CONFIG_GLOBAL"] = os.devnull
