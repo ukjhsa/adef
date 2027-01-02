@@ -22,7 +22,6 @@ including example/fully_exp.json) against src/adef.cpp and internal invariants:
 from __future__ import annotations
 
 import argparse
-import copy
 import json
 import re
 import subprocess
@@ -40,6 +39,8 @@ DEFAULT_CONFIG_REFERENCE_EXAMPLE: str = "rand1bin_F0.5CR0.5.json"
 
 CAPACITY_FIELDS_UNDER_LP: Tuple[str, ...] = ("storage_size", "score_size", "object_size")
 POPULATION_COUNT_FIELDS: Tuple[str, ...] = ("number_of_objects", "number_of_functions")
+VALID_LP_MODES: frozenset[str] = frozenset({"fixed_period", "sliding_window"})
+VALID_MEMORY_RETENTIONS: frozenset[str] = frozenset({"reset", "rolling"})
 
 _CPP_COMMENT_OR_LITERAL_RE = re.compile(
     r'R"(?P<rdelim>[^\s()\\]{0,16})\([\s\S]*?\)(?P=rdelim)"'
@@ -169,7 +170,12 @@ def extract_registered_types(adef_cpp_path: Path) -> Tuple[Set[str], List[str]]:
     if not adef_cpp_path.is_file():
         raise RuntimeError(f"Missing PrototypeManager registry file: '{adef_cpp_path}'.")
 
-    source = adef_cpp_path.read_text(encoding="utf-8")
+    try:
+        source = adef_cpp_path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        raise RuntimeError(
+            f"Failed to read PrototypeManager registry file '{adef_cpp_path}': {exc}"
+        ) from exc
     cleaned = strip_cpp_comments(source)
 
     registered: Set[str] = set()
@@ -230,6 +236,26 @@ def discover_config_files(repo_root: Path) -> Tuple[List[Path], List[Finding]]:
                     remediation="Ensure built-in algorithm configs exist under 'example/*.json'.",
                 )
             )
+        else:
+            for required_example in (
+                DEFAULT_CONFIG_REFERENCE_EXAMPLE,
+                MATRIX_CONFIG_FILENAME,
+            ):
+                if not (example_dir / required_example).is_file():
+                    findings.append(
+                        Finding(
+                            rule="missing-config",
+                            file=f"example/{required_example}",
+                            json_path="$",
+                            message=(
+                                f"Required built-in example configuration "
+                                f"'example/{required_example}' is missing."
+                            ),
+                            remediation=(
+                                f"Restore 'example/{required_example}' under 'example/'."
+                            ),
+                        )
+                    )
         files.extend(example_files)
 
     return files, findings
@@ -408,15 +434,61 @@ def _check_repository_capacities(
         else:
             pop_size = raw_pop
 
-    def _walk(node: Any, cur_path: str, active_lp: Optional[int], lp_path: Optional[str]) -> None:
+    def _walk(
+        node: Any,
+        cur_path: str,
+        active_lp: Optional[int],
+        active_lp_mode: Optional[str],
+        lp_path: Optional[str],
+    ) -> None:
         nonlocal checks
         if isinstance(node, dict):
             cn = node.get("classname")
             next_lp = active_lp
+            next_lp_mode = active_lp_mode
             next_lp_path = lp_path
 
             if isinstance(cn, str) and cn.endswith("LearningPeriodFunction"):
                 checks += 1
+                if active_lp is not None or lp_path is not None:
+                    findings.append(
+                        Finding(
+                            rule="invalid-learning-period",
+                            file=rel_file,
+                            json_path=cur_path,
+                            message=(
+                                f"Nested {cn} inside an enclosing LearningPeriodFunction "
+                                f"({lp_path}) is not supported."
+                            ),
+                            remediation=(
+                                f"Remove nested LearningPeriodFunction at {cur_path} in {rel_file}."
+                            ),
+                        )
+                    )
+
+                raw_mode = node.get("mode")
+                parsed_mode: Optional[str] = "fixed_period"
+                if raw_mode is not None:
+                    if isinstance(raw_mode, str) and raw_mode in VALID_LP_MODES:
+                        parsed_mode = raw_mode
+                    else:
+                        parsed_mode = None
+                        findings.append(
+                            Finding(
+                                rule="invalid-learning-period",
+                                file=rel_file,
+                                json_path=f"{cur_path}.mode",
+                                message=(
+                                    f"Invalid {cn} 'mode': {_format_value(raw_mode)} "
+                                    f"(expected 'fixed_period' or 'sliding_window')."
+                                ),
+                                remediation=(
+                                    f"Set 'mode' to 'fixed_period' or 'sliding_window' "
+                                    f"(or omit for default 'fixed_period') at {cur_path} in {rel_file}."
+                                ),
+                            )
+                        )
+
                 raw_lp = node.get("learning_period")
                 if not _is_strict_int(raw_lp) or raw_lp <= 0:
                     findings.append(
@@ -435,10 +507,68 @@ def _check_repository_capacities(
                         )
                     )
                     next_lp = None
+                    next_lp_mode = parsed_mode
                     next_lp_path = f"{cur_path}.learning_period"
                 else:
                     next_lp = raw_lp
+                    next_lp_mode = parsed_mode
                     next_lp_path = f"{cur_path}.learning_period"
+
+            is_memory_backed_fn = isinstance(cn, str) and (
+                cn.endswith("MedianFunction")
+                or cn.endswith("RouletteWheelSelectionFunction")
+                or cn == "WeightedAverageFunction"
+            )
+            effective_retention: Optional[str] = None
+            if is_memory_backed_fn or "memory_retention" in node:
+                raw_retention = node.get("memory_retention")
+                if raw_retention is None:
+                    effective_retention = "reset"
+                elif (
+                    isinstance(raw_retention, str)
+                    and raw_retention in VALID_MEMORY_RETENTIONS
+                ):
+                    effective_retention = raw_retention
+                else:
+                    checks += 1
+                    findings.append(
+                        Finding(
+                            rule="invalid-memory-retention",
+                            file=rel_file,
+                            json_path=f"{cur_path}.memory_retention",
+                            message=(
+                                f"Invalid 'memory_retention': {_format_value(raw_retention)} "
+                                f"(expected 'reset' or 'rolling')."
+                            ),
+                            remediation=(
+                                f"Set 'memory_retention' to 'reset' or 'rolling' "
+                                f"(or omit for default 'reset') at {cur_path} in {rel_file}."
+                            ),
+                        )
+                    )
+
+                if (
+                    effective_retention == "rolling"
+                    and next_lp_mode == "sliding_window"
+                ):
+                    checks += 1
+                    findings.append(
+                        Finding(
+                            rule="invalid-memory-retention",
+                            file=rel_file,
+                            json_path=f"{cur_path}.memory_retention",
+                            message=(
+                                f"'memory_retention': 'rolling' cannot be combined with "
+                                f"enclosing LearningPeriodFunction 'mode': 'sliding_window' "
+                                f"({next_lp_path})."
+                            ),
+                            remediation=(
+                                f"Use 'memory_retention': 'reset' under 'sliding_window' "
+                                f"or switch the enclosing LearningPeriodFunction to 'fixed_period' "
+                                f"in {rel_file}."
+                            ),
+                        )
+                    )
 
             if isinstance(cn, str):
                 required_count_key: Optional[str] = None
@@ -476,7 +606,11 @@ def _check_repository_capacities(
                     expected_hint = (
                         f"population_size({pop_size}) * learning_period({next_lp}) = "
                         f"{pop_size * next_lp}"
-                        if (pop_size is not None and next_lp is not None)
+                        if (
+                            pop_size is not None
+                            and next_lp is not None
+                            and effective_retention != "rolling"
+                        )
                         else "a positive integer"
                     )
                     findings.append(
@@ -556,7 +690,11 @@ def _check_repository_capacities(
                             ),
                         )
                     )
-                elif pop_size is not None and next_lp is not None:
+                elif (
+                    pop_size is not None
+                    and next_lp is not None
+                    and effective_retention != "rolling"
+                ):
                     expected_cap = pop_size * next_lp
                     if raw_cap != expected_cap:
                         findings.append(
@@ -576,15 +714,35 @@ def _check_repository_capacities(
                             )
                         )
 
+            is_roulette = isinstance(cn, str) and cn.endswith(
+                "RouletteWheelSelectionFunction"
+            )
             for key, value in node.items():
-                if key in ("classname", "learning_period") + POPULATION_COUNT_FIELDS + CAPACITY_FIELDS_UNDER_LP:
+                if (
+                    key
+                    in ("classname", "learning_period", "mode", "memory_retention")
+                    + POPULATION_COUNT_FIELDS
+                    + CAPACITY_FIELDS_UNDER_LP
+                ):
                     continue
-                _walk(value, f"{cur_path}.{key}", next_lp, next_lp_path)
+                # RouletteWheelSelectionFunction stores candidate objects in valued_objects_,
+                # outside BaseFunction::functions_, so an enclosing LP consolidate() chain
+                # does not propagate into candidate entries.
+                if is_roulette and key == "object":
+                    _walk(value, f"{cur_path}.{key}", None, None, None)
+                else:
+                    _walk(
+                        value,
+                        f"{cur_path}.{key}",
+                        next_lp,
+                        next_lp_mode,
+                        next_lp_path,
+                    )
         elif isinstance(node, list):
             for idx, item in enumerate(node):
-                _walk(item, f"{cur_path}[{idx}]", active_lp, lp_path)
+                _walk(item, f"{cur_path}[{idx}]", active_lp, active_lp_mode, lp_path)
 
-    _walk(repo_obj, repo_path, None, None)
+    _walk(repo_obj, repo_path, None, None, None)
     return checks
 
 
@@ -668,6 +826,36 @@ def _validate_structure_and_extract_experiments(
                 )
             )
             continue
+        prob = repo.get("Problem")
+        if not isinstance(prob, dict):
+            findings.append(
+                Finding(
+                    rule="invalid-structure",
+                    file=rel_file,
+                    json_path=f"{exp_path}.Repository.Problem",
+                    message="Repository is missing a valid 'Problem' object.",
+                    remediation=(
+                        f"Add a 'Problem' object with a registered 'classname' at "
+                        f"{exp_path}.Repository in {rel_file}."
+                    ),
+                )
+            )
+            continue
+        prob_cn = prob.get("classname")
+        if not isinstance(prob_cn, str) or not prob_cn.strip():
+            findings.append(
+                Finding(
+                    rule="invalid-structure",
+                    file=rel_file,
+                    json_path=f"{exp_path}.Repository.Problem.classname",
+                    message="Repository.Problem.classname must be a non-empty string.",
+                    remediation=(
+                        f"Set a registered Problem 'classname' string at "
+                        f"{exp_path}.Repository.Problem in {rel_file}."
+                    ),
+                )
+            )
+            continue
         valid_repos.append((idx, repo))
 
     return valid_repos
@@ -745,32 +933,47 @@ def _check_cross_file_alignment(
             standalone_by_alg[alg_name] = (rel_file, repo_obj)
 
     # 1. config.json vs example/rand1bin_F0.5CR0.5.json
-    if (
-        DEFAULT_CONFIG_FILENAME in parsed_repos_by_rel
-        and DEFAULT_CONFIG_REFERENCE_EXAMPLE in standalone_by_filename
-        and len(parsed_repos_by_rel[DEFAULT_CONFIG_FILENAME]) == 1
-    ):
-        checks += 1
-        cfg_repo = parsed_repos_by_rel[DEFAULT_CONFIG_FILENAME][0][1]
-        ref_repo = standalone_by_filename[DEFAULT_CONFIG_REFERENCE_EXAMPLE]
-        for diff_path, actual_val, expected_val in collect_json_diffs(
-            cfg_repo, ref_repo, "$.System.Experiment[0].Repository"
-        ):
+    if DEFAULT_CONFIG_FILENAME in parsed_repos_by_rel:
+        cfg_repos = parsed_repos_by_rel[DEFAULT_CONFIG_FILENAME]
+        if len(cfg_repos) != 1:
+            checks += 1
             findings.append(
                 Finding(
-                    rule="default-config-drift",
+                    rule="default-config-layout",
                     file=DEFAULT_CONFIG_FILENAME,
-                    json_path=diff_path,
+                    json_path="$.System.Experiment",
                     message=(
-                        f"Differs from example/{DEFAULT_CONFIG_REFERENCE_EXAMPLE}: "
-                        f"got {_format_value(actual_val)}, expected {_format_value(expected_val)}."
+                        f"Default config '{DEFAULT_CONFIG_FILENAME}' must contain exactly 1 "
+                        f"Experiment (found {len(cfg_repos)})."
                     ),
                     remediation=(
-                        f"Align {DEFAULT_CONFIG_FILENAME} and "
-                        f"example/{DEFAULT_CONFIG_REFERENCE_EXAMPLE} at {diff_path}."
+                        f"Keep one default Experiment in {DEFAULT_CONFIG_FILENAME} aligned "
+                        f"with example/{DEFAULT_CONFIG_REFERENCE_EXAMPLE}."
                     ),
                 )
             )
+        elif DEFAULT_CONFIG_REFERENCE_EXAMPLE in standalone_by_filename:
+            checks += 1
+            cfg_repo = cfg_repos[0][1]
+            ref_repo = standalone_by_filename[DEFAULT_CONFIG_REFERENCE_EXAMPLE]
+            for diff_path, actual_val, expected_val in collect_json_diffs(
+                cfg_repo, ref_repo, "$.System.Experiment[0].Repository"
+            ):
+                findings.append(
+                    Finding(
+                        rule="default-config-drift",
+                        file=DEFAULT_CONFIG_FILENAME,
+                        json_path=diff_path,
+                        message=(
+                            f"Differs from example/{DEFAULT_CONFIG_REFERENCE_EXAMPLE}: "
+                            f"got {_format_value(actual_val)}, expected {_format_value(expected_val)}."
+                        ),
+                        remediation=(
+                            f"Align {DEFAULT_CONFIG_FILENAME} and "
+                            f"example/{DEFAULT_CONFIG_REFERENCE_EXAMPLE} at {diff_path}."
+                        ),
+                    )
+                )
 
     # 2. Backward-compatible aliases (e.g., example/SaDE.json -> example/SaDE_2005.json)
     for alias_name, canonical_name in sorted(ALIAS_TO_CANONICAL_FILE.items()):
@@ -791,10 +994,10 @@ def _check_cross_file_alignment(
 
         checks += 1
         alias_norm = _normalize_learning_period_default_mode(
-            copy.deepcopy(standalone_by_filename[alias_name])
+            standalone_by_filename[alias_name]
         )
         canonical_norm = _normalize_learning_period_default_mode(
-            copy.deepcopy(standalone_by_filename[canonical_name])
+            standalone_by_filename[canonical_name]
         )
         alias_norm.pop("algorithm_name", None)
         canonical_norm.pop("algorithm_name", None)
@@ -865,17 +1068,11 @@ def _check_cross_file_alignment(
             )
 
     # Problem matrix uniformity check across algorithms in fully_exp.json.
-    problem_lists_by_alg: Dict[str, List[str]] = {}
+    problem_sets_by_alg: Dict[str, Set[str]] = {}
     for alg_name, entries in sorted(matrix_by_alg.items()):
-        problems: List[str] = []
         seen_probs: Set[str] = set()
         for exp_idx, repo_obj in entries:
-            prob_obj = repo_obj.get("Problem")
-            prob_name = (
-                prob_obj.get("classname")
-                if isinstance(prob_obj, dict) and isinstance(prob_obj.get("classname"), str)
-                else "<missing>"
-            )
+            prob_name = repo_obj["Problem"]["classname"]
             if prob_name in seen_probs:
                 findings.append(
                     Finding(
@@ -892,18 +1089,15 @@ def _check_cross_file_alignment(
                     )
                 )
             seen_probs.add(prob_name)
-            problems.append(prob_name)
-        problem_lists_by_alg[alg_name] = problems
+        problem_sets_by_alg[alg_name] = seen_probs
 
-    if problem_lists_by_alg:
-        ref_alg = sorted(problem_lists_by_alg.keys())[0]
-        ref_problems = problem_lists_by_alg[ref_alg]
-        ref_set = set(ref_problems)
-        for alg_name, problems in sorted(problem_lists_by_alg.items()):
+    if problem_sets_by_alg:
+        ref_alg = sorted(problem_sets_by_alg.keys())[0]
+        ref_set = problem_sets_by_alg[ref_alg]
+        for alg_name, cur_set in sorted(problem_sets_by_alg.items()):
             if alg_name == ref_alg:
                 continue
             checks += 1
-            cur_set = set(problems)
             if cur_set != ref_set:
                 missing_probs = sorted(ref_set - cur_set)
                 extra_probs = sorted(cur_set - ref_set)
@@ -933,15 +1127,15 @@ def _check_cross_file_alignment(
         if alg_name not in standalone_by_alg:
             continue
         standalone_rel, standalone_repo = standalone_by_alg[alg_name]
-        expected_repo = copy.deepcopy(standalone_repo)
-        expected_repo.pop("Problem", None)
+        expected_repo = {
+            k: v for k, v in standalone_repo.items() if k != "Problem"
+        }
 
         # Group identical leaf diffs across problem copies of the same algorithm.
         grouped_diffs: Dict[Tuple[str, str, str], List[int]] = {}
         for exp_idx, repo_obj in entries:
             checks += 1
-            actual_repo = copy.deepcopy(repo_obj)
-            actual_repo.pop("Problem", None)
+            actual_repo = {k: v for k, v in repo_obj.items() if k != "Problem"}
             for diff_path, actual_val, expected_val in collect_json_diffs(
                 actual_repo, expected_repo, "Repository"
             ):
@@ -998,7 +1192,7 @@ def run_config_verification(repo_root: Path) -> ConfigCheckReport:
         try:
             raw_text = cfg_path.read_text(encoding="utf-8")
             data = json.loads(raw_text)
-        except (OSError, json.JSONDecodeError) as exc:
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
             report.findings.append(
                 Finding(
                     rule="json-parse",
@@ -1066,6 +1260,20 @@ def _md_cell(text: str) -> str:
     return re.sub(r"\s*\r?\n\s*", " ", text).strip().replace("|", "\\|")
 
 
+def _md_code_span(text: str) -> str:
+    single = _md_cell(text)
+    max_run = max((len(m.group(0)) for m in re.finditer(r"`+", single)), default=0)
+    delim = "`" * (max_run + 1)
+    needs_pad = (
+        single.startswith("`")
+        or single.endswith("`")
+        or (single.startswith(" ") and single.endswith(" "))
+    )
+    if needs_pad:
+        return f"{delim} {single} {delim}"
+    return f"{delim}{single}{delim}"
+
+
 def render_markdown_report(report: ConfigCheckReport) -> str:
     lines: List[str] = ["## Configuration & Registry Consistency Check", ""]
     lines.append("| Metric | Value |")
@@ -1089,7 +1297,8 @@ def render_markdown_report(report: ConfigCheckReport) -> str:
         lines.append("| --- | --- | --- | --- | --- |")
         for item in report.findings:
             lines.append(
-                f"| `{item.rule}` | `{_md_cell(item.file)}` | `{_md_cell(item.json_path)}` | "
+                f"| {_md_code_span(item.rule)} | {_md_code_span(item.file)} | "
+                f"{_md_code_span(item.json_path)} | "
                 f"{_md_cell(item.message)} | {_md_cell(item.remediation)} |"
             )
         lines.append("")

@@ -41,7 +41,22 @@ class TestRealRepositoryConsistency(unittest.TestCase):
         self.assertTrue(report.passed, vc.render_text_report(report))
         self.assertEqual(report.findings, [])
         self.assertGreaterEqual(report.registered_types_count, 100)
-        self.assertEqual(len(report.files_checked), 12)
+        self.assertGreaterEqual(len(report.files_checked), 12)
+        expected_core_files = {
+            "config.json",
+            "example/DEPD.json",
+            "example/ISADE.json",
+            "example/jDE.json",
+            "example/NSDE.json",
+            "example/rand1bin_F0.5CR0.5.json",
+            "example/SaDE.json",
+            "example/SaDE_2005.json",
+            "example/SaDE_2009.json",
+            "example/SaNSDE.json",
+            "example/SDE.json",
+            "example/fully_exp.json",
+        }
+        self.assertTrue(expected_core_files.issubset(set(report.files_checked)))
         self.assertGreater(report.classnames_checked, 7000)
         self.assertGreater(report.experiments_checked, 180)
         self.assertGreater(report.capacity_checks, 100)
@@ -348,6 +363,180 @@ class TestNegativeMutationDetection(unittest.TestCase):
                 errors="replace",
             )
             self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+
+    def test_detects_multi_experiment_default_config_and_missing_required_examples(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = _copy_minimal_repo(Path(td) / "repo")
+            cfg_path = repo / "config.json"
+            cfg = _read_json(cfg_path)
+            cfg["System"]["Experiment"].append(
+                json.loads(json.dumps(cfg["System"]["Experiment"][0]))
+            )
+            _write_json(cfg_path, cfg)
+
+            report = vc.run_config_verification(repo)
+            self.assertFalse(report.passed)
+            self.assertIn("default-config-layout", {f.rule for f in report.findings})
+
+        with tempfile.TemporaryDirectory() as td:
+            repo = _copy_minimal_repo(Path(td) / "repo")
+            (repo / "example" / "fully_exp.json").unlink()
+            (repo / "example" / "rand1bin_F0.5CR0.5.json").unlink()
+
+            report = vc.run_config_verification(repo)
+            self.assertFalse(report.passed)
+            missing_files = {
+                f.file for f in report.findings if f.rule == "missing-config"
+            }
+            self.assertEqual(
+                missing_files,
+                {"example/fully_exp.json", "example/rand1bin_F0.5CR0.5.json"},
+            )
+
+    def test_detects_missing_problem_in_standalone_and_non_utf8_files(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = _copy_minimal_repo(Path(td) / "repo")
+            jde_path = repo / "example" / "jDE.json"
+            jde = _read_json(jde_path)
+            del jde["System"]["Experiment"][0]["Repository"]["Problem"]
+            _write_json(jde_path, jde)
+
+            bad_encoding = repo / "example" / "non_utf8.json"
+            bad_encoding.write_bytes(b"\xff\xfe{ invalid utf-8")
+
+            report = vc.run_config_verification(repo)
+            self.assertFalse(report.passed)
+            rules = {f.rule for f in report.findings}
+            self.assertIn("invalid-structure", rules)
+            self.assertIn("json-parse", rules)
+            self.assertTrue(
+                any(
+                    f.file == "example/jDE.json" and f.json_path.endswith(".Problem")
+                    for f in report.findings
+                )
+            )
+
+            # Non-UTF-8 src/adef.cpp raises RuntimeError cleanly (CLI exit 2).
+            (repo / "src" / "adef.cpp").write_bytes(b"\xff\xfe invalid utf-8")
+            with self.assertRaises(RuntimeError):
+                vc.extract_registered_types(repo / "src" / "adef.cpp")
+
+    def test_learning_period_memory_retention_nesting_and_roulette_scope(self) -> None:
+        # 1. Valid fixed_period + rolling with custom trailing capacity K != pop * lp passes.
+        with tempfile.TemporaryDirectory() as td:
+            repo = _copy_minimal_repo(Path(td) / "repo")
+            for rel in ("example/SaDE_2005.json", "example/SaDE.json"):
+                path = repo / rel
+                doc = _read_json(path)
+                median = doc["System"]["Experiment"][0]["Repository"]["Crossover"]["CR"][
+                    "ControlFunction"
+                ]["Function"]["mean"]["object"]
+                median["memory_retention"] = "rolling"
+                median["storage_size"] = 120
+                _write_json(path, doc)
+
+            full_path = repo / "example" / "fully_exp.json"
+            full = _read_json(full_path)
+            for exp in full["System"]["Experiment"]:
+                if exp["Repository"]["algorithm_name"] == "SaDE_2005":
+                    median = exp["Repository"]["Crossover"]["CR"]["ControlFunction"][
+                        "Function"
+                    ]["mean"]["object"]
+                    median["memory_retention"] = "rolling"
+                    median["storage_size"] = 120
+            _write_json(full_path, full)
+
+            report = vc.run_config_verification(repo)
+            self.assertTrue(report.passed, vc.render_text_report(report))
+
+        # 2. Invalid sliding_window + rolling and nested LearningPeriodFunction are rejected.
+        with tempfile.TemporaryDirectory() as td:
+            repo = _copy_minimal_repo(Path(td) / "repo")
+            sade2009_path = repo / "example" / "SaDE_2009.json"
+            sade2009 = _read_json(sade2009_path)
+            sade2009["System"]["Experiment"][0]["Repository"]["Crossover"]["CR"][
+                "ControlFunction"
+            ]["Function"]["mean"]["object"]["memory_retention"] = "rolling"
+            _write_json(sade2009_path, sade2009)
+
+            sade2005_path = repo / "example" / "SaDE_2005.json"
+            sade2005 = _read_json(sade2005_path)
+            mean_lp = sade2005["System"]["Experiment"][0]["Repository"]["Crossover"]["CR"][
+                "ControlFunction"
+            ]["Function"]["mean"]
+            inner_median = mean_lp["object"]
+            mean_lp["object"] = {
+                "classname": "RealLearningPeriodFunction",
+                "learning_period": 10,
+                "object": inner_median,
+            }
+            _write_json(sade2005_path, sade2005)
+
+            report = vc.run_config_verification(repo)
+            self.assertFalse(report.passed)
+            rules = {f.rule for f in report.findings}
+            self.assertIn("invalid-memory-retention", rules)
+            self.assertIn("invalid-learning-period", rules)
+
+        # 3. RouletteWheelSelectionFunction.object candidates do not inherit outer LP scope.
+        with tempfile.TemporaryDirectory() as td:
+            repo = _copy_minimal_repo(Path(td) / "repo")
+            sansde_path = repo / "example" / "SaNSDE.json"
+            sansde = _read_json(sansde_path)
+            candidates = sansde["System"]["Experiment"][0]["Repository"]["Mutation"]["F"][
+                "ControlMechanism"
+            ]["ControlFunction"]["Function"]["object"]["object"]
+            candidates[0]["mean"] = {
+                "classname": "RealLearningPeriodFunction",
+                "learning_period": 10,
+                "object": {
+                    "classname": "RealMedianFunction",
+                    "storage_size": 500,
+                    "initial_value": 0.5,
+                },
+            }
+            _write_json(sansde_path, sansde)
+
+            # Update matching SaNSDE entries in fully_exp.json so only LP scope is tested.
+            full_path = repo / "example" / "fully_exp.json"
+            full = _read_json(full_path)
+            for exp in full["System"]["Experiment"]:
+                if exp["Repository"]["algorithm_name"] == "SaNSDE":
+                    exp["Repository"]["Mutation"]["F"]["ControlMechanism"][
+                        "ControlFunction"
+                    ]["Function"]["object"]["object"][0]["mean"] = json.loads(
+                        json.dumps(candidates[0]["mean"])
+                    )
+            _write_json(full_path, full)
+
+            report = vc.run_config_verification(repo)
+            self.assertTrue(report.passed, vc.render_text_report(report))
+
+    def test_markdown_report_safely_escapes_backticks_and_pipes(self) -> None:
+        report = vc.ConfigCheckReport(
+            repo_root="/repo",
+            files_checked=["example/weird`file.json"],
+            registered_types_count=10,
+            classnames_checked=1,
+            experiments_checked=1,
+            capacity_checks=1,
+            alignment_checks=0,
+            findings=[
+                vc.Finding(
+                    rule="unregistered-classname",
+                    file="example/weird`file.json",
+                    json_path="$.System.`key`|pipe",
+                    message="Unknown `Foo` | bar",
+                    remediation="Register `Foo` | fix path",
+                )
+            ],
+        )
+        md = vc.render_markdown_report(report)
+        self.assertIn("``example/weird`file.json``", md)
+        self.assertIn("``$.System.`key`\\|pipe``", md)
+        self.assertIn("Unknown `Foo` \\| bar", md)
 
 
 if __name__ == "__main__":
