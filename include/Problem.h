@@ -31,7 +31,7 @@ public:
 
     using Object = double;
 
-    enum ProblemKind
+    enum ProblemKind : int
     {
         MIN,
         MAX
