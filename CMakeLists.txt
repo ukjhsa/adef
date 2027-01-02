@@ -77,6 +77,7 @@ if(ADEF_ENABLE_ASAN OR ADEF_ENABLE_UBSAN)
     cmake_pop_check_state()
 
     if(NOT ${_adef_san_check_var})
+        unset(${_adef_san_check_var} CACHE)
         message(FATAL_ERROR
             "Requested sanitizer(s) '${_adef_sanitizers_csv}' failed compiler/linker probe "
             "for ${CMAKE_CXX_COMPILER_ID} (${CMAKE_CXX_COMPILER}). "
@@ -109,21 +110,40 @@ function(adef_apply_target_policy target_name)
         target_compile_options(${target_name} PRIVATE ${ADEF_SANITIZER_COMPILE_OPTIONS})
     endif()
     if(ADEF_SANITIZER_LINK_OPTIONS)
-        target_link_options(${target_name} PRIVATE ${ADEF_SANITIZER_LINK_OPTIONS})
+        get_target_property(_adef_target_type ${target_name} TYPE)
+        if(_adef_target_type STREQUAL "STATIC_LIBRARY")
+            target_link_options(${target_name} INTERFACE
+                "$<BUILD_INTERFACE:${ADEF_SANITIZER_LINK_OPTIONS}>"
+            )
+        elseif(_adef_target_type STREQUAL "SHARED_LIBRARY")
+            target_link_options(${target_name} PUBLIC
+                "$<BUILD_INTERFACE:${ADEF_SANITIZER_LINK_OPTIONS}>"
+            )
+        else()
+            target_link_options(${target_name} PRIVATE ${ADEF_SANITIZER_LINK_OPTIONS})
+        endif()
     endif()
 endfunction()
 
 function(adef_add_cpp_test test_name)
-    cmake_parse_arguments(ARG
+    cmake_policy(PUSH)
+    if(POLICY CMP0174)
+        cmake_policy(SET CMP0174 NEW)
+    endif()
+    cmake_parse_arguments(PARSE_ARGV 1 ARG
         "NEEDS_SOURCE_DIR"
         "TIMEOUT"
         "SOURCES;COMPILE_DEFINITIONS"
-        ${ARGN}
     )
+    cmake_policy(POP)
 
     if(ARG_UNPARSED_ARGUMENTS)
         message(FATAL_ERROR
             "adef_add_cpp_test(${test_name}): unexpected arguments: ${ARG_UNPARSED_ARGUMENTS}")
+    endif()
+    if(ARG_KEYWORDS_MISSING_VALUES)
+        message(FATAL_ERROR
+            "adef_add_cpp_test(${test_name}): missing values for keywords: ${ARG_KEYWORDS_MISSING_VALUES}")
     endif()
 
     if(NOT ARG_SOURCES)
