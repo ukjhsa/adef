@@ -1,0 +1,237 @@
+{
+  "$schema": "https://raw.githubusercontent.com/Kitware/CMake/v4.4.6/Help/manual/presets/schema.json",
+  "$comment": "Standard ADEF CMake presets (requires CMake >= 4.4 for --preset and --workflow; manual cmake -B build remains compatible with CMake >= 3.15).",
+  "version": 12,
+  "cmakeMinimumRequired": {
+    "major": 4,
+    "minor": 4,
+    "patch": 0
+  },
+  "configurePresets": [
+    {
+      "name": "base",
+      "hidden": true,
+      "binaryDir": "${sourceDir}/build/${presetName}",
+      "warnings": {
+        "unusedCli": true
+      },
+      "cacheVariables": {
+        "BUILD_TESTING": "ON",
+        "GENERATE_EXECUTABLE": "ON"
+      }
+    },
+    {
+      "name": "release",
+      "displayName": "Release",
+      "description": "Release build with tests using the default CMake generator",
+      "inherits": "base",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release"
+      }
+    },
+    {
+      "name": "debug",
+      "displayName": "Debug",
+      "description": "Debug build with tests using the default CMake generator",
+      "inherits": "base",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug"
+      }
+    },
+    {
+      "name": "debug-asan-ubsan",
+      "displayName": "Debug (ASan + UBSan)",
+      "description": "Debug static build with AddressSanitizer and UndefinedBehaviorSanitizer (non-MSVC GCC/Clang only)",
+      "inherits": "debug",
+      "cacheVariables": {
+        "BUILD_SHARED_LIBS": "OFF",
+        "ADEF_ENABLE_ASAN": "ON",
+        "ADEF_ENABLE_UBSAN": "ON"
+      }
+    },
+    {
+      "name": "ninja-release",
+      "displayName": "Release (Ninja)",
+      "description": "Release build with tests using the Ninja generator",
+      "inherits": "release",
+      "generator": "Ninja"
+    },
+    {
+      "name": "ninja-debug",
+      "displayName": "Debug (Ninja)",
+      "description": "Debug build with tests using the Ninja generator",
+      "inherits": "debug",
+      "generator": "Ninja"
+    },
+    {
+      "name": "ninja-debug-asan-ubsan",
+      "displayName": "Debug (ASan + UBSan, Ninja)",
+      "description": "Debug static build with AddressSanitizer and UndefinedBehaviorSanitizer using Ninja (non-MSVC GCC/Clang only)",
+      "inherits": "debug-asan-ubsan",
+      "generator": "Ninja"
+    }
+  ],
+  "buildPresets": [
+    {
+      "name": "release",
+      "displayName": "Build Release",
+      "configurePreset": "release",
+      "configuration": "Release"
+    },
+    {
+      "name": "debug",
+      "displayName": "Build Debug",
+      "configurePreset": "debug",
+      "configuration": "Debug"
+    },
+    {
+      "name": "debug-asan-ubsan",
+      "displayName": "Build Debug (ASan + UBSan)",
+      "configurePreset": "debug-asan-ubsan",
+      "configuration": "Debug"
+    },
+    {
+      "name": "ninja-release",
+      "displayName": "Build Release (Ninja)",
+      "configurePreset": "ninja-release",
+      "configuration": "Release"
+    },
+    {
+      "name": "ninja-debug",
+      "displayName": "Build Debug (Ninja)",
+      "configurePreset": "ninja-debug",
+      "configuration": "Debug"
+    },
+    {
+      "name": "ninja-debug-asan-ubsan",
+      "displayName": "Build Debug (ASan + UBSan, Ninja)",
+      "configurePreset": "ninja-debug-asan-ubsan",
+      "configuration": "Debug"
+    }
+  ],
+  "testPresets": [
+    {
+      "name": "test-base",
+      "hidden": true,
+      "output": {
+        "outputOnFailure": true,
+        "testOutputTruncation": "middle"
+      },
+      "execution": {
+        "noTestsAction": "error"
+      }
+    },
+    {
+      "name": "test-asan-ubsan-base",
+      "hidden": true,
+      "inherits": "test-base",
+      "configuration": "Debug",
+      "environment": {
+        "ASAN_OPTIONS": "halt_on_error=1",
+        "UBSAN_OPTIONS": "print_stacktrace=1:halt_on_error=1"
+      }
+    },
+    {
+      "name": "release",
+      "displayName": "Test Release",
+      "inherits": "test-base",
+      "configurePreset": "release",
+      "configuration": "Release"
+    },
+    {
+      "name": "debug",
+      "displayName": "Test Debug",
+      "inherits": "test-base",
+      "configurePreset": "debug",
+      "configuration": "Debug"
+    },
+    {
+      "name": "debug-asan-ubsan",
+      "displayName": "Test Debug (ASan + UBSan)",
+      "inherits": "test-asan-ubsan-base",
+      "configurePreset": "debug-asan-ubsan"
+    },
+    {
+      "name": "ninja-release",
+      "displayName": "Test Release (Ninja)",
+      "inherits": "test-base",
+      "configurePreset": "ninja-release",
+      "configuration": "Release"
+    },
+    {
+      "name": "ninja-debug",
+      "displayName": "Test Debug (Ninja)",
+      "inherits": "test-base",
+      "configurePreset": "ninja-debug",
+      "configuration": "Debug"
+    },
+    {
+      "name": "ninja-debug-asan-ubsan",
+      "displayName": "Test Debug (ASan + UBSan, Ninja)",
+      "inherits": "test-asan-ubsan-base",
+      "configurePreset": "ninja-debug-asan-ubsan"
+    }
+  ],
+  "workflowPresets": [
+    {
+      "name": "release",
+      "displayName": "Release Workflow",
+      "description": "Configure, build, and test using the release preset",
+      "steps": [
+        { "type": "configure", "name": "release" },
+        { "type": "build", "name": "release" },
+        { "type": "test", "name": "release" }
+      ]
+    },
+    {
+      "name": "debug",
+      "displayName": "Debug Workflow",
+      "description": "Configure, build, and test using the debug preset",
+      "steps": [
+        { "type": "configure", "name": "debug" },
+        { "type": "build", "name": "debug" },
+        { "type": "test", "name": "debug" }
+      ]
+    },
+    {
+      "name": "debug-asan-ubsan",
+      "displayName": "Debug (ASan + UBSan) Workflow",
+      "description": "Configure, build, and test with AddressSanitizer and UndefinedBehaviorSanitizer",
+      "steps": [
+        { "type": "configure", "name": "debug-asan-ubsan" },
+        { "type": "build", "name": "debug-asan-ubsan" },
+        { "type": "test", "name": "debug-asan-ubsan" }
+      ]
+    },
+    {
+      "name": "ninja-release",
+      "displayName": "Release Workflow (Ninja)",
+      "description": "Configure, build, and test using the ninja-release preset",
+      "steps": [
+        { "type": "configure", "name": "ninja-release" },
+        { "type": "build", "name": "ninja-release" },
+        { "type": "test", "name": "ninja-release" }
+      ]
+    },
+    {
+      "name": "ninja-debug",
+      "displayName": "Debug Workflow (Ninja)",
+      "description": "Configure, build, and test using the ninja-debug preset",
+      "steps": [
+        { "type": "configure", "name": "ninja-debug" },
+        { "type": "build", "name": "ninja-debug" },
+        { "type": "test", "name": "ninja-debug" }
+      ]
+    },
+    {
+      "name": "ninja-debug-asan-ubsan",
+      "displayName": "Debug (ASan + UBSan) Workflow (Ninja)",
+      "description": "Configure, build, and test with AddressSanitizer and UndefinedBehaviorSanitizer using Ninja",
+      "steps": [
+        { "type": "configure", "name": "ninja-debug-asan-ubsan" },
+        { "type": "build", "name": "ninja-debug-asan-ubsan" },
+        { "type": "test", "name": "ninja-debug-asan-ubsan" }
+      ]
+    }
+  ]
+}

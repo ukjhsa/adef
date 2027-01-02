@@ -37,7 +37,7 @@ Variable Representations
 - real encoding
 
 ## Requirements
-- [CMake](https://cmake.org/) 3.15 or the newer.
+- [CMake](https://cmake.org/) 3.15 or newer for manual builds (CMake 4.4 or newer for `CMakePresets.json` `--preset` and `--workflow` usage).
 - C++ compiler with C++17 supported.
 
 Tested environments:
@@ -50,6 +50,34 @@ Tested environments:
 	- Xcode 10.2 beta 3
 
 ## Build
+### Use CMake Presets
+The repository provides a top-level [`CMakePresets.json`](CMakePresets.json) (schema version 12, requiring CMake >= 4.4) with out-of-source build directories under `build/<preset>`:
+
+| Preset | Build Type | Generator | Sanitizers | Build Directory |
+| --- | --- | --- | --- | --- |
+| `release` | `Release` | Platform default | Off | `build/release` |
+| `debug` | `Debug` | Platform default | Off | `build/debug` |
+| `debug-asan-ubsan` | `Debug` (static) | Platform default | ASan + UBSan (GCC/Clang) | `build/debug-asan-ubsan` |
+| `ninja-release` | `Release` | `Ninja` | Off | `build/ninja-release` |
+| `ninja-debug` | `Debug` | `Ninja` | Off | `build/ninja-debug` |
+| `ninja-debug-asan-ubsan` | `Debug` (static) | `Ninja` | ASan + UBSan (GCC/Clang) | `build/ninja-debug-asan-ubsan` |
+
+Run configure, build, and CTest in a single workflow command:
+
+```sh
+cmake --workflow --preset release
+```
+
+Or run each step individually (pass extra flags such as `-DADEF_WARNINGS_AS_ERRORS=ON` or `-DCMAKE_CXX_COMPILER=clang++` during configure):
+
+```sh
+cmake --preset release
+cmake --build --preset release --parallel
+ctest --preset release
+```
+
+Use the `ninja-*` presets on environments that prefer or require Ninja (for example, `cmake --workflow --preset ninja-release`), or `debug-asan-ubsan` / `ninja-debug-asan-ubsan` on supported non-MSVC GCC/Clang toolchains. Local personal overrides can be placed in `CMakeUserPresets.json` (git-ignored).
+
 ### Use the terminal
 1. create the directory for building, suppose it is named `build`.
 1. change the current working directory to it.
@@ -169,6 +197,45 @@ For every single run of DE (e.g. jDE) to solve a certain function (e.g. Sphere),
 - jDE_Sphere_run1_CR.csv: CR values used in crossover
 - jDE_Sphere_run1_Parents.csv: fitness values of parents (target vectors)
 - jDE_Sphere_run1_Children.csv: fitness values of offspring (trial vectors)
+
+## Local Verification
+
+To run the complete local verification pipeline in a single command without touching your git state, working tree, or existing `build/` directories, run:
+
+```sh
+python3 scripts/verify_local.py
+```
+
+By default (`--mode full`), `scripts/verify_local.py` creates an isolated temporary directory outside the repository, executes all verification stages, prints a structured summary (including exact commands and parity verdict), and cleans up temporary files on exit:
+
+1. Out-of-source CMake configure
+2. Full target build
+3. Complete CTest suite (`--output-on-failure --no-tests=error`)
+4. Python verification script unit tests (`test/test_*.py`)
+5. Working-tree numerical & RNG parity verification against `merge-base` (`scripts/verify_parity.py --working-tree`)
+
+Common options:
+- Fast feedback loop during iteration (skips parity verification):
+  ```sh
+  python3 scripts/verify_local.py --quick
+  ```
+- Reuse a CMake preset while still building in an isolated temporary directory:
+  ```sh
+  python3 scripts/verify_local.py --preset ninja-release
+  python3 scripts/verify_local.py --preset debug-asan-ubsan --quick
+  ```
+- Select a generator, compiler, or CI-equivalent strictness flags:
+  ```sh
+  python3 scripts/verify_local.py --generator Ninja --compiler clang++ --warnings-as-errors
+  ```
+- Forward intentional parity allowlist overrides (same syntax as `verify_parity.py`):
+  ```sh
+  python3 scripts/verify_local.py --allow-changed SaNSDE,SDE
+  ```
+- Export a Markdown or JSON summary (for example, to include in pull request verification notes):
+  ```sh
+  python3 scripts/verify_local.py --markdown-out /tmp/verify-summary.md --json-out /tmp/verify-summary.json
+  ```
 
 ## Parity Verification
 
