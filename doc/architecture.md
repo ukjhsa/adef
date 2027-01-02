@@ -12,9 +12,9 @@ For in-depth class design and UML diagrams, see [documentation.md](documentation
 | --- | --- |
 | [`include/`](../include) | 125 public C++17 headers: core orchestration, DE operators, `cm/` parameter-control subsystem, `problem/` benchmarks, `util/math_tool.h`, and top-level entry [`include/adef.h`](../include/adef.h). |
 | [`src/`](../src) | 56 C++ implementation files plus [`src/CMakeLists.txt`](../src/CMakeLists.txt), including [`src/main.cpp`](../src/main.cpp) and Prototype registration in [`src/adef.cpp`](../src/adef.cpp). |
-| [`test/`](../test) | 21 C++ test suites registered via CTest and 2 Python `unittest` suites ([`test_verify_local.py`](../test/test_verify_local.py), [`test_verify_parity.py`](../test/test_verify_parity.py)). |
+| [`test/`](../test) | 21 C++ test suites registered via CTest and 3 Python `unittest` suites ([`test_verify_configs.py`](../test/test_verify_configs.py), [`test_verify_local.py`](../test/test_verify_local.py), [`test_verify_parity.py`](../test/test_verify_parity.py)). |
 | [`example/`](../example) | 11 JSON algorithm configurations (`DEPD`, `NSDE`, `SaDE`, `SaDE_2005`, `SaDE_2009`, `SaNSDE`, `jDE`, `ISADE`, `SDE`, `rand1bin_F0.5CR0.5`, and multi-algorithm `fully_exp`). |
-| [`scripts/`](../scripts) | [`verify_local.py`](../scripts/verify_local.py) (unified local build/test/parity runner) and [`verify_parity.py`](../scripts/verify_parity.py) (bit-for-bit numerical & RNG parity checker). |
+| [`scripts/`](../scripts) | [`verify_local.py`](../scripts/verify_local.py) (unified local build/test/config/parity runner), [`verify_configs.py`](../scripts/verify_configs.py) (JSON configuration & registry consistency checker), and [`verify_parity.py`](../scripts/verify_parity.py) (bit-for-bit numerical & RNG parity checker). |
 | [`doc/`](../doc) | Architecture map (`architecture.md`), supported algorithms ([`algorithms.md`](algorithms.md)), detailed documentation ([`documentation.md`](documentation.md)), and UML diagrams. |
 | [`.github/`](../.github) | CI workflows ([`cmake-multi-platform.yml`](../.github/workflows/cmake-multi-platform.yml), [`parity-check.yml`](../.github/workflows/parity-check.yml)) and [`PULL_REQUEST_TEMPLATE.md`](../.github/PULL_REQUEST_TEMPLATE.md). |
 | [`thirdparty/json/`](../thirdparty/json) | Vendored [nlohmann/json](https://github.com/nlohmann/json) (`json.hpp`), included as `SYSTEM` headers. |
@@ -97,7 +97,8 @@ All built-in single-algorithm configs use `DEReproduction`, `DEMutation` (`DERan
 - **Core, RNG, Problem & Statistics**: `test_parameters`, `test_random` (`NEEDS_SOURCE_DIR`), `test_problem_kind` (`NEEDS_SOURCE_DIR`), `test_statistics`, `test_system_statistics_ordering`.
 - **Direct C++ initialization**: `test_direct_init_foundations`, `test_direct_init_cm_and_functions`, `test_direct_init_orchestration` (`NEEDS_SOURCE_DIR`).
 
-**Python `unittest` suites (2 total under `test/`)**:
+**Python `unittest` suites (3 total under `test/`)**:
+- [`test/test_verify_configs.py`](../test/test_verify_configs.py): unit tests for `scripts/verify_configs.py` registry parsing, capacity checks, and cross-file drift detection.
 - [`test/test_verify_local.py`](../test/test_verify_local.py): unit tests for `scripts/verify_local.py` CLI parsing, preset resolution, stage orchestration, and reporting.
 - [`test/test_verify_parity.py`](../test/test_verify_parity.py): unit tests for `scripts/verify_parity.py` config discovery, `Parity-Allow-Changed` parsing, CSV diffing, and verdict evaluation.
 
@@ -110,7 +111,7 @@ All built-in single-algorithm configs use `DEReproduction`, `DEMutation` (`DERan
 | **Core or DE Operator `Prototype`** | 1. Add header under [`include/`](../include) (derive from `Prototype`, implement `setup()`, `clone()`, `clone_impl()`, and direct C++ constructors/setters as appropriate).<br>2. If not header-only, add `.cpp` under [`src/`](../src) and append it to `root_src` in [`src/CMakeLists.txt`](../src/CMakeLists.txt).<br>3. Include the header and call `pm.register_type(...)` inside `register_core_types()` or `register_evolution_types()` in [`src/adef.cpp`](../src/adef.cpp).<br>4. Add tests under [`test/`](../test) and register them in [`CMakeLists.txt`](../CMakeLists.txt). |
 | **`ControlMechanism` / `ControlUpdate` / `ControlSelection` / `Function` / `ScoringFunction`** | 1. Add header under [`include/cm/`](../include/cm) (`cm/`, `cf/`, `cs/`, `cu/`, `cf/func/`, or `cf/func/sf/`) and include it in [`include/cm/cm.h`](../include/cm/cm.h).<br>2. If not header-only, add `.cpp` under the matching [`src/cm/`](../src/cm) subdirectory and append it to `cm_src`, `cf_src`, `cs_src`, `cu_src`, or `func_src` in [`src/CMakeLists.txt`](../src/CMakeLists.txt).<br>3. Register all concrete / template-alias class names inside `register_control_mechanism_types()` in [`src/adef.cpp`](../src/adef.cpp).<br>4. Add unit/lifecycle tests under [`test/`](../test) and register via `adef_add_cpp_test(...)` in [`CMakeLists.txt`](../CMakeLists.txt). |
 | **`Problem`** | 1. Add header under [`include/problem/basic/`](../include/problem/basic) (deriving from `Problem` and passing the display name to `Problem("...")`) and include it in [`include/problem/problem.h`](../include/problem/problem.h).<br>2. If not header-only, add `.cpp` under `src/problem/basic/` and append it to `problem_src` in [`src/CMakeLists.txt`](../src/CMakeLists.txt).<br>3. Register the class name in `register_problem_types()` in [`src/adef.cpp`](../src/adef.cpp).<br>4. Cover default/direct initialization and behavior in [`test/test_direct_init_foundations.cpp`](../test/test_direct_init_foundations.cpp) (and [`test/test_problem_kind.cpp`](../test/test_problem_kind.cpp) if relevant). `scripts/verify_parity.py` auto-discovers `Problem::name()` from headers/sources and `src/adef.cpp`. |
-| **Adaptive DE Algorithm** | 1. Compose existing or newly registered `ControlMechanism` / `Function` / `ControlSelection` / `ControlUpdate` components.<br>2. Add a single-algorithm config `example/<Algorithm>.json` (auto-discovered by `scripts/verify_parity.py`).<br>3. Optionally add the algorithm to [`example/fully_exp.json`](../example/fully_exp.json).<br>4. Document references/config in [`doc/algorithms.md`](algorithms.md) and update the table in [`doc/architecture.md`](architecture.md).<br>5. Add a deterministic integration case in [`test/test_adaptive_de_integration.cpp`](../test/test_adaptive_de_integration.cpp). |
+| **Adaptive DE Algorithm** | 1. Compose existing or newly registered `ControlMechanism` / `Function` / `ControlSelection` / `ControlUpdate` components.<br>2. Add a single-algorithm config `example/<Algorithm>.json` (auto-discovered by `scripts/verify_parity.py`).<br>3. Add matching experiments for the algorithm to [`example/fully_exp.json`](../example/fully_exp.json) covering the shared benchmark problem matrix, and run `python3 scripts/verify_configs.py` to verify registry, capacity, and cross-file alignment.<br>4. Document references/config in [`doc/algorithms.md`](algorithms.md) and update the table in [`doc/architecture.md`](architecture.md).<br>5. Add a deterministic integration case in [`test/test_adaptive_de_integration.cpp`](../test/test_adaptive_de_integration.cpp). |
 | **C++ Test Target** | 1. Create `test/<test_name>.cpp`.<br>2. Add one line in [`CMakeLists.txt`](../CMakeLists.txt): `adef_add_cpp_test(<test_name> [NEEDS_SOURCE_DIR] [TIMEOUT <sec>])`. This automatically applies C++17, `/W4` or `-Wall -Wextra -Wpedantic`, `ADEF_WARNINGS_AS_ERRORS`, sanitizer flags, output directory, and `ADEF_DEFAULT_TEST_TIMEOUT` (`120` s default). |
 
 ---
@@ -129,15 +130,19 @@ Requires CMake >= 4.4 for `--preset` / `--workflow` (manual `cmake -B build` rem
 
 Runs out-of-source in an isolated temporary directory without modifying git state, tracked files, or existing `build/` folders:
 
-- **Full pre-PR gate** (configure + build + CTest + Python `unittest` + `verify_parity.py --working-tree`):
+- **Full pre-PR gate** (configure + build + CTest + Python `unittest` + `verify_configs.py` + `verify_parity.py --working-tree`):
   ```sh
   python3 scripts/verify_local.py
   ```
-- **Fast iteration** (skips parity):
+- **Fast iteration** (skips parity; still runs config consistency check):
   ```sh
   python3 scripts/verify_local.py --quick
   ```
 - **Common flags**: `--preset <name>`, `--generator Ninja`, `--compiler clang++`, `--warnings-as-errors`, `--shared`, `--allow-changed <ids|all>`, `--markdown-out <path>`, `--json-out <path>`.
+
+### Standalone Configuration & Registry Consistency Check ([`scripts/verify_configs.py`](../scripts/verify_configs.py))
+
+Validates `config.json` and all `example/*.json` (including `example/fully_exp.json`) against active `PrototypeManager` registrations in `src/adef.cpp`, enforces `population_size` and `learning_period` capacity alignment (`number_of_objects`, `number_of_functions`, `storage_size`, `score_size`, `object_size`), and detects drift between `example/fully_exp.json`, standalone `example/<Algorithm>.json`, `example/SaDE.json`, and `config.json`.
 
 ### Standalone Parity Verification ([`scripts/verify_parity.py`](../scripts/verify_parity.py))
 
@@ -147,5 +152,5 @@ Builds `merge-base` and `HEAD` (or `--working-tree`) under the same OS/compiler/
 
 | Workflow | Trigger | What It Verifies |
 | --- | --- | --- |
-| [`.github/workflows/cmake-multi-platform.yml`](../.github/workflows/cmake-multi-platform.yml) | `push` and `pull_request` to `develop` | Release matrix across `ubuntu-latest` (`g++`, `clang++`), `macos-latest` (`clang++`), and `windows-latest` (`cl`) for both `BUILD_SHARED_LIBS=OFF` and `ON` with `-DADEF_WARNINGS_AS_ERRORS=ON` (configure, build, CTest, `cmake --install`), plus Ubuntu `Debug` ASan/UBSan (`clang++` and `g++`, `detect_leaks=1:halt_on_error=1`). |
+| [`.github/workflows/cmake-multi-platform.yml`](../.github/workflows/cmake-multi-platform.yml) | `push` and `pull_request` to `develop` | Release matrix across `ubuntu-latest` (`g++`, `clang++`), `macos-latest` (`clang++`), and `windows-latest` (`cl`) for both `BUILD_SHARED_LIBS=OFF` and `ON` with `-DADEF_WARNINGS_AS_ERRORS=ON` (configure, build, CTest, `cmake --install`), Ubuntu `Debug` ASan/UBSan (`clang++` and `g++`, `detect_leaks=1:halt_on_error=1`), plus `config-and-scripts` (`scripts/verify_configs.py` and Python `unittest`). |
 | [`.github/workflows/parity-check.yml`](../.github/workflows/parity-check.yml) | `pull_request` to `develop` and `workflow_dispatch` | Runs `python3 -m unittest discover -s test -p "test_*.py" -v` and `python3 scripts/verify_parity.py --compiler g++ --build-type Release`, parses `Parity-Allow-Changed:` from the PR description, publishes the per-algorithm `BIT-EXACT` vs. `CHANGED` summary, and uploads report artifacts. |

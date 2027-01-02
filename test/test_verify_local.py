@@ -565,6 +565,24 @@ class TestCliAndCommandBuilders(unittest.TestCase):
             ],
         )
 
+        cfg_check_cmd = vl.build_config_check_command(
+            "/usr/bin/python3",
+            repo,
+            config_json_out=Path("/tmp/work/config-check-report.json"),
+        )
+        self.assertEqual(
+            cfg_check_cmd,
+            [
+                "/usr/bin/python3",
+                "-B",
+                str(repo / "scripts" / "verify_configs.py"),
+                "--repo",
+                str(repo),
+                "--json-out",
+                str(Path("/tmp/work/config-check-report.json")),
+            ],
+        )
+
         parity_cmd = vl.build_parity_command(
             python_executable="/usr/bin/python3",
             repo_root=repo,
@@ -674,6 +692,47 @@ class TestOutputParsersAndParityJson(unittest.TestCase):
         self.assertFalse(ok_fail)
         self.assertIn("FAILED (failures=1)", msg_fail)
 
+    def test_summarize_config_check_output(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            ok_missing, msg_missing = vl.summarize_config_check_output(
+                root / "missing.json", 0
+            )
+            self.assertFalse(ok_missing)
+            self.assertIn("without producing a valid JSON report", msg_missing)
+
+            ok_json = root / "ok.json"
+            ok_json.write_text(
+                json.dumps(
+                    {
+                        "passed": True,
+                        "files_checked": ["config.json", "example/jDE.json"],
+                        "experiments_checked": 2,
+                        "classnames_checked": 73,
+                        "findings": [],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            ok, msg = vl.summarize_config_check_output(ok_json, 0)
+            self.assertTrue(ok)
+            self.assertEqual(msg, "2 configs, 2 experiments, 73 classnames verified")
+
+            fail_json = root / "fail.json"
+            fail_json.write_text(
+                json.dumps(
+                    {
+                        "passed": False,
+                        "files_checked": ["config.json"],
+                        "findings": [{"rule": "unregistered-classname"}],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            ok_fail, msg_fail = vl.summarize_config_check_output(fail_json, 1)
+            self.assertFalse(ok_fail)
+            self.assertEqual(msg_fail, "1 inconsistency finding(s) (exit 1)")
+
     def test_parse_parity_json_verdicts(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
@@ -751,11 +810,26 @@ class TestOutputParsersAndParityJson(unittest.TestCase):
 
 
 class TestStageOrchestrationAndFailureHandling(unittest.TestCase):
-    def _write_parity_report(self, cmd: Sequence[str], payload: dict) -> None:
+    def _write_json_out(self, cmd: Sequence[str], payload: dict) -> None:
         idx = list(cmd).index("--json-out")
         Path(cmd[idx + 1]).write_text(json.dumps(payload), encoding="utf-8")
 
-    def test_quick_mode_with_preset_runs_four_stages_and_cleans_temp_dir(self) -> None:
+    def _write_config_ok(self, cmd: Sequence[str]) -> None:
+        self._write_json_out(
+            cmd,
+            {
+                "passed": True,
+                "files_checked": ["config.json", "example/jDE.json"],
+                "experiments_checked": 2,
+                "classnames_checked": 73,
+                "findings": [],
+            },
+        )
+
+    def _is_config_check_cmd(self, cmd: Sequence[str]) -> bool:
+        return any("verify_configs.py" in token for token in cmd)
+
+    def test_quick_mode_with_preset_runs_five_stages_and_cleans_temp_dir(self) -> None:
         recorded: List[Tuple[List[str], Optional[Path], Optional[Mapping[str, str]]]] = []
 
         def fake_runner(
@@ -775,6 +849,9 @@ class TestStageOrchestrationAndFailureHandling(unittest.TestCase):
                 return vl.CommandOutcome(
                     0, "100% tests passed, 0 tests failed out of 22\n", 0.5
                 )
+            if self._is_config_check_cmd(cmd_list):
+                self._write_config_ok(cmd_list)
+                return vl.CommandOutcome(0, "Verdict: PASS\n", 0.1)
             return vl.CommandOutcome(0, "Ran 35 tests in 0.200s\n\nOK\n", 0.2)
 
         parser = vl.build_arg_parser()
@@ -789,7 +866,7 @@ class TestStageOrchestrationAndFailureHandling(unittest.TestCase):
         self.assertEqual(report.build_type, "Debug")
         self.assertEqual(report.generator, "Ninja")
         self.assertEqual(report.compiler_info, "Clang 23.1.5")
-        self.assertEqual(len(recorded), 4)
+        self.assertEqual(len(recorded), 5)
         self.assertFalse(Path(report.work_dir).exists())
 
         # Configure uses --preset + isolated -B outside repo.
@@ -807,20 +884,24 @@ class TestStageOrchestrationAndFailureHandling(unittest.TestCase):
             ctest_env["UBSAN_OPTIONS"], "print_stacktrace=1:halt_on_error=1"
         )
 
-        # Python tests run with PYTHONDONTWRITEBYTECODE=1.
+        # Python tests and config check run with PYTHONDONTWRITEBYTECODE=1.
         py_env = recorded[3][2]
         assert py_env is not None
         self.assertEqual(py_env["PYTHONDONTWRITEBYTECODE"], "1")
+        cfg_check_env = recorded[4][2]
+        assert cfg_check_env is not None
+        self.assertEqual(cfg_check_env["PYTHONDONTWRITEBYTECODE"], "1")
 
         by_id = {s.stage_id: s for s in report.stages}
         self.assertEqual(by_id[vl.STAGE_CONFIGURE].status, vl.STATUS_PASS)
         self.assertEqual(by_id[vl.STAGE_BUILD].status, vl.STATUS_PASS)
         self.assertEqual(by_id[vl.STAGE_CTEST].status, vl.STATUS_PASS)
         self.assertEqual(by_id[vl.STAGE_PYTHON_TESTS].status, vl.STATUS_PASS)
+        self.assertEqual(by_id[vl.STAGE_CONFIG_CHECK].status, vl.STATUS_PASS)
         self.assertEqual(by_id[vl.STAGE_PARITY].status, vl.STATUS_SKIPPED)
         self.assertEqual(report.parity_summary.verdict, vl.STATUS_SKIPPED)
 
-    def test_full_mode_executes_all_five_stages_and_forwards_options(self) -> None:
+    def test_full_mode_executes_all_six_stages_and_forwards_options(self) -> None:
         recorded_cmds: List[List[str]] = []
 
         def fake_runner(
@@ -842,7 +923,10 @@ class TestStageOrchestrationAndFailureHandling(unittest.TestCase):
                 )
             if "unittest" in cmd_list:
                 return vl.CommandOutcome(0, "Ran 50 tests in 0.300s\n\nOK\n", 0.3)
-            self._write_parity_report(
+            if self._is_config_check_cmd(cmd_list):
+                self._write_config_ok(cmd_list)
+                return vl.CommandOutcome(0, "Verdict: PASS\n", 0.1)
+            self._write_json_out(
                 cmd_list,
                 {
                     "base_commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
@@ -876,8 +960,8 @@ class TestStageOrchestrationAndFailureHandling(unittest.TestCase):
         report = vl.execute_verification(args, command_runner=fake_runner, stream=io.StringIO())
 
         self.assertTrue(report.passed)
-        self.assertEqual(len(recorded_cmds), 5)
-        parity_cmd = recorded_cmds[4]
+        self.assertEqual(len(recorded_cmds), 6)
+        parity_cmd = recorded_cmds[5]
         self.assertIn("--working-tree", parity_cmd)
         self.assertIn("--generator", parity_cmd)
         self.assertIn("Ninja", parity_cmd)
@@ -947,7 +1031,10 @@ class TestStageOrchestrationAndFailureHandling(unittest.TestCase):
                     return vl.CommandOutcome(0, "100% tests passed out of 1\n", 0.1)
                 if "unittest" in cmd_list:
                     return vl.CommandOutcome(0, "Ran 1 test in 0.01s\n\nOK\n", 0.01)
-                self._write_parity_report(
+                if self._is_config_check_cmd(cmd_list):
+                    self._write_config_ok(cmd_list)
+                    return vl.CommandOutcome(0, "Verdict: PASS\n", 0.01)
+                self._write_json_out(
                     cmd_list,
                     {
                         "passed": True,
@@ -979,8 +1066,8 @@ class TestStageOrchestrationAndFailureHandling(unittest.TestCase):
             self.assertEqual(build_env["CUSTOM_TOOLCHAIN_VAR"], "from-cfg")
             self.assertEqual(build_env["BUILD_ONLY_VAR"], "from-build")
 
-            # Stage 5 parity receives preset compiler and configure_env + PYTHONDONTWRITEBYTECODE.
-            parity_cmd, parity_env = recorded[4]
+            # Stage 6 parity receives preset compiler and configure_env + PYTHONDONTWRITEBYTECODE.
+            parity_cmd, parity_env = recorded[5]
             self.assertIn("--compiler", parity_cmd)
             self.assertIn("clang++-custom", parity_cmd)
             assert parity_env is not None
@@ -1033,10 +1120,24 @@ class TestStageOrchestrationAndFailureHandling(unittest.TestCase):
                                     1, "Ran 10 tests in 0.1s\n\nFAILED (failures=1)\n", 0.1
                                 )
                             return vl.CommandOutcome(0, "Ran 10 tests in 0.1s\n\nOK\n", 0.1)
+                        if self._is_config_check_cmd(cmd_list):
+                            executed_stages.append(vl.STAGE_CONFIG_CHECK)
+                            if target_fail == vl.STAGE_CONFIG_CHECK:
+                                self._write_json_out(
+                                    cmd_list,
+                                    {
+                                        "passed": False,
+                                        "files_checked": ["config.json"],
+                                        "findings": [{"rule": "unregistered-classname"}],
+                                    },
+                                )
+                                return vl.CommandOutcome(1, "config drift\n", 0.1)
+                            self._write_config_ok(cmd_list)
+                            return vl.CommandOutcome(0, "Verdict: PASS\n", 0.1)
 
                         executed_stages.append(vl.STAGE_PARITY)
                         if target_fail == vl.STAGE_PARITY:
-                            self._write_parity_report(
+                            self._write_json_out(
                                 cmd_list,
                                 {
                                     "passed": False,
@@ -1096,8 +1197,12 @@ class TestStageOrchestrationAndFailureHandling(unittest.TestCase):
             if "unittest" in cmd_list:
                 executed.append(vl.STAGE_PYTHON_TESTS)
                 return vl.CommandOutcome(0, "Ran 15 tests in 0.1s\n\nOK\n", 0.1)
+            if self._is_config_check_cmd(cmd_list):
+                executed.append(vl.STAGE_CONFIG_CHECK)
+                self._write_config_ok(cmd_list)
+                return vl.CommandOutcome(0, "Verdict: PASS\n", 0.1)
             executed.append(vl.STAGE_PARITY)
-            self._write_parity_report(
+            self._write_json_out(
                 cmd_list,
                 {
                     "passed": True,
@@ -1128,19 +1233,32 @@ class TestStageOrchestrationAndFailureHandling(unittest.TestCase):
             if "unittest" in cmd_list:
                 executed2.append(vl.STAGE_PYTHON_TESTS)
                 return vl.CommandOutcome(0, "Ran 15 tests in 0.1s\n\nOK\n", 0.1)
+            if self._is_config_check_cmd(cmd_list):
+                executed2.append(vl.STAGE_CONFIG_CHECK)
+                self._write_config_ok(cmd_list)
+                return vl.CommandOutcome(0, "Verdict: PASS\n", 0.1)
             executed2.append(vl.STAGE_PARITY)
             return vl.CommandOutcome(2, "ERROR: git failed\n", 0.1)
 
         report2 = vl.execute_verification(args, command_runner=runner_cfg_fail, stream=io.StringIO())
         self.assertFalse(report2.passed)
-        self.assertEqual(executed2, [vl.STAGE_CONFIGURE, vl.STAGE_PYTHON_TESTS, vl.STAGE_PARITY])
+        self.assertEqual(
+            executed2,
+            [
+                vl.STAGE_CONFIGURE,
+                vl.STAGE_PYTHON_TESTS,
+                vl.STAGE_CONFIG_CHECK,
+                vl.STAGE_PARITY,
+            ],
+        )
         by_id = {s.stage_id: s for s in report2.stages}
         self.assertEqual(by_id[vl.STAGE_BUILD].status, vl.STATUS_SKIPPED)
         self.assertEqual(by_id[vl.STAGE_CTEST].status, vl.STATUS_SKIPPED)
         self.assertEqual(by_id[vl.STAGE_PYTHON_TESTS].status, vl.STATUS_PASS)
+        self.assertEqual(by_id[vl.STAGE_CONFIG_CHECK].status, vl.STATUS_PASS)
         self.assertEqual(by_id[vl.STAGE_PARITY].status, vl.STATUS_FAIL)
 
-    def test_zero_python_tests_and_missing_parity_json_fail_explicitly(self) -> None:
+    def test_zero_python_tests_and_missing_reports_fail_explicitly(self) -> None:
         def runner_bad(
             cmd: Sequence[str],
             cwd: Optional[Path],
@@ -1151,13 +1269,16 @@ class TestStageOrchestrationAndFailureHandling(unittest.TestCase):
                 return vl.CommandOutcome(0, "100% tests passed, 0 tests failed out of 1\n", 0.1)
             if "unittest" in cmd_list:
                 return vl.CommandOutcome(0, "Ran 0 tests in 0.000s\n\nOK\n", 0.1)
-            # Exits 0 without creating --json-out file.
+            # Both verify_configs and verify_parity exit 0 without creating --json-out files.
             return vl.CommandOutcome(0, "silent\n", 0.1)
 
         args = vl.build_arg_parser().parse_args(["--repo", str(REPO_ROOT), "--keep-going"])
         report = vl.execute_verification(args, command_runner=runner_bad, stream=io.StringIO())
         self.assertFalse(report.passed)
-        self.assertEqual(report.failed_stages, [vl.STAGE_PYTHON_TESTS, vl.STAGE_PARITY])
+        self.assertEqual(
+            report.failed_stages,
+            [vl.STAGE_PYTHON_TESTS, vl.STAGE_CONFIG_CHECK, vl.STAGE_PARITY],
+        )
 
     def test_keep_work_dir_and_explicit_work_dir_reuse(self) -> None:
         def ok_runner(
@@ -1168,6 +1289,9 @@ class TestStageOrchestrationAndFailureHandling(unittest.TestCase):
             cmd_list = list(cmd)
             if "unittest" in cmd_list:
                 return vl.CommandOutcome(0, "Ran 2 tests in 0.01s\n\nOK\n", 0.01)
+            if self._is_config_check_cmd(cmd_list):
+                self._write_config_ok(cmd_list)
+                return vl.CommandOutcome(0, "Verdict: PASS\n", 0.01)
             return vl.CommandOutcome(0, "100% tests passed, 0 tests failed out of 1\n", 0.01)
 
         args_keep = vl.build_arg_parser().parse_args(
@@ -1387,6 +1511,21 @@ class TestWorkspaceCleanlinessSubprocess(unittest.TestCase):
                 encoding="utf-8",
             )
             (repo / "scripts").mkdir()
+            (repo / "scripts" / "verify_configs.py").write_text(
+                "import json, pathlib, sys\n"
+                "args = sys.argv[1:]\n"
+                "json_out = pathlib.Path(args[args.index('--json-out') + 1])\n"
+                "json_out.parent.mkdir(parents=True, exist_ok=True)\n"
+                "json_out.write_text(json.dumps({\n"
+                "    'passed': True,\n"
+                "    'files_checked': ['config.json'],\n"
+                "    'experiments_checked': 1,\n"
+                "    'classnames_checked': 34,\n"
+                "    'findings': [],\n"
+                "}), encoding='utf-8')\n"
+                "print('Verdict:  PASS (0 inconsistencies found)')\n",
+                encoding="utf-8",
+            )
             (repo / "scripts" / "verify_parity.py").write_text(
                 "import json, pathlib, sys\n"
                 "args = sys.argv[1:]\n"
