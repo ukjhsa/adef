@@ -32,6 +32,7 @@
 
 # CMake
 build/
+CMakeUserPresets.json
 
 # Python
 __pycache__/

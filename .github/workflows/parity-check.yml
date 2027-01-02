@@ -38,8 +38,8 @@ jobs:
       with:
         fetch-depth: 0
 
-    - name: Verify parity script unit tests
-      run: python3 -m unittest discover -s test -p "test_verify_parity.py" -v
+    - name: Verify Python verification script unit tests
+      run: python3 -m unittest discover -s test -p "test_*.py" -v
 
     - name: Run numerical & RNG parity verification
       shell: bash

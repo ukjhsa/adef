@@ -17,5 +17,5 @@ Parity-Allow-Changed: none
 
 ## Verification
 
-- [ ] Built and ran CTest (`ctest --output-on-failure`), adding unit/regression tests for any bug fix or behavior change.
-- [ ] Ran local parity verification (`python3 scripts/verify_parity.py --working-tree`) to confirm the impact scope against `merge-base`.
+- [ ] Ran unified local verification (`python3 scripts/verify_local.py`, or manual CTest + Python unit tests + `python3 scripts/verify_parity.py --working-tree`), adding unit/regression tests for any bug fix or behavior change.
+- [ ] Confirmed numerical & RNG parity impact scope against `merge-base` matches `Parity-Allow-Changed` above.
