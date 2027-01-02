@@ -7,7 +7,7 @@ This document lists the adaptive Differential Evolution (DE) algorithms supporte
 | Algorithm | Full Name | Example Configuration | Reference(s) |
 | --- | --- | --- | --- |
 | **DEPD** | Differential Evolution with Pre-calculated Differentials | [DEPD.json](../example/DEPD.json) | [Ali & Törn (2004)](#depd) |
-| **NSDE** | Differential Evolution with Neighborhood Search | [NSDE.json](../example/NSDE.json) | [Yang, Yao, & He (2008)](#nsde) |
+| **NSDE** | Differential Evolution with Neighborhood Search | [NSDE.json](../example/NSDE.json) | [Yang, He, & Yao (2008)](#nsde) |
 | **SaDE_2005** | Self-adaptive Differential Evolution (fixed-period) | [SaDE_2005.json](../example/SaDE_2005.json) (alias: [SaDE.json](../example/SaDE.json)) | [Qin & Suganthan (2005)](#sade) |
 | **SaDE_2009** | Self-adaptive Differential Evolution (sliding-window) | [SaDE_2009.json](../example/SaDE_2009.json) | [Qin, Huang, & Suganthan (2009)](#sade) |
 | **SaNSDE** | Self-adaptive Differential Evolution with Neighborhood Search | [SaNSDE.json](../example/SaNSDE.json) | [Yang, Tang, & Yao (2008)](#sansde) |
@@ -25,7 +25,7 @@ This document lists the adaptive Differential Evolution (DE) algorithms supporte
 ### NSDE
 **Differential Evolution with Neighborhood Search**
 
-- Z. Yang, X. Yao, and J. He, "Making a difference to differential evolution," *Advances in Metaheuristics for Hard Optimization*, pp. 397–414, 2008.
+- Z. Yang, J. He, and X. Yao, "Making a difference to differential evolution," *Advances in Metaheuristics for Hard Optimization*, pp. 397–414, 2008.
 - Example configuration ([NSDE.json](../example/NSDE.json)): uses an unbounded finite `RealControlRange` $(-\infty, +\infty)$ for $F \sim \mathcal{N}(0.5, 0.5)$ / $\text{Cauchy}(0, 1)$.
 
 ### SaDE
