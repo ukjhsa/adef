@@ -1,5 +1,5 @@
-#ifndef EVOLUTIONSTATE_H
-#define EVOLUTIONSTATE_H
+#ifndef REPOSITORY_H
+#define REPOSITORY_H
 
 #include <cstddef>
 #include <memory>
