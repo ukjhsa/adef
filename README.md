@@ -271,6 +271,8 @@ Use `Parity-Allow-Changed: all` for framework-wide intentional changes.
 
 ## Documentation
 
+[Project architecture map](doc/architecture.md)
+
 [The documentation](doc/documentation.md)
 
 [Supported algorithms and references](doc/algorithms.md)
