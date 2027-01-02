@@ -111,6 +111,26 @@ Generate the executable file. Default is ON. If set to OFF, then it only build t
 -DGENERATE_EXECUTABLE=ON
 ```
 
+#### ADEF_WARNINGS_AS_ERRORS
+Treat compiler warnings as errors (`/WX` on MSVC, `-Werror` on GCC/Clang) for all project targets. Default is OFF.
+```
+-DADEF_WARNINGS_AS_ERRORS=ON
+```
+
+#### ADEF_ENABLE_ASAN / ADEF_ENABLE_UBSAN
+Opt-in AddressSanitizer and UndefinedBehaviorSanitizer instrumentation on supported non-MSVC GCC/Clang compilers. Both default to OFF.
+```sh
+cmake -B build -DCMAKE_BUILD_TYPE=Debug -DADEF_ENABLE_ASAN=ON -DADEF_ENABLE_UBSAN=ON
+cmake --build build --parallel
+ctest --test-dir build --output-on-failure
+```
+
+#### ADEF_DEFAULT_TEST_TIMEOUT
+Default per-test timeout in seconds applied to all CTest entries. Default is `120`.
+```
+-DADEF_DEFAULT_TEST_TIMEOUT=120
+```
+
 ## Usage
 ### Executable file
 If you don't change option of GENERATE_EXECUTABLE (i.e., default) and suppose the executable file named `adef`

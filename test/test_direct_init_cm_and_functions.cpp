@@ -1657,7 +1657,7 @@ bool test_json_equivalence_and_clone_isolation()
 {
     adef::PrototypeManager pm;
     adef::register_type(pm);
-    constexpr std::size_t kPop = 6;
+    constexpr unsigned int kPop = 6;
     constexpr unsigned int kGens = 8;
 
     // 1. SaDE CR (SlidingWindow + LearningPeriod + Median + SadeCrControlMechanism)

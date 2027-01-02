@@ -2431,7 +2431,7 @@ bool test_differential_combination_function(const adef::PrototypeManager& pm)
 // ============================================================================
 bool test_child_prototype_validation(adef::PrototypeManager pm)
 {
-    for (const std::string& child : { R"({})", R"({"classname":false})", R"({"classname":""})",
+    for (const std::string child : { R"({})", R"({"classname":false})", R"({"classname":""})",
                                       R"({"classname":"UnregisteredFunction"})",
                                       R"({"classname":"RealMedianFunction"})" }) {
         auto required = load_json_config(R"({
@@ -2816,7 +2816,7 @@ bool test_legacy_function_setup_hardening(const adef::PrototypeManager& pm)
             return false;
         }
 
-        for (const std::string& bad_lp : { "0.5", "0.0", "-1", "4294967296", "\"5\"", "true", "null" }) {
+        for (const std::string bad_lp : { "0.5", "0.0", "-1", "4294967296", "\"5\"", "true", "null" }) {
             auto bad_lp_cfg = load_json_config(
                 R"({
                     "classname": "RealLearningPeriodFunction",
@@ -2851,7 +2851,7 @@ bool test_legacy_function_setup_hardening(const adef::PrototypeManager& pm)
             "initial_value": 12
         })", "test_gf_med_ok.json");
         auto med = adef::make_and_setup_type<adef::IntegerMedianFunction>(med_ok, pm);
-        for (const std::string& bad_sz : { "0.5", "-1", "4294967296", "\"4\"", "true", "null" }) {
+        for (const std::string bad_sz : { "0.5", "-1", "4294967296", "\"4\"", "true", "null" }) {
             auto bad_med_sz = load_json_config(
                 R"({
                     "classname": "IntegerMedianFunction",
@@ -2868,7 +2868,7 @@ bool test_legacy_function_setup_hardening(const adef::PrototypeManager& pm)
                 return false;
             }
         }
-        for (const std::string& bad_init : { "1.5", "2147483648", "\"12\"", "true", "null" }) {
+        for (const std::string bad_init : { "1.5", "2147483648", "\"12\"", "true", "null" }) {
             auto bad_med_init = load_json_config(
                 R"({
                     "classname": "IntegerMedianFunction",
@@ -2952,7 +2952,7 @@ bool test_legacy_function_setup_hardening(const adef::PrototypeManager& pm)
         auto ic_ok = load_json_config(R"({ "classname": "IntegerConstantFunction", "object": 11 })",
                                       "test_gf_ic_ok.json");
         auto ic = adef::make_and_setup_type<adef::IntegerConstantFunction>(ic_ok, pm);
-        for (const std::string& bad_val : { "1.5", "2147483648", "-2147483649", "\"11\"", "true", "null" }) {
+        for (const std::string bad_val : { "1.5", "2147483648", "-2147483649", "\"11\"", "true", "null" }) {
             auto bad_ic = load_json_config(
                 R"({ "classname": "IntegerConstantFunction", "object": )" + bad_val + R"( })",
                 "test_gf_ic_bad.json");
@@ -2968,7 +2968,7 @@ bool test_legacy_function_setup_hardening(const adef::PrototypeManager& pm)
         auto rc_ok = load_json_config(R"({ "classname": "RealConstantFunction", "object": 2.25 })",
                                       "test_gf_rc_ok.json");
         auto rc = adef::make_and_setup_type<adef::RealConstantFunction>(rc_ok, pm);
-        for (const std::string& bad_val : { "\"2.25\"", "false", "null", "[]" }) {
+        for (const std::string bad_val : { "\"2.25\"", "false", "null", "[]" }) {
             auto bad_rc = load_json_config(
                 R"({ "classname": "RealConstantFunction", "object": )" + bad_val + R"( })",
                 "test_gf_rc_bad.json");

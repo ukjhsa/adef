@@ -560,7 +560,7 @@ bool test_repair_policy_setup_validation_and_compatibility()
     }
 
     // Non-arithmetic ControlMechanism rejects numeric repair policies, accepts resample/omitted
-    for (const std::string& pol : { R"("repair_policy":"clamp")",
+    for (const std::string pol : { R"("repair_policy":"clamp")",
                                     R"("repair_policy":"fractional")",
                                     R"("repair_policy":"reflect")",
                                     R"("repair_policy":{"lower":"resample","upper":"clamp"})" }) {
@@ -585,7 +585,7 @@ bool test_repair_policy_setup_validation_and_compatibility()
     }
 
     // Out-of-range constant initial_value MUST STILL fail fast regardless of repair_policy
-    for (const std::string& pol : { R"("repair_policy":"resample")",
+    for (const std::string pol : { R"("repair_policy":"resample")",
                                     R"("repair_policy":"clamp")",
                                     R"("repair_policy":"fractional")",
                                     R"("repair_policy":"reflect")" }) {
@@ -604,7 +604,7 @@ bool test_repair_policy_setup_validation_and_compatibility()
     }
 
     // Omitted initial_value with lower_bound > 0 (DEPD/jDE style) remains valid across compatible policies
-    for (const std::string& pol : { "", R"("repair_policy":"clamp")", R"("repair_policy":"reflect")" }) {
+    for (const std::string pol : { "", R"("repair_policy":"clamp")", R"("repair_policy":"reflect")" }) {
         auto cfg = load_json_config(
             make_real_cm_json(shifted_04_10, pol, real_param, real_fn),
             "test_i6_omitted_init.json");

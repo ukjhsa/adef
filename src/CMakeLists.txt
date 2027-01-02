@@ -103,10 +103,7 @@ target_include_directories(libadef
         $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
 )
 
-target_compile_options(libadef PRIVATE
-    $<$<CXX_COMPILER_ID:MSVC>:/W4>
-    $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall -Wextra -Wpedantic>
-)
+adef_apply_target_policy(libadef)
 
 # if STATIC, see ARCHIVE_OUTPUT_DIRECTORY
 # if SHARED and non-DLL platforms, see LIBRARY_OUTPUT_DIRECTORY
@@ -116,8 +113,6 @@ set_target_properties(libadef PROPERTIES
     LIBRARY_OUTPUT_DIRECTORY ${PROJECT_BINARY_DIR}/lib
     RUNTIME_OUTPUT_DIRECTORY ${PROJECT_BINARY_DIR}
     OUTPUT_NAME adef
-    CXX_STANDARD_REQUIRED ON
-    CXX_EXTENSIONS OFF
     WINDOWS_EXPORT_ALL_SYMBOLS ON
 )
 

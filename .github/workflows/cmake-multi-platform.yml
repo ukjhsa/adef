@@ -45,6 +45,7 @@ jobs:
         -DCMAKE_CXX_COMPILER=${{ matrix.cpp_compiler }}
         -DCMAKE_BUILD_TYPE=${{ matrix.build_type }}
         -DBUILD_SHARED_LIBS=${{ matrix.shared_libs }}
+        -DADEF_WARNINGS_AS_ERRORS=ON
         -S ${{ github.workspace }}
 
     - name: Build
@@ -55,3 +56,36 @@ jobs:
 
     - name: Install
       run: cmake --install build --config ${{ matrix.build_type }} --prefix ${{ github.workspace }}/install-prefix
+
+  sanitizers:
+    name: Debug ASan/UBSan (${{ matrix.cpp_compiler }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    strategy:
+      fail-fast: false
+      matrix:
+        cpp_compiler: [clang++, g++]
+
+    steps:
+    - uses: actions/checkout@v7
+
+    - name: Configure CMake (Debug + ASan/UBSan)
+      run: >
+        cmake -B build
+        -DCMAKE_CXX_COMPILER=${{ matrix.cpp_compiler }}
+        -DCMAKE_BUILD_TYPE=Debug
+        -DBUILD_SHARED_LIBS=OFF
+        -DADEF_WARNINGS_AS_ERRORS=ON
+        -DADEF_ENABLE_ASAN=ON
+        -DADEF_ENABLE_UBSAN=ON
+        -S ${{ github.workspace }}
+
+    - name: Build
+      run: cmake --build build --parallel
+
+    - name: Test
+      env:
+        ASAN_OPTIONS: detect_leaks=1:halt_on_error=1
+        UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
+      run: ctest --test-dir build --output-on-failure

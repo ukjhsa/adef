@@ -1481,7 +1481,7 @@ bool test_candidate_and_scoring_function_validation(adef::PrototypeManager pm)
         auto irws = adef::make_and_setup_type<adef::IntegerRouletteWheelSelectionFunction>(irws_ok, pm);
         irws->init(make_repos(51u));
 
-        for (const std::string& bad_int : { "1.5", "2147483648", "-2147483649", "\"1\"", "true", "null" }) {
+        for (const std::string bad_int : { "1.5", "2147483648", "-2147483649", "\"1\"", "true", "null" }) {
             auto bad_cfg = load_json_config(
                 R"({
                     "classname": "IntegerRouletteWheelSelectionFunction",
@@ -1507,7 +1507,7 @@ bool test_candidate_and_scoring_function_validation(adef::PrototypeManager pm)
         })", "test_rrws_scalar_ok.json");
         auto rrws = adef::make_and_setup_type<adef::RealRouletteWheelSelectionFunction>(rrws_ok, pm);
         rrws->init(make_repos(52u));
-        for (const std::string& bad_real : { "\"1.5\"", "true", "null", "{}" }) {
+        for (const std::string bad_real : { "\"1.5\"", "true", "null", "{}" }) {
             auto bad_cfg = load_json_config(
                 R"({
                     "classname": "RealRouletteWheelSelectionFunction",
@@ -1627,7 +1627,7 @@ bool test_candidate_and_scoring_function_validation(adef::PrototypeManager pm)
             }
         }
 
-        for (const std::string& bad_init : { "\"0.5\"", "true", "null", "{}" }) {
+        for (const std::string bad_init : { "\"0.5\"", "true", "null", "{}" }) {
             auto bad_waf_init = load_json_config(
                 R"({
                     "classname": "WeightedAverageFunction",
