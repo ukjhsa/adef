@@ -7,6 +7,7 @@ project(adef
 
 option(GENERATE_EXECUTABLE "Generate the executable file" ON)
 option(BUILD_SHARED_LIBS "Build adef as the shared library" OFF)
+option(ADEF_WARNINGS_AS_ERRORS "Treat compiler warnings as errors" OFF)
 option(ADEF_ENABLE_ASAN "Enable AddressSanitizer on supported compilers" OFF)
 option(ADEF_ENABLE_UBSAN "Enable UndefinedBehaviorSanitizer on supported compilers" OFF)
 
@@ -94,8 +95,14 @@ function(adef_apply_target_policy target_name)
 
     if(MSVC)
         target_compile_options(${target_name} PRIVATE /W4)
+        if(ADEF_WARNINGS_AS_ERRORS)
+            target_compile_options(${target_name} PRIVATE /WX)
+        endif()
     elseif(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
         target_compile_options(${target_name} PRIVATE -Wall -Wextra -Wpedantic)
+        if(ADEF_WARNINGS_AS_ERRORS)
+            target_compile_options(${target_name} PRIVATE -Werror)
+        endif()
     endif()
 
     if(ADEF_SANITIZER_COMPILE_OPTIONS)

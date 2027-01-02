@@ -45,6 +45,7 @@ jobs:
         -DCMAKE_CXX_COMPILER=${{ matrix.cpp_compiler }}
         -DCMAKE_BUILD_TYPE=${{ matrix.build_type }}
         -DBUILD_SHARED_LIBS=${{ matrix.shared_libs }}
+        -DADEF_WARNINGS_AS_ERRORS=ON
         -S ${{ github.workspace }}
 
     - name: Build
@@ -75,6 +76,7 @@ jobs:
         -DCMAKE_CXX_COMPILER=${{ matrix.cpp_compiler }}
         -DCMAKE_BUILD_TYPE=Debug
         -DBUILD_SHARED_LIBS=OFF
+        -DADEF_WARNINGS_AS_ERRORS=ON
         -DADEF_ENABLE_ASAN=ON
         -DADEF_ENABLE_UBSAN=ON
         -S ${{ github.workspace }}

@@ -111,6 +111,12 @@ Generate the executable file. Default is ON. If set to OFF, then it only build t
 -DGENERATE_EXECUTABLE=ON
 ```
 
+#### ADEF_WARNINGS_AS_ERRORS
+Treat compiler warnings as errors (`/WX` on MSVC, `-Werror` on GCC/Clang) for all project targets. Default is OFF.
+```
+-DADEF_WARNINGS_AS_ERRORS=ON
+```
+
 #### ADEF_ENABLE_ASAN / ADEF_ENABLE_UBSAN
 Opt-in AddressSanitizer and UndefinedBehaviorSanitizer instrumentation on supported non-MSVC GCC/Clang compilers. Both default to OFF.
 ```sh
